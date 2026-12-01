@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Custom Look imports reject native Gamma records with a zero output endpoint. The desktop also rejects records whose sampling axis ends before 65535. Saving identical menu artwork skips icon-bank writes and releases each unchanged bank after inspection.
 - Recovery rechecks the model and version of the decoded reference before extraction. The outer DAT reader rejects incomplete or duplicate required chunks, invalid descriptor tables, and data beyond the final checksum. The firmware builder stops before replacing a sparse TAR member.
 - Firmware generation and recovery now reject truncated FDAT sections during input validation. Seeking past a section boundary can no longer read bytes from an adjacent section.
 - Recovery jobs keep the original reference they selected, even after another import. A cancelled extraction leaves the previous reference available.

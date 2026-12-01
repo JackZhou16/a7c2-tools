@@ -65,6 +65,7 @@ static int full_curve(unsigned char *record,const unsigned char *edit,const int 
             if(value<0)value=0;if(value>0x3ffff)value=0x3ffff;put32(record+i*4,(uint32_t)value);
         }top=get32(record+512);
     }
+    if(!top)return bad("full-native-endpoint");
     for(int i=1;i<129;i++)if(get32(record+i*4)<get32(record+(i-1)*4))return bad("full-native-monotone");put32(record+0x220,top);return 0;
 }
 static int full_expand(unsigned char *out,const int *v){

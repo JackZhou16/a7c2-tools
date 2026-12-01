@@ -1,5 +1,9 @@
 # Development guide
 
+## A7C II Custom Look regression checks (2026-12-01)
+
+The legacy Q10 gain of −1024 can turn a valid native Gamma curve into 129 zeros. The desktop builder and the on-camera importer reject that result before publishing the slot. The adjacent gain of −1023 remains usable when it yields a positive endpoint. This was reproduced with synthetic records. The cause of the reported black preview and the cause of a whole-body lockup have not been established. [Upstream black preview report](https://github.com/QAQLeonard/a7c2-tools/issues/32)
+
 ## Offline FDAT validation (2026-12-01)
 
 The reader checks the firmware and declared filesystem extents against the decoded input length. Signed-container readback counts bytes as it decodes and uses that count to validate the buffered header. Section seeks stay within the selected section. Regression tests use synthetic 2.01 input for the desktop build and recovery readers.

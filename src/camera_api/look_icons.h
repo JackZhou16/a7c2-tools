@@ -3,6 +3,7 @@
 #define I_MASK_BYTES 846U
 #if API_MENU_ICONS
 #define I_MAX_FILE (16U*1024U*1024U)
+#define I_MAX_APPEND (64U*1024U)
 struct icon_bank {
     unsigned char *before,*after;size_t size,length;
     dev_t device;ino_t inode;unsigned windows[3],count;
@@ -99,8 +100,8 @@ static int i_one(unsigned bank,unsigned slot) {
     if(fd<0)return bad("icon-open");
     if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<16||st.st_size>I_MAX_FILE){close(fd);return bad("icon-file-size");}
     v->size=v->length=(size_t)st.st_size;v->device=st.st_dev;v->inode=st.st_ino;
-    v->before=malloc(v->size);v->after=malloc(65536);
-    if(!v->before||!v->after){close(fd);return bad("icon-memory");}
+    v->before=malloc(v->size);
+    if(!v->before){close(fd);return bad("icon-memory");}
     if(transfer(fd,v->before,v->size,0,0)){close(fd);return -1;}close(fd);
     const unsigned char *source=v->before;
     unsigned descriptor=get32(source+12),count=descriptor&8191,base=16+((descriptor>>11)&0x7ffc);
@@ -126,11 +127,19 @@ static int i_one(unsigned bank,unsigned slot) {
         if(i_decode(source+start,size,raw,decoded))return -1;
         memcpy(old,raw,decoded);i_paint(raw,compact[i],selected[i]);
         if(!memcmp(old,raw,decoded))continue;
+        if(!v->after){
+            v->after=malloc(I_MAX_APPEND);
+            if(!v->after)return bad("icon-memory");
+        }
         size_t n=i_encode(raw,decoded,encoded);
         while(v->length%4){v->after[v->length-v->size]=0;v->length++;}
-        if(v->length+n+4>v->size+65536||v->length+n+4>I_MAX_FILE)return bad("icon-growth");
+        if(v->length+n+4>v->size+I_MAX_APPEND||v->length+n+4>I_MAX_FILE)return bad("icon-growth");
         put32(v->window_after[v->count],(uint32_t)n);put32(v->window_after[v->count]+4,(uint32_t)(v->length-at-4));
         memcpy(v->after+v->length-v->size,encoded,n);v->length+=n;v->windows[v->count++]=(unsigned)at+12;
+    }
+    if(!v->count){
+        free(v->before);v->before=NULL;
+        return 0;
     }
     while(v->length%4){v->after[v->length-v->size]=0;v->length++;}
     icon_growth+=(unsigned)(v->length-v->size);return 0;
