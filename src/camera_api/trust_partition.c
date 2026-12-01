@@ -35,9 +35,9 @@ static i64 unmounted(u64 device){
 #ifdef TRUST_VM
  return 0;
 #else
- i64 fd=op("/proc/self/mountinfo",0);if(fd<0)return fd;u64 count=0;
+ i64 fd=op("/proc/self/mountinfo",0);if(fd<0)return fd;u64 count=0;u32 interrupted=0;
  while(count<sizeof(mounts)){i64 n=sc(63,fd,(i64)(mounts+count),sizeof(mounts)-count,0,0,0);
-  if(n<0){closefd(&fd);return n;}if(!n)break;count+=n;}closefd(&fd);
+  if(n==-4&&interrupted++<3)continue;if(n<0){closefd(&fd);return n;}if(!n)break;count+=n;}closefd(&fd);
  if(count==sizeof(mounts))return -75;
  u64 major=((device>>8)&0xfff)|((device>>32)&0xfffff000),minor=(device&0xff)|((device>>12)&0xffffff00);
  for(u64 at=0;at<count;){

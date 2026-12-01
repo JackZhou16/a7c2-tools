@@ -627,6 +627,23 @@ static const i64 previous_temporary_sizes[2] = {16, -1};
 static const u64 previous_temporary_hashes[2] = {0, 0};
 ''', encoding='ascii')
     (tmp_path / 'uc.h').write_text('/* empty */\n', encoding='ascii')
+    (tmp_path / 'trust_cfg.h').write_text('''
+#define TRUST_MODE 2
+#define TRUST_OFFSET 0UL
+#define TRUST_COUNT 512UL
+static const unsigned char trust_before[512] = {0};
+static const unsigned char trust_after[512] = {1};
+''', encoding='ascii')
+    (tmp_path / 'ssh_tmp.h').write_text('''
+static const char session_name[] = "s1";
+static const char session_path[] = "/tmp_wbshd/s1";
+static const char script_path[] = "/tmp_wbshd/s1/start.sh";
+static const char server_path[] = "/tmp_wbshd/s1/dropbear";
+static const char bind_ip[] = "127.0.0.1";
+static const u8 zero_hash[32] = {0};
+static const struct File files[] = {{"start.sh", 16, zero_hash, 0700}};
+static const u32 file_count = 1;
+''', encoding='ascii')
 
     cases = [
         ('resource_voice', ROOT / 'src/looks/native/resource_files.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="res.h"']),
@@ -639,6 +656,8 @@ static const u64 previous_temporary_hashes[2] = {0, 0};
         ('sound_files_base', ROOT / 'src/shutter_sound/native/sound_files.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="sf.h"']),
         ('sound_files_update', ROOT / 'src/shutter_sound/native/sound_files.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="sf.h"', '-DSOUND_UPDATE', '-DREPLACE_RECORDED_TEMPORARIES']),
         ('usb_command', ROOT / 'src/camera_api/usb_command.c', ['-I', str(tmp_path), '-DPATCH_MANIFEST="uc.h"']),
+        ('trust_partition', ROOT / 'src/camera_api/trust_partition.c', ['-I', str(tmp_path), '-DPATCH_MANIFEST="trust_cfg.h"']),
+        ('ssh_temporary', ROOT / 'dev/ssh/temporary.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="ssh_tmp.h"']),
     ]
     for label, src, flags in cases:
         done = subprocess.run([
@@ -662,4 +681,252 @@ def test_targeted_sound_accepts_api_reset_empty_csv_and_rejects_garbage():
         targeted_sound.decode(empty + b'extra')
     with pytest.raises(ValueError):
         targeted_sound.configuration(b'', bytes(64), 'both', installed=True)
+
+
+@pytest.mark.parametrize('other', [
+    'a7c2.trust.staged.so', 'lut-program-staged.so',
+    'checkpoint.program.request', 'shutter.custom.lease',
+])
+def test_usbapi_execute_api_refuses_other_worker_temp_namespaces(tmp_path, other):
+    conn = _connection(tmp_path, {
+        other: b'leftover',
+        'a7c2.api.result': struct.pack('<q', 0),
+        'a7c2.api.stdout': b'{"state":"idle"}',
+    })
+    conn.camera.read = lambda path, missing=False: None
+    with pytest.raises(RuntimeError, match=other.replace('.', r'\.')):
+        conn.execute_api('/usr/bin/a7c2-api info')
+    assert conn.camera.link.deleted == []
+
+
+def _make_fat12_cp(payload, fat_entries, *, root_entries=16, sectors=24, fill_root=False):
+    raw = bytearray(sectors * 512)
+    struct.pack_into('<H', raw, 11, 512)
+    raw[13] = 1
+    struct.pack_into('<H', raw, 14, 1)
+    raw[16] = 1
+    struct.pack_into('<H', raw, 17, root_entries)
+    struct.pack_into('<H', raw, 19, sectors)
+    struct.pack_into('<H', raw, 22, 1)
+    raw[38] = 0x29
+    raw[54:62] = b'FAT12   '
+    raw[510:512] = b'\x55\xaa'
+    fat = bytearray(512)
+    for idx, val in fat_entries.items():
+        at = idx * 3 // 2
+        word = int.from_bytes(fat[at:at + 2], 'little')
+        if idx & 1:
+            word = (word & 0x000f) | ((val & 0xfff) << 4)
+        else:
+            word = (word & 0xf000) | (val & 0xfff)
+        fat[at:at + 2] = word.to_bytes(2, 'little')
+    raw[512:1024] = fat
+    root_at = 1024
+    root_bytes = ((root_entries * 32 + 511) // 512) * 512
+    data_at = root_at + root_bytes
+    if fill_root:
+        for slot in range(root_entries):
+            raw[root_at + slot * 32:root_at + slot * 32 + 11] = f'FILL{slot:04d}TXT'.encode('ascii')
+            struct.pack_into('<HI', raw, root_at + slot * 32 + 26, 0, 0)
+    raw[root_at:root_at + 11] = b'CPAPP-B BIN'
+    raw[root_at + 11] = 0x20
+    struct.pack_into('<H', raw, root_at + 26, 2)
+    struct.pack_into('<I', raw, root_at + 28, len(payload))
+    for i in range(0, len(payload), 512):
+        cluster = 2 + i // 512
+        at = data_at + (cluster - 2) * 512
+        raw[at:at + min(512, len(payload) - i)] = payload[i:i + 512]
+    return bytes(raw)
+
+
+def _fwtool_archives():
+    import sys
+    vendor = str(ROOT / 'src/desktopapp/vendor')
+    if vendor not in sys.path:
+        sys.path.insert(0, vendor)
+    from fwtool.archive import ext2, fat, squashfs
+    return ext2, fat, squashfs
+
+
+def test_fat_cp_validates_entire_chain_before_writing(tmp_path):
+    from desktopapp import imageedit
+    original = b'A' * 512 + b'B' * 512
+    replacement = b'X' * 512 + b'Y' * 512
+    rep_path = tmp_path / 'cpapp-b.bin'
+    rep_path.write_bytes(replacement)
+
+    # Valid FAT12 chain terminating with 0xff8 succeeds.
+    good = tmp_path / 'good.img'
+    good.write_bytes(_make_fat12_cp(original, {0: 0xff8, 1: 0xfff, 2: 3, 3: 0xff8}))
+    imageedit.fat_cp(good, rep_path)
+    _, fat, _ = _fwtool_archives()
+    with good.open('rb') as stream:
+        entries = {e.path: e.contents.read() for e in fat.readFat(stream)}
+    assert entries['/CPAPP-B.BIN'] == replacement
+
+    # Corrupt chains (cyclic, bad cluster 0xff7, truncated, out-of-bounds cluster) must leave image untouched.
+    for label, entries_map, match in (
+        ('cyclic', {0: 0xff8, 1: 0xfff, 2: 3, 3: 2}, 'Cyclic'),
+        ('bad_cluster', {0: 0xff8, 1: 0xfff, 2: 0xff7}, 'Bad cluster'),
+        ('truncated', {0: 0xff8, 1: 0xfff, 2: 0xff8}, 'Incomplete'),
+        ('oob', {0: 0xff8, 1: 0xfff, 2: 99, 99: 0xff8}, 'exceeds image bounds'),
+    ):
+        img = tmp_path / f'{label}.img'
+        before = _make_fat12_cp(original, entries_map)
+        img.write_bytes(before)
+        with pytest.raises(ValueError, match=match):
+            imageedit.fat_cp(img, rep_path)
+        assert img.read_bytes() == before
+
+
+def test_fat_reader_accepts_ff8_eoc_full_root_and_rejects_cycles():
+    import io
+    _, fat, _ = _fwtool_archives()
+    payload = b'Z' * 700
+    full_root_img = _make_fat12_cp(payload, {0: 0xff8, 1: 0xfff, 2: 3, 3: 0xff8}, fill_root=True)
+    files = {e.path: e.contents.read() for e in fat.readFat(io.BytesIO(full_root_img))}
+    assert files['/CPAPP-B.BIN'] == payload
+
+    cyclic_img = _make_fat12_cp(b'Z' * 1500, {0: 0xff8, 1: 0xfff, 2: 3, 3: 2})
+    with pytest.raises(Exception, match='Cyclic'):
+        for entry in fat.readFat(io.BytesIO(cyclic_img)):
+            if entry.contents is not None:
+                entry.contents.read()
+
+
+def _make_ext2_with_deleted_first_dir_entry(dir_entries, file_data=b'hello-ext2'):
+    block_size = 1024
+    raw = bytearray(12 * block_size)
+    # Superblock at offset 1024 (block 1)
+    struct.pack_into('<I', raw, 1024 + 0, 16)    # inodesCount
+    struct.pack_into('<I', raw, 1024 + 4, 12)    # blocksCount
+    struct.pack_into('<I', raw, 1024 + 24, 0)    # blockSize shift -> 1024
+    struct.pack_into('<I', raw, 1024 + 32, 12)   # blocksPerGroup
+    struct.pack_into('<I', raw, 1024 + 40, 16)   # inodesPerGroup
+    raw[1024 + 56:1024 + 58] = b'\x53\xef'       # magic
+    struct.pack_into('<H', raw, 1024 + 88, 128)  # inodeSize
+    # Block group descriptor at offset 2048 (block 2): inodeTableBlock = 3
+    struct.pack_into('<I', raw, 2048 + 8, 3)
+    # Inode 2 (root dir) at block 3 + 128 bytes -> data block 6
+    ino2 = 3 * block_size + 1 * 128
+    struct.pack_into('<H', raw, ino2 + 0, 0o040755)
+    struct.pack_into('<I', raw, ino2 + 4, block_size)
+    struct.pack_into('<I', raw, ino2 + 40, 6)
+    # Inode 3 (regular file) at block 3 + 256 bytes -> data block 7
+    ino3 = 3 * block_size + 2 * 128
+    struct.pack_into('<H', raw, ino3 + 0, 0o100644)
+    struct.pack_into('<I', raw, ino3 + 4, len(file_data))
+    struct.pack_into('<I', raw, ino3 + 40, 7)
+    # Directory block 6
+    dir_block = bytearray(block_size)
+    at = 0
+    for inode_no, rec_len, name in dir_entries:
+        struct.pack_into('<IHBB', dir_block, at, inode_no, rec_len, len(name), 1)
+        dir_block[at + 8:at + 8 + len(name)] = name
+        at += rec_len
+    raw[6 * block_size:7 * block_size] = dir_block
+    raw[7 * block_size:7 * block_size + len(file_data)] = file_data
+    return bytes(raw)
+
+
+def test_ext2_reader_skips_deleted_entries_and_rejects_corrupt_records():
+    import io
+    ext2, _, _ = _fwtool_archives()
+
+    # First entry deleted (inode=0, rec_len=16), followed by active file (inode=3, rec_len=1008).
+    img = _make_ext2_with_deleted_first_dir_entry([(0, 16, b'dead'), (3, 1008, b'keep.bin')], b'ok-data')
+    entries = {e.path: (e.contents.read() if e.contents else None) for e in ext2.readExt2(io.BytesIO(img))}
+    assert '/keep.bin' in entries and entries['/keep.bin'] == b'ok-data'
+    assert '/dead' not in entries
+
+    # Corrupt zero rec_len must raise instead of looping infinitely.
+    bad_len = _make_ext2_with_deleted_first_dir_entry([(3, 0, b'x')])
+    with pytest.raises(Exception, match='directory entry size'):
+        list(ext2.readExt2(io.BytesIO(bad_len)))
+
+    # Truncated data block must raise instead of returning short bytes silently.
+    truncated = img[:7 * 1024 + 2]
+    with pytest.raises(Exception, match='Truncated ext2'):
+        for entry in ext2.readExt2(io.BytesIO(truncated)):
+            if entry.contents is not None:
+                entry.contents.read()
+
+
+def test_squashfs_and_updaterimage_reject_zero_length_or_truncated_metadata():
+    import io
+    from desktopapp import updaterimage
+    _, _, squashfs = _fwtool_archives()
+    # Valid-looking SquashFS v4 superblock pointing inodeTableStart at zero-length metadata block.
+    raw = bytearray(256)
+    raw[0:4] = b'hsqs'
+    struct.pack_into('<II', raw, 12, 4096, 0)     # blockSize=4096, fragmentEntryCount=0
+    struct.pack_into('<HHHHHH', raw, 20, 1, 12, 0, 1, 4, 0)  # zlib, blockLog=12, idCount=1, v4.0
+    struct.pack_into('<Q', raw, 32, 0)            # rootInodeRef=0
+    struct.pack_into('<Q', raw, 48, 128)          # idTableStart
+    struct.pack_into('<Q', raw, 64, 160)          # inodeTableStart (points to 0x0000 header)
+    struct.pack_into('<Q', raw, 72, 192)          # directoryTableStart
+    struct.pack_into('<Q', raw, 80, 200)          # fragmentTableStart
+    struct.pack_into('<Q', raw, 128, 160)         # idTable[0] -> 160 (zero-length metadata block)
+    with pytest.raises(Exception, match='Zero-length|Truncated'):
+        list(squashfs.readSquashfs(io.BytesIO(bytes(raw))))
+    with pytest.raises(ValueError, match='Invalid SquashFS metadata block'):
+        updaterimage.fragment_map(bytes(raw), {'/etc/VerificationKey.pem'})
+
+
+def test_firmwarespace_rejects_corrupt_geometry(tmp_path):
+    from desktopapp import firmwarespace
+    # Ext2 with absurd block shift (>16)
+    bad_ext = bytearray(2048)
+    struct.pack_into('<7I', bad_ext, 1024, 100, 100, 5, 30, 40, 1, 30)
+    bad_ext[1080:1082] = b'\x53\xef'
+    p1 = tmp_path / 'bad_ext.img'
+    p1.write_bytes(bad_ext)
+    with pytest.raises(ValueError, match='ext2'):
+        firmwarespace.inspect(p1)
+
+    # FAT12 with zero sector size
+    bad_fat = bytearray(512)
+    bad_fat[54:59] = b'FAT12'
+    p2 = tmp_path / 'bad_fat.img'
+    p2.write_bytes(bad_fat)
+    with pytest.raises(ValueError, match='FAT12'):
+        firmwarespace.inspect(p2)
+
+
+def test_dcpexport_tone_handles_high_contrast_and_monochrome_curves():
+    import numpy as np
+    from looktool import dcpexport
+    from looktool.color import srgb_encode
+
+    cases = [
+        lambda rgb: np.repeat(np.clip((srgb_encode(rgb[:, :1]) - 0.12) / 0.76, 0, 1), 3, axis=1),
+        lambda rgb: np.repeat(np.clip(srgb_encode(rgb[:, :1]) * 1.35, 0, 1), 3, axis=1),
+        lambda rgb: np.repeat(np.where(srgb_encode(rgb[:, :1]) < 0.2, 0.0,
+                              np.where(srgb_encode(rgb[:, :1]) > 0.8, 1.0, (srgb_encode(rgb[:, :1]) - 0.2) / 0.6)), 3, axis=1),
+        lambda rgb: np.repeat(np.where(srgb_encode(rgb[:, :1]) < 0.5, 0.0, 1.0), 3, axis=1),
+    ]
+    grid = np.linspace(0, 1, 8193)
+    for ref in cases:
+        curve, spline = dcpexport._tone(ref)
+        assert np.all(np.diff(curve[:, 0]) > 0) and np.all(np.diff(curve[:, 1]) >= 0)
+        assert np.allclose(curve[[0, -1]], [[0, 0], [1, 1]], atol=1e-6)
+        dense = spline(grid)
+        assert dense.min() >= -1e-7 and dense.max() <= 1 + 1e-7 and np.diff(dense).min() >= -1e-7
+
+    with pytest.raises(ValueError, match='Nonfinite'):
+        dcpexport._tone(lambda rgb: np.full_like(rgb, np.nan))
+
+
+def test_ui_scroll_layout_constraints_and_syntax():
+    import py_compile
+    for rel in ('src/desktopapp/window.py', 'src/desktopapp/lookeditor.py', 'src/desktopapp/installguide.py'):
+        py_compile.compile(str(ROOT / rel), doraise=True)
+    win_src = (ROOT / 'src/desktopapp/window.py').read_text(encoding='utf-8')
+    assert 'looks.setSizeConstraint(W.QLayout.SetMinimumSize)' in win_src
+    assert 'custom_box.setSizeConstraint(W.QLayout.SetMinimumSize)' in win_src
+    ed_src = (ROOT / 'src/desktopapp/lookeditor.py').read_text(encoding='utf-8')
+    assert 'box.setSizeConstraint(W.QLayout.SetMinimumSize)' in ed_src
+    guide_src = (ROOT / 'src/desktopapp/installguide.py').read_text(encoding='utf-8')
+    assert 'body.layout().invalidate()' in guide_src and 'body.updateGeometry()' in guide_src
+
 

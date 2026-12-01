@@ -17,7 +17,8 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 4. `5fb1a99` — Validate A7C II recovery snapshot identity and update container boundaries
 5. `a752226` — Reject zero-endpoint Gamma curves and free unchanged icon banks *(committed from previously staged work)*
 6. `17e7fae` — Harden on-camera daemon, API teardown, fixedbank curves and add `HANDOFF.md` *(Pass 1)*
-7. *(Pass 2 commit)* — Fix AArch64 open flags & bounds in native workers, atomic audio readback order, `a7c2-api` safety guards, and sound-reset CSV interop
+7. `d39c1b9` — Harden AArch64 native workers, atomic audio readback, API guards and sound reset interop *(Pass 2)*
+8. *(Pass 3 commit)* — Harden firmware image parsers/writers, cross-namespace USB temp guards, AArch64 launcher/trust workers, high-contrast DCP tone curves, and install-wizard scroll layout
 
 ---
 
@@ -34,7 +35,8 @@ Fetched and audited all 89 upstream issues + 173 comments on 2026-12-01. Key sta
 | **#81** (open) | After 3.11 flash & battery pull, USB look/sound write fails at `usbapi.py:69 previous=self._collect(old)` | `usb_command.c` had an unclamped `RLIMIT_NOFILE` close loop, and `usbapi.py:_collect()` crashed in `json.loads()` on empty/non-JSON output without reading `stderr` or reporting exit `code` (e.g. `-19` or `exit=127`). Fixed clamp + diagnostics while strictly preserving `/tmp/jiritsu/a7c2.api.*` on failure. |
 | **#64** (open) | Camera stuck in USB service PID `054C:0336`, cannot return to MSC `0E8A` even after 12 min battery pull | Unresolved camera-side persistent USB state; desktop side already hardened against unsafe driver/exit assumptions. |
 | **#63** (open) | Custom electronic shutter sound falls back to stock sound faster than 1/8s | Shutter-speed-dependent CP sound variant routing (`candidate.py` / `targeted_sound.py`); not yet fixed for electronic fast-shutter path. |
-| **#80** (open, 6c) | macOS 3.10/3.11 packaged `.app` missing `inputs.npz`, `context.npz`, `cube-dcp-base.dcp`; monochrome LUTs fail `_tone()` monotonicity in `dcpexport.py` | Packaging / offline converter issue (not camera freeze); worth fixing in a separate PR. |
+| **#80** (open, 6c) | macOS 3.10/3.11 packaged `.app` missing `inputs.npz`, `context.npz`, `cube-dcp-base.dcp`; monochrome LUTs fail `_tone()` monotonicity in `dcpexport.py` | **Part 1 fixed (Pass 3)**: `dcpexport._tone()` now falls back to gentle monotone corner rounding when raw natural cubic splines ring on crushed-black/clipped-highlight/monochrome LUTs (verified offline with `numpy`/`scipy`). **Part 2 pending CI asset provisioning**: those 3 binary assets are not checked into Git; macOS workflow needs them provided like Windows before packaging. |
+| **#83** (open) | macOS install wizard scrolls to blank area after adding 4th custom look | **Fixed (Pass 3)** in `window.py`, `lookeditor.py`, `installguide.py`: added `QLayout.SetMinimumSize` on `looks`, `custom_box`, and `LookEditor`, and invalidated/updated `StepStack`, `InstallGuide`, and scroll `pageBody` geometry on `InstallGuide.refresh()` (needs PySide6/macOS UI smoke verification). |
 | **#38** / **#41** (closed) | 5s+ boot after battery removal | Expected Sony behavior: battery pull forces cold OS load instead of WBI resume. |
 
 ---
@@ -76,6 +78,24 @@ Fetched and audited all 89 upstream issues + 173 comments on 2026-12-01. Key sta
   - `a7c2-api sound both reset` writes `encode({})` to `custom.txt`, which `targeted_sound.decode()` previously rejected with `Unrecognized custom sound configuration`. Updated `decode()`, `install_connected()`, and `sshupdates.compile_sound()` to accept exact `encode({})` (still rejecting garbage/trailing bytes and missing configs).
 - **Tests (Pass 2)**: `dev/desktop/test_camera_api_stability.py` expanded to **18/18 passed** (including executing compiled `look_undo.h`, `look_readback.h`, both `API_FIXED_BANK=1` and `API_FIXED_BANK=0` builds of `command.c`, and cross-compiling all **10 freestanding AArch64 worker configs** via `clang --target=aarch64-none-elf -ffreestanding -Wall -Wextra -Werror`). Full runnable offline suite: **125 passed, 0 new failures**.
 
+### 3.4 Pass 3 Deep Hardening — Firmware Image Parsers/Writers, Cross-Namespace USB Safety, Launcher/Trust Workers & UX/DCP Fixes
+- **Firmware image reader & writer safety (`ext2.py`, `fat.py`, `squashfs.py`, `imageedit.py`, `firmwarespace.py`, `updaterimage.py`)**:
+  - `src/desktopapp/vendor/fwtool/archive/ext2.py`: Skips unused/deleted directory entries (`entry.inode == 0`, produced by `debugfs rm` on the first entry of a directory block — previously indexed `inodeTables[-1]`!), rejects corrupt `entry.size` (`0`, misaligned, or exceeding directory size), validates superblock/inode/block-pointer bounds, detects directory cycles, and raises on truncated block reads.
+  - `src/desktopapp/vendor/fwtool/archive/fat.py`: Recognizes the full FAT12/FAT16 EOC range (`>= 0xff8` / `>= 0xfff8`, not just `0xfff`/`0xffff`), rejects bad clusters (`0xff7`/`0xfff7`), detects cyclic cluster/directory chains, bounds `fatSize % 3 != 0` reads and full-cluster directories without trailing NUL, and validates BPB fields.
+  - `src/desktopapp/vendor/fwtool/archive/squashfs.py` & `src/desktopapp/updaterimage.py`: Reject zero-length/truncated SquashFS metadata blocks (preventing infinite loops), verify fragment slice lengths, detect directory cycles, and bound FAT12 geometry/table indexing in `checksum_sectors()`.
+  - `src/desktopapp/imageedit.py:fat_cp()`: Resolves and validates the **entire** FAT12 cluster chain (bounds, cycles, bad cluster `0xff7`, total length) **before writing a single byte**, leaving the image 100% untouched on error.
+  - `src/desktopapp/firmwarespace.py:inspect()`: Guards ext2 `shift <= 16`/`blocks > 0` and FAT12 BPB divisors/sector counts/table lengths against corrupt images.
+- **Cross-namespace `/tmp/jiritsu/` safety (`src/looks/looktool/devicesession.py`, `src/desktopapp/usbapi.py`)**:
+  - `devicesession.clear_stale_probe()` now treats `a7c2.api.*` files as active foreign worker state so a probe file beside an unresolved USB API session is never cleared.
+  - `usbapi.Connection.execute_api()` checks all non-API project temporary namespaces (`TEMP_NAMES`, `checkpointjob.TEMPS`, preview/shutter temps) before collecting or staging a new `libJit.so` invocation, refusing to proceed if another worker left unresolved state.
+- **Freestanding AArch64 worker hardening (`dev/ssh/temporary.c`, `src/camera_api/trust_partition.c`)**:
+  - `dev/ssh/temporary.c`: Moves `pipes[1]` out of FDs `0..2` via `fcntl(F_DUPFD_CLOEXEC=1030, 3)` before stdio redirection, guards `dup3` against `oldfd == newfd` and checks errors, retries `EINTR` on `ppoll`, `read`, and `wait4` (preventing zombies inside `/usr/bin/app`), and checks `closefd()` errors on file/marker writes.
+  - `src/camera_api/trust_partition.c`: Retries `-4` (`EINTR`) up to 3 times while reading `/proc/self/mountinfo` in `unmounted()`.
+- **Upstream Issues #80 (tone curve) & #83 (install-wizard scroll)**:
+  - `src/looks/looktool/dcpexport.py`: `_tone()` keeps existing unsmoothed knot trials first, then falls back to gentle monotone corner smoothing (matching `DcpLook`'s exact natural cubic spline tolerance and float32 roundtrip checks) so high-contrast/crushed-black/monochrome `.cube` LUTs convert cleanly instead of failing with spline overshoot.
+  - `src/desktopapp/window.py`, `lookeditor.py`, `installguide.py`: Added `QLayout.SetMinimumSize` on `looks`, `custom_box`, and `LookEditor`, and invalidated/updated `StepStack`, `InstallGuide`, and scroll `pageBody` geometry in `InstallGuide.refresh()` so adding 4–6 custom looks updates the scroll region properly on macOS/Windows without breaking short-step height (`< 350px`).
+- **Tests (Pass 3)**: `dev/desktop/test_camera_api_stability.py` expanded to **29/29 passed** (including all **12 freestanding AArch64 worker configs** via `clang --target=aarch64-none-elf -ffreestanding -Werror` plus `ext2`/`fat`/`squashfs`/`fat_cp`/`firmwarespace`/`usbapi`/`dcpexport` tests), and `src/looks/tests/test_stale_probe.py` expanded to cover `a7c2.api.*`.
+
 ---
 
 ## 4. High-Priority Next Steps for the Next AI / Maintainer
@@ -108,9 +128,9 @@ These were identified by static audit of `src/looks/looktool/fixedbankcode.py` a
 4. Build a signed test firmware (`firmwarelocal.build` with official 2.01 `BODYDATA.DAT` — note: keep `BODYDATA.DAT` outside git!) and run `dev/firmware/verify_native.py --body-loader`.
 
 ### 4.3 Secondary Upstream Issues Worth Tracking Separately
-- **#80**: Include `r5fit/data/inputs.npz`, `r5fit/data/context.npz`, and `src/looks/assets/cube-dcp-base.dcp` in the macOS packaging spec + add a CI parity check against Windows.
+- **#80 (macOS packaging part)**: Provision `r5fit/data/inputs.npz`, `r5fit/data/context.npz`, and `src/looks/assets/cube-dcp-base.dcp` in macOS CI / build machine (not checked into Git) + add a CI parity check against Windows (`dcpexport._tone()` monochrome/high-contrast fallback is already fixed in Pass 3).
 - **#63**: Investigate fast-shutter (< 1/8s) electronic shutter sound fallback in CP sound routing.
-- **#83**: Fix macOS UI scroll area after adding 4+ custom looks in the install wizard.
+- **#83 (UI smoke confirmation)**: Verify the Pass 3 `SetMinimumSize` + scroll `pageBody` geometry refresh fix in a live PySide6 / macOS run (`dev/desktop/install_guide_smoke.py` + adding 4–6 custom looks).
 - **Pre-existing upstream test mismatches**:
   - `dev/desktop/test_firmware_boot.py:83` (`test_ssh_only_adds_async_dispatch_after_vendor_boot`) fails because `sshboot.patch_startup` also invokes `startup.patch_log_hook` (while `test_log_startup.py` passes).
   - `dev/desktop/test_ssh_updates.py:79` (`test_version_restore_requires_exact_native_version_file_and_is_explicit`) hardcodes `b'\x01\x03'` (`3.01`) while `desktopapp.VERSION` is `3.11` (`b'\x11\x03'`).

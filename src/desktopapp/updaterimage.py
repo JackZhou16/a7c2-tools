@@ -37,15 +37,23 @@ def squash_files(raw):
 def fragment_map(raw,wanted):
     """Locate only existing fragment-backed files; no inode/table reconstruction."""
     _,s=archives();super=s.SquashfsSuper.unpack(raw[:s.SquashfsSuper.size])
-    if super.magic!=b'hsqs' or super.compressionId!=1 or (super.versionMajor,super.versionMinor)!=(4,0):
+    if not super or super.magic!=b'hsqs' or super.compressionId!=1 or (super.versionMajor,super.versionMinor)!=(4,0):
         raise ValueError('Expected the C2 gzip SquashFS updater')
     def metadata(at,offset,size):
+        if offset<0 or size<0:raise ValueError('Invalid SquashFS metadata range')
         data=bytearray()
         while len(data)<offset+size:
+            if at+2>len(raw):raise ValueError('Truncated SquashFS metadata header')
             header=int.from_bytes(raw[at:at+2],'little');at+=2
-            encoded=raw[at:at+(header&0x7fff)];at+=len(encoded)
-            data.extend(encoded if header&0x8000 else zlib.decompress(encoded))
-        return bytes(data[offset:offset+size])
+            length=header&0x7fff
+            if not length or at+length>len(raw):raise ValueError('Invalid SquashFS metadata block')
+            encoded=raw[at:at+length];at+=length
+            chunk=encoded if header&0x8000 else zlib.decompress(encoded)
+            if not chunk:raise ValueError('Empty SquashFS metadata block')
+            data.extend(chunk)
+        result=bytes(data[offset:offset+size])
+        if len(result)<size:raise ValueError('Truncated SquashFS metadata slice')
+        return result
     per=8192//s.SquashfsFragmentBlockEntry.size
     fragments=[]
     for index in range((super.fragmentEntryCount+per-1)//per):
@@ -225,21 +233,26 @@ def restore_plan(original,installed,current):
 
 def checksum_sectors(raw):
     """Locate the checksum file from this image, never from a fixed R5 offset."""
+    if len(raw)<512:raise ValueError('Truncated updater partition image')
     ss=struct.unpack_from('<H',raw,11)[0];spc=raw[13]
     reserved=struct.unpack_from('<H',raw,14)[0];spf=struct.unpack_from('<H',raw,22)[0]
-    entries=struct.unpack_from('<H',raw,17)[0];start=reserved+raw[16]*spf
+    entries=struct.unpack_from('<H',raw,17)[0]
+    if not (ss and spc and spf):raise ValueError('Invalid updater FAT geometry')
+    start=reserved+raw[16]*spf
     directory=raw[start*ss:start*ss+entries*32]
-    row=next((directory[n:n+32] for n in range(0,len(directory),32)
+    row=next((directory[n:n+32] for n in range(0,len(directory)-31,32)
               if directory[n:n+11]==b'P1CHKSUM   '),None)
     if row is None:raise ValueError('Updater checksum file not found')
     left=struct.unpack_from('<I',row,28)[0];cluster=struct.unpack_from('<H',row,26)[0]
     fat=raw[reserved*ss:(reserved+spf)*ss];data_start=start+(entries*32+ss-1)//ss
     result=set();seen=set()
     while left:
-        if cluster in seen or not 2<=cluster<0xff8:raise ValueError('Updater checksum allocation differs')
+        if cluster in seen or not 2<=cluster<0xff7:raise ValueError('Updater checksum allocation differs')
+        at=cluster+cluster//2
+        if at+2>len(fat):raise ValueError('Updater checksum FAT entry out of bounds')
         seen.add(cluster);sector=data_start+(cluster-2)*spc;count=min(left,spc*ss)
         result.update(range(sector,sector+(count+ss-1)//ss));left-=count
-        word=int.from_bytes(fat[cluster+cluster//2:cluster+cluster//2+2],'little')
+        word=int.from_bytes(fat[at:at+2],'little')
         cluster=(word>>4 if cluster&1 else word)&0xfff
     return result
 

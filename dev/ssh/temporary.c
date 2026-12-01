@@ -87,7 +87,8 @@ static i64 launch(void) {
     i64 v=all_files();if(v)return v;
     if((v=absent("started"))||(v=absent("dropbear.pid")))return v;
     // A receipt written before clone prevents replay after a lost result.
-    i64 marker=openat(dirfd,"launch-intent",0xc1,0600);if(marker<0)return marker;closefd(marker);
+    i64 marker=openat(dirfd,"launch-intent",0xc1,0600);if(marker<0)return marker;
+    v=closefd(marker);if(v<0)return v;
     int pipes[2];v=sc(59,(i64)pipes,0x80000,0,0,0,0);if(v)return v;
     i64 child=sc(220,17,0,0,0,0,0);
     if(child<0){closefd(pipes[0]);closefd(pipes[1]);return child;}
@@ -97,10 +98,18 @@ static i64 launch(void) {
         if(status<0)goto failed;
         status=sc(157,0,0,0,0,0,0);
         if(status<0)goto failed;
+        // Keep the status pipe out of stdio slots 0..2 before redirecting stdio.
+        if(pipes[1]<3){
+            i64 moved=sc(25,pipes[1],1030,3,0,0,0);
+            if(moved<0){status=moved;goto failed;}
+            closefd(pipes[1]);pipes[1]=(int)moved;
+        }
         // All descendant I/O is separate from the app's USB/native-worker FDs.
         i64 nullfd=openat(-100,"/dev/null",0,0),logfd=openat(dirfd,"session.log",0xc1,0600);
-        if(nullfd<0||logfd<0){status=-5;goto failed;}
-        sc(24,nullfd,0,0,0,0,0);sc(24,logfd,1,0,0,0,0);sc(24,logfd,2,0,0,0,0);
+        if(nullfd<0||logfd<0){status=nullfd<0?nullfd:logfd;goto failed;}
+        if(nullfd!=0&&(status=sc(24,nullfd,0,0,0,0,0))<0)goto failed;
+        if(logfd!=1&&(status=sc(24,logfd,1,0,0,0,0))<0)goto failed;
+        if(logfd!=2&&(status=sc(24,logfd,2,0,0,0,0))<0)goto failed;
         for(int fd=3;fd<65536;fd++)if(fd!=pipes[1])closefd(fd);
         char *argv[]={"/bin/sh",(char*)script_path,(char*)session_path,"start",(char*)bind_ip,0};
         char *env[]={"PATH=/sbin:/bin:/usr/sbin:/usr/bin","HOME=/","LANG=C",0};
@@ -110,10 +119,19 @@ failed:
     }
     closefd(pipes[1]);
     struct {int fd;short events,revents;} pollfd={pipes[0],1,0};i64 timeout[2]={3,0};
-    v=sc(73,(i64)&pollfd,1,(i64)timeout,0,0,0);
-    if(v>0){i64 status=0,n=sc(63,pipes[0],(i64)&status,sizeof(status),0,0,0);v=n==0?0:n==sizeof(status)?status:-5;}
+    int tries=0;do{v=sc(73,(i64)&pollfd,1,(i64)timeout,0,0,0);}while(v==-4&&++tries<8);
+    if(v>0){
+        i64 status=0;u32 got=0;
+        while(got<sizeof(status)){
+            i64 n=sc(63,pipes[0],(i64)((u8*)&status+got),sizeof(status)-got,0,0,0);
+            if(n==-4)continue;if(n<=0){if(n<0)v=n;else v=got==0?0:-5;break;}
+            got+=(u32)n;if(got==sizeof(status))v=status;
+        }
+    }
     else if(!v)v=-110;
-    closefd(pipes[0]);int child_status;sc(260,child,(i64)&child_status,0,0,0,0);return v;
+    closefd(pipes[0]);int child_status;
+    while(sc(260,child,(i64)&child_status,0,0,0,0)==-4){}
+    return v;
 }
 static i64 work(void) {
     i64 fd=openat(-100,SSH_MAILBOX "/a7c2.install.request",0,0);if(fd<0)return fd;
@@ -146,7 +164,8 @@ static i64 work(void) {
     struct Stat before;v=regular(fd,&before);if(!v&&before.size!=(i64)req.offset)v=-116;
     if(!v)v=exact(fd,buf,req.count,req.offset,1);
     if(!v&&req.offset+req.count==f->size)v=sc(52,fd,f->mode,0,0,0,0);
-    if(!v)v=sc(82,fd,0,0,0,0,0);closefd(fd);
+    if(!v)v=sc(82,fd,0,0,0,0,0);
+    {i64 closed=closefd(fd);if(!v)v=closed;}
     result.progress=req.offset+req.count;return v;
 }
 __attribute__((visibility("default"))) void _init(void) {

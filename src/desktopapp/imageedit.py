@@ -38,30 +38,48 @@ def fat_cp(image,replacement):
     """Replace the same-length CP file along its existing FAT12 chain."""
     payload=Path(replacement).read_bytes()
     with Path(image).open('r+b') as stream:
+        image_size=stream.seek(0,os.SEEK_END)
+        stream.seek(0)
         head=stream.read(512)
-        if head[54:59]!=b'FAT12':raise ValueError('Expected original FAT12 CP image')
-        sector=struct.unpack_from('<H',head,11)[0];cluster_bytes=sector*head[13]
-        fat_at=sector*struct.unpack_from('<H',head,14)[0]
-        fat_size=sector*struct.unpack_from('<H',head,22)[0]
-        root_at=fat_at+head[16]*fat_size;root_size=32*struct.unpack_from('<H',head,17)[0]
+        if len(head)<512 or head[54:59]!=b'FAT12':raise ValueError('Expected original FAT12 CP image')
+        sector=struct.unpack_from('<H',head,11)[0];per_cluster=head[13];fats=head[16]
+        reserved=struct.unpack_from('<H',head,14)[0];fat_sectors=struct.unpack_from('<H',head,22)[0]
+        if not (sector and per_cluster and fats and fat_sectors):raise ValueError('Invalid FAT12 CP geometry')
+        cluster_bytes=sector*per_cluster
+        fat_at=sector*reserved
+        fat_size=sector*fat_sectors
+        root_at=fat_at+fats*fat_size;root_size=32*struct.unpack_from('<H',head,17)[0]
         data_at=root_at+((root_size+sector-1)//sector)*sector
+        if fat_at+fat_size>image_size or root_at+root_size>image_size or data_at>image_size:
+            raise ValueError('FAT12 CP layout exceeds image bounds')
         stream.seek(fat_at);table=stream.read(fat_size)
         stream.seek(root_at);directory=stream.read(root_size);entry=None
-        for at in range(0,len(directory),32):
+        for at in range(0,len(directory)-31,32):
             row=directory[at:at+32]
+            if row[0]==0:break
+            if row[0]==0xe5 or (row[11]&0x18):continue
             if row[:11]==b'CPAPP-B BIN':entry=row;break
         if entry is None:raise ValueError('CPAPP-B.BIN missing from original CP image')
         cluster=struct.unpack_from('<H',entry,26)[0];size=struct.unpack_from('<I',entry,28)[0]
         if size!=len(payload):raise ValueError('CP image update must retain original file size')
-        seen=set();done=0
-        while 2<=cluster<0xff8:
+        # Resolve and validate the entire chain before writing any byte.
+        chain=[];seen=set();remaining=size
+        while 2<=cluster<0xff7:
             if cluster in seen:raise ValueError('Cyclic CP FAT chain')
-            seen.add(cluster);count=min(cluster_bytes,size-done)
+            seen.add(cluster);count=min(cluster_bytes,remaining)
             if count<=0:raise ValueError('CP FAT chain exceeds original file size')
-            stream.seek(data_at+(cluster-2)*cluster_bytes);stream.write(payload[done:done+count]);done+=count
-            at=cluster*3//2;word=int.from_bytes(table[at:at+2],'little')
+            offset=data_at+(cluster-2)*cluster_bytes
+            if offset+count>image_size:raise ValueError('CP FAT cluster exceeds image bounds')
+            at=cluster*3//2
+            if at+2>len(table):raise ValueError('CP FAT cluster exceeds FAT table')
+            chain.append((offset,count));remaining-=count
+            word=int.from_bytes(table[at:at+2],'little')
             cluster=(word>>4 if cluster&1 else word)&0xfff
-        if done!=size:raise ValueError('Incomplete original CP FAT chain')
+        if cluster==0xff7:raise ValueError('Bad cluster in original CP FAT chain')
+        if remaining!=0 or (size and cluster<0xff8):raise ValueError('Incomplete original CP FAT chain')
+        done=0
+        for offset,count in chain:
+            stream.seek(offset);stream.write(payload[done:done+count]);done+=count
         stream.flush();os.fsync(stream.fileno())
 
 
