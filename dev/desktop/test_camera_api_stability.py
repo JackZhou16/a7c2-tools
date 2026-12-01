@@ -147,18 +147,25 @@ static uint32_t get32(const unsigned char *p) { uint32_t v; memcpy(&v, p, 4); re
 static int get16(const unsigned char *p) { int16_t v; memcpy(&v, p, 2); return v; }
 static void put32(unsigned char *p, uint32_t v) { memcpy(p, &v, 4); }
 static void path(char *out, size_t size, const char *suffix) { snprintf(out, size, "%s%s", root, suffix); }
+static int fail_readback = 0;
 static int transfer(int fd, void *data, size_t size, off_t at, int writing) {
     ssize_t n = writing ? pwrite(fd, data, size, at) : pread(fd, data, size, at);
-    return n == (ssize_t)size ? 0 : bad("transfer");
+    if (n != (ssize_t)size) return bad("transfer");
+    if (!writing && fail_readback && size > 0) ((unsigned char *)data)[0] ^= 0xff;
+    return 0;
 }
 static int replace_bytes(int fd, off_t at, const void *data, size_t size) {
     return transfer(fd, (void *)data, size, at, 1);
 }
 
+#ifdef __APPLE__
+#define st_mtim st_mtimespec
+#endif
 #include "look_undo.h"
 #include "full_look.h"
 #include "fixed_look.h"
 #include "look_icons.h"
+#include "look_readback.h"
 
 static int check_space_unit(unsigned long frsize, unsigned long bsize, unsigned long bavail, unsigned bytes, unsigned blocks) {
     uint64_t unit = frsize ? (uint64_t)frsize : (uint64_t)bsize;
@@ -198,6 +205,22 @@ int main(int argc, char **argv) {
         int r = fixed_validate(fd, img);
         free(img);
         close(fd);
+        if (r) { fputs(error, stderr); return 1; }
+        return 0;
+    }
+    if (!strcmp(argv[1], "replace-file-readback-before-rename")) {
+        if (argc != 3) return 2;
+        root = argv[2];
+        fail_readback = 1;
+        const unsigned char payload[] = "corrupt-candidate-data";
+        int r = undo_replace_file(name_count + 8, payload, sizeof(payload) - 1, 0);
+        if (!r || strcmp(error, "audio-readback")) return 3;
+        return 0;
+    }
+    if (!strcmp(argv[1], "rb-undo-size")) {
+        if (argc != 4) return 2;
+        root = argv[2];
+        int r = rb_undo(argv[3]);
         if (r) { fputs(error, stderr); return 1; }
         return 0;
     }
@@ -347,8 +370,296 @@ static const unsigned char fixed_native_basis[1792] = {0};
     done = subprocess.run([
         cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-const-variable', '-Wno-unused-function',
         '-I', str(tmp_path), '-I', str(ROOT / 'src/camera_api'),
-        '-DCAMERA_CONFIG="test_cfg.h"',
+        '-DCAMERA_CONFIG="test_cfg.h"', '-DCAMERA_API_TEST=1',
         str(ROOT / 'src/camera_api/command.c'), '-o', str(binary)
     ], capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
+
+    # Verify compiled command.c info output and name_file sentinel rejection via A7C2_TEST_ROOT.
+    cam = tmp_path / 'cam'
+    (cam / 'setting').mkdir(parents=True)
+    (cam / 'proc/sys/kernel/random').mkdir(parents=True)
+    (cam / 'proc/sys/kernel/random/boot_id').write_text('00000000-0000-0000-0000-000000000001\n', encoding='ascii')
+    (cam / 'tmp_wbshd').mkdir(parents=True)
+    env = dict(os.environ, A7C2_TEST_ROOT=str(cam))
+    info = subprocess.run([str(binary), 'info'], env=env, capture_output=True, text=True, timeout=5)
+    assert info.returncode == 0 and '"look_storage":"cp-fixed-v1"' in info.stdout, info.stderr
+
+
+def test_command_c_executes_name_layout_guard_and_mount_ro_rollback_guard(tmp_path):
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    cfg = tmp_path / 'static_cfg.h'
+    cfg.write_text(r'''
+#ifdef __APPLE__
+#define st_mtim st_mtimespec
+#ifndef MS_REMOUNT
+#define MS_REMOUNT 32
+#endif
+#ifndef MS_RDONLY
+#define MS_RDONLY 1
+#endif
+#ifndef MS_NOSUID
+#define MS_NOSUID 2
+#endif
+#ifndef MS_NODEV
+#define MS_NODEV 4
+#endif
+#ifndef MS_NOEXEC
+#define MS_NOEXEC 8
+#endif
+#ifndef MS_SYNCHRONOUS
+#define MS_SYNCHRONOUS 16
+#endif
+#ifndef MS_MANDLOCK
+#define MS_MANDLOCK 64
+#endif
+#ifndef MS_NOATIME
+#define MS_NOATIME 1024
+#endif
+#ifndef MS_NODIRATIME
+#define MS_NODIRATIME 2048
+#endif
+#ifndef MS_RELATIME
+#define MS_RELATIME (1UL << 21)
+#endif
+#ifndef ST_NODEV
+#define ST_NODEV 4
+#endif
+#ifndef ST_NOEXEC
+#define ST_NOEXEC 8
+#endif
+#ifndef ST_SYNCHRONOUS
+#define ST_SYNCHRONOUS 16
+#endif
+#ifndef ST_MANDLOCK
+#define ST_MANDLOCK 64
+#endif
+#ifndef ST_NOATIME
+#define ST_NOATIME 1024
+#endif
+#ifndef ST_NODIRATIME
+#define ST_NODIRATIME 2048
+#endif
+#ifndef ST_RELATIME
+#define ST_RELATIME (1UL << 21)
+#endif
+#endif
+#define mount(s, t, fs, f, d) ((void)(s), (void)(t), (void)(fs), (void)(d), ((f) & MS_RDONLY) && getenv("A7C2_FAIL_RO") ? (errno = EBUSY, -1) : 0)
+#define API_FULL_NATIVE 0
+#define API_FIXED_BANK 0
+#define API_MENU_ICONS 0
+static const unsigned slot_mask = 63, photo_available = 0, sound_available = 1, custom_audio_available = 1;
+static const unsigned cp_file_size = 64U, ap_file_size = 64U;
+static const struct api_guard look_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard look_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard sound_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard sound_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard custom_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+struct sound_ap_edit {unsigned offset, size; const unsigned char *before, *after, *previous;};
+static const struct sound_ap_edit sound_lifecycle_edits[] = {{0, 1, (const unsigned char[]){0}, (const unsigned char[]){0}, 0}};
+static const unsigned sound_variant_offset = 0;
+static const unsigned char sound_variant_before[] = {0,0,0,0};
+static const unsigned char sound_variant_after[] = {0,0,0,0};
+static const unsigned char sound_front_before[] = {0,0};
+static const unsigned char sound_mechanical_before[] = {0,0};
+static const unsigned table_offset = 0, table_magic = 0, table_layout = 0;
+static const unsigned photo_mask_offset = 0, photo_params_offset = 0;
+static const unsigned label_ids[] = {0x0200ab2d, 0x0200ab2c, 0x0200ab2e, 0x0200ab2f, 0x0200ab30, 0x0200ab31};
+static const char *name_files[] = {"string_english_horizontal.uxc"};
+static const unsigned name_count = 1;
+#define SOUND_GATE_SIZE 4
+static const unsigned sound_table_offset = 0, sound_gate_offset = 0, sound_front_offset = 0, sound_mechanical_offset = 0;
+static const unsigned char sound_tables[][5] = {{0},{0},{0},{0},{0}};
+static const unsigned char sound_gates[][SOUND_GATE_SIZE] = {{0},{0},{0},{0},{0}};
+static const unsigned sound_flags[] = {0, 1, 2, 3, 4};
+static const unsigned sound_states = 5;
+static const unsigned char sound_front[] = {0,0};
+static const unsigned char sound_mechanical[] = {0,0};
+''', encoding='ascii')
+    binary = tmp_path / 'a7c2-api-static'
+    done = subprocess.run([
+        cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-const-variable', '-Wno-unused-function',
+        '-I', str(tmp_path), '-I', str(ROOT / 'src/camera_api'),
+        '-DCAMERA_CONFIG="static_cfg.h"', '-DCAMERA_API_TEST=1',
+        str(ROOT / 'src/camera_api/command.c'), '-o', str(binary)
+    ], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+
+    cam = tmp_path / 'cam'
+    for d in ('cp', 'usr/lib', 'usr/share/app', 'usr/share/avsystemsound', 'setting', 'tmp_wbshd', 'proc/sys/kernel/random'):
+        (cam / d).mkdir(parents=True)
+    (cam / 'cp/cpapp-b.bin').write_bytes(bytes(64))
+    (cam / 'usr/lib/appFw.so').write_bytes(bytes(64))
+    (cam / 'proc/sys/kernel/random/boot_id').write_text('00000000-0000-0000-0000-000000000001\n', encoding='ascii')
+    # Build a valid 2866-entry UXC header whose slot-1 pointer is sentinel 0xffff -> must fail with name-layout.
+    count = 2866
+    uxc = bytearray(b'uxc\x07\0\0\0\0' + struct.pack('<HHI', 8, 5, count | (count << 12)) + b'\xff\xff' * count)
+    uxc.extend(bytes((-len(uxc)) % 4))
+    (cam / 'usr/share/app/string_english_horizontal.uxc').write_bytes(bytes(uxc))
+
+    env = dict(os.environ, A7C2_TEST_ROOT=str(cam))
+    res = subprocess.run([str(binary), 'look', '1', 'Test'], input=bytes(1324), env=env, capture_output=True, timeout=5)
+    assert res.returncode == 1
+    assert b'"error":"name-layout"' in res.stdout, res.stdout + res.stderr
+
+    # Also test an out-of-bounds non-sentinel pointer -> must also return name-layout (not read).
+    rid_index = (0x0200ab2d & 0xffffff) - 0xa000
+    struct.pack_into('<H', uxc, 16 + 2 * rid_index, 50000)
+    (cam / 'usr/share/app/string_english_horizontal.uxc').write_bytes(bytes(uxc))
+    res2 = subprocess.run([str(binary), 'look', '1', 'Test'], input=bytes(1324), env=env, capture_output=True, timeout=5)
+    assert res2.returncode == 1
+    assert b'"error":"name-layout"' in res2.stdout, res2.stdout + res2.stderr
+
+
+def test_undo_replace_file_preserves_target_and_removes_stage_on_readback_failure(native_stability_harness, tmp_path):
+    audio_dir = tmp_path / 'usr/share/avsystemsound'
+    audio_dir.mkdir(parents=True)
+    target = audio_dir / 'custom.txt'
+    original = b'original-good-custom-txt'
+    target.write_bytes(original)
+    done = subprocess.run([str(native_stability_harness), 'replace-file-readback-before-rename', str(tmp_path)],
+                          capture_output=True, timeout=5)
+    assert done.returncode == 0, done.stderr
+    assert target.read_bytes() == original
+    assert not (audio_dir / 'custom.txt.a7c2-new').exists()
+
+
+def test_rb_undo_accepts_large_fixed_bank_journal_and_rejects_oversize(native_stability_harness, tmp_path):
+    setting = tmp_path / 'setting'
+    setting.mkdir()
+    ok_name = 'a7c2-api.undo.Ab12Cd'
+    (setting / ok_name).write_bytes(b'A7IUNDO1' + b'\0' * 250000)
+    ok = subprocess.run([str(native_stability_harness), 'rb-undo-size', str(tmp_path), ok_name],
+                        capture_output=True, timeout=5)
+    assert ok.returncode == 0 and b'"bytes":250008' in ok.stdout, ok.stderr
+
+    too_big = 'a7c2-api.undo.Zz99Yy'
+    (setting / too_big).write_bytes(b'A7IUNDO1' + b'\0' * 524288)
+    bad = subprocess.run([str(native_stability_harness), 'rb-undo-size', str(tmp_path), too_big],
+                         capture_output=True, timeout=5)
+    assert bad.returncode == 1 and bad.stderr == b'undo-size'
+
+
+def test_command_c_bounds_and_rollback_mount_failure_invariants():
+    src = (ROOT / 'src/camera_api/command.c').read_text(encoding='utf-8')
+    assert 'if(ptr==65535||base+(off_t)ptr*4+4>s.st_size)' in src
+    assert 'if(sizeof(csv)-at<10)return bad("audio-config-size");' in src
+    assert '((custom||reset_sound)&&space_for(2,custom?53248:4096,2,2))' in src
+    assert 'if(restore_mounts()){result=-1;release=0;undo_rolled_back=0;}' in src
+
+
+def test_aarch64_native_workers_open_flags_and_bounds():
+    res_src = (ROOT / 'src/looks/native/resource_files.c').read_text(encoding='utf-8')
+    assert '!out.files[req.index].status' not in res_src
+    assert '!out.stages[req.index].status' not in res_src
+    assert 'if(!value.status)out.status=sc(35,-100,(i64)paths[req.index]' in res_src
+    assert res_src.index('!deletable[req.index]') < res_src.index('remount(0)')
+
+    names_src = (ROOT / 'src/looks/native/names.c').read_text(encoding='utf-8')
+    assert '0x10000' not in names_src.split('*/', 2)[-1]
+    assert '0x20000' not in names_src.split('*/', 2)[-1]
+    assert '0x200c1' not in names_src
+    assert 'NAMES_DIRECTORY=0x8c000' in names_src and 'NAMES_READ=0x88000' in names_src
+
+    pf_src = (ROOT / 'src/vertical/native/portrait_frames.c').read_text(encoding='utf-8')
+    assert '0x20000' not in pf_src.split('*/', 2)[-1]
+    assert '0x20002' not in pf_src
+    assert 'PF_READ=0x88000,PF_RDWR=0x88002' in pf_src
+
+    sf_src = (ROOT / 'src/shutter_sound/native/sound_files.c').read_text(encoding='utf-8')
+    assert 'if(size>sizeof(scratch))return -75;' in sf_src
+    assert 'if(!v&&sound_sizes[index]>sizeof(scratch))v=-75;' in sf_src
+
+
+def test_aarch64_native_workers_compile_cleanly_with_clang(tmp_path):
+    clang = shutil.which('clang')
+    if not clang:
+        pytest.skip('clang is required for AArch64 cross syntax/object verification')
+    probe_probe = subprocess.run([clang, '--target=aarch64-none-elf', '-ffreestanding', '-x', 'c', '-c', '-', '-o', str(tmp_path / 'p.o')],
+                                 input='int f(void){return 0;}\n', capture_output=True, text=True, timeout=15)
+    if probe_probe.returncode != 0:
+        pytest.skip('clang lacks aarch64-none-elf target support')
+
+    (tmp_path / 'res.h').write_text('''
+#define FILE_COUNT 2
+static const char resource_directory[] = "/usr/share/screenreader";
+static const char *paths[] = {"/usr/share/screenreader/a.bin", "/usr/share/screenreader/a_info.txt"};
+static const char *staging[] = {"/usr/share/screenreader/.a7c2-restore-a.bin.tmp", "/usr/share/screenreader/.a7c2-restore-a_info.txt.tmp"};
+static const struct Info expected_files[] = {{0,0,0,{0}},{0,0,0,{0}}};
+static const struct Info expected_stages[] = {{-2,0,0,{0}},{-2,0,0,{0}}};
+static const u8 deletable[] = {1, 0};
+static const u64 target_sizes[] = {64UL, 64UL};
+static const u8 target_hashes[][32] = {{0},{0}};
+struct Guard {u64 offset;u32 size;const u8 *bytes;};
+static const u8 guard_0[] = {1,2,3,4};
+static const struct Guard guards[] = {{0UL, 4, guard_0}};
+static const u32 guard_count = 1;
+''', encoding='ascii')
+    (tmp_path / 'names_base.h').write_text('''
+static const u32 asset_count = 1, original_uid = 0, original_gid = 0, selected_mask = 1;
+static const char backup_prefix[] = "/usr/share/app/.a7c2-lut-0123456789abcdef-";
+static const struct Asset assets[] = {{"string_english_horizontal.uxc", 6000, {0}, {0}}};
+static const u32 after_sizes[] = {6064};
+static const u32 old_counts[] = {2860};
+static const u32 label_ids[6] = {0x0200ab2d,0x0200ab2c,0x0200ab2e,0x0200ab2f,0x0200ab30,0x0200ab31};
+static const u32 old_pointers[][6] = {{65535,65535,65535,65535,65535,65535}};
+static const char *names[6] = {"A","B","C","D","E","F"};
+static const u64 ap_size = 1024;
+static const u8 ap_plain_hash[32] = {0}, ap_named_hash[32] = {0};
+''', encoding='ascii')
+    (tmp_path / 'pf.h').write_text('''
+struct PfWindow {u64 at;u32 size;const u8 *old,*value,*previous;};
+struct PfFile {const char *path;u64 before_size,after_size,tail_size;const u8 *tail;u32 count,retain_tail;const struct PfWindow *windows;};
+static const u8 b0[4] = {0}, b1[4] = {1};
+static const struct PfWindow w0[] = {{0, 4, b0, b1, 0}};
+static const struct PfFile pf_files[] = {{"/usr/share/app/image_00_32_IPSX.uxc", 16, 16, 0, 0, 1, 0, w0}};
+static const u32 pf_count = 1;
+''', encoding='ascii')
+    (tmp_path / 'sf.h').write_text('''
+static const u8 s0[64] = {0}, s1[64] = {0}, prev_csv[64] = {0};
+static const u8 *sound_data[2] = {s0, s1};
+static const u32 sound_sizes[2] = {64, 64};
+static const u8 *previous_csv = prev_csv;
+static const u32 previous_csv_size = 64;
+static const i64 previous_temporary_sizes[2] = {16, -1};
+static const u64 previous_temporary_hashes[2] = {0, 0};
+''', encoding='ascii')
+    (tmp_path / 'uc.h').write_text('/* empty */\n', encoding='ascii')
+
+    cases = [
+        ('resource_voice', ROOT / 'src/looks/native/resource_files.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="res.h"']),
+        ('resource_portrait', ROOT / 'src/looks/native/resource_files.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="res.h"', '-DRESOURCE_PORTRAIT']),
+        ('names_legacy', ROOT / 'src/looks/native/names.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="names_base.h"']),
+        ('names_stream_install', ROOT / 'src/looks/native/names.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="names_base.h"', '-DCHECKPOINT_BYTES', '-DBYTE_NAME_UPDATES', '-DCHECKPOINT_STREAM_RESTORE', '-DBYTE_NAME_STREAM_INSTALL']),
+        ('names_stream_restore', ROOT / 'src/looks/native/names.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="names_base.h"', '-DCHECKPOINT_BYTES', '-DCHECKPOINT_STREAM_RESTORE']),
+        ('names_purge', ROOT / 'src/looks/native/names.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="names_base.h"', '-DCHECKPOINT_BYTES', '-DNAMES_PURGE']),
+        ('portrait_frames', ROOT / 'src/vertical/native/portrait_frames.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="pf.h"']),
+        ('sound_files_base', ROOT / 'src/shutter_sound/native/sound_files.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="sf.h"']),
+        ('sound_files_update', ROOT / 'src/shutter_sound/native/sound_files.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="sf.h"', '-DSOUND_UPDATE', '-DREPLACE_RECORDED_TEMPORARIES']),
+        ('usb_command', ROOT / 'src/camera_api/usb_command.c', ['-I', str(tmp_path), '-DPATCH_MANIFEST="uc.h"']),
+    ]
+    for label, src, flags in cases:
+        done = subprocess.run([
+            clang, '--target=aarch64-none-elf', '-ffreestanding', '-fno-builtin',
+            '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-unused-const-variable', '-Wno-unused-parameter', '-Werror',
+            '-c', str(src), '-o', str(tmp_path / f'{label}.o'), *flags
+        ], capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, f'{label}: {done.stderr}'
+
+
+def test_targeted_sound_accepts_api_reset_empty_csv_and_rejects_garbage():
+    import targeted_sound
+    empty = targeted_sound.encode({})
+    assert targeted_sound.decode(empty) == {}
+    audio, csv, name, rows = targeted_sound.configuration(empty, bytes(64), 'electronic', installed=True, initialize_missing=True)
+    assert len(audio) == 64 and name == targeted_sound.FILES[0] and set(rows) == {3}
+    assert targeted_sound.decode(csv) == rows
+    with pytest.raises(ValueError):
+        targeted_sound.decode(b'garbage')
+    with pytest.raises(ValueError):
+        targeted_sound.decode(empty + b'extra')
+    with pytest.raises(ValueError):
+        targeted_sound.configuration(b'', bytes(64), 'both', installed=True)
 

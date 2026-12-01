@@ -133,18 +133,20 @@ __attribute__((visibility("default"))) void _init(void) {
     if(!out.status&&req.mode) {
         /* Refuse any target/staging change since this request's fresh inventory. */
         struct Info value;out.status=current(req.index,req.mode==4,&value);
-        if(!out.status){rw=1;out.status=remount(0);}
-        if(!out.status&&req.mode==1) {
-            if(!deletable[req.index])out.status=-22;
-            else if(!out.files[req.index].status)out.status=sc(35,-100,(i64)paths[req.index],0,0,0,0);
-        } else if(!out.status&&req.mode==2)out.status=append_chunk(req.index);
-        else if(!out.status&&req.mode==3) {
-            struct Info value;out.status=inspect(staging[req.index],&value);
-            if(!out.status&&(value.status||value.size!=target_sizes[req.index]||!equal(value.hash,target_hashes[req.index],32)))out.status=-84;
-            if(!out.status)out.status=sc(38,-100,(i64)staging[req.index],-100,(i64)paths[req.index],0,0);
-        } else if(!out.status&&req.mode==4&&!out.stages[req.index].status)
-            out.status=sc(35,-100,(i64)staging[req.index],0,0,0,0);
-        if(!out.status){out.changed=1;out.status=sync_dir();}
+        if(!out.status&&req.mode==1&&!deletable[req.index])out.status=-22;
+        if(!out.status&&!((req.mode==1||req.mode==4)&&value.status==-2)) {
+            rw=1;out.status=remount(0);
+            if(!out.status&&req.mode==1) {
+                if(!value.status)out.status=sc(35,-100,(i64)paths[req.index],0,0,0,0);
+            } else if(!out.status&&req.mode==2)out.status=append_chunk(req.index);
+            else if(!out.status&&req.mode==3) {
+                struct Info staged;out.status=inspect(staging[req.index],&staged);
+                if(!out.status&&(staged.status||staged.size!=target_sizes[req.index]||!equal(staged.hash,target_hashes[req.index],32)))out.status=-84;
+                if(!out.status)out.status=sc(38,-100,(i64)staging[req.index],-100,(i64)paths[req.index],0,0);
+            } else if(!out.status&&req.mode==4&&!value.status)
+                out.status=sc(35,-100,(i64)staging[req.index],0,0,0,0);
+            if(!out.status){out.changed=1;out.status=sync_dir();}
+        }
     }
     out.readonly=rw?remount(1):mount_state(1);if(out.readonly&&!out.status)out.status=out.readonly;
     i64 fd=op("/tmp/jiritsu/a7c2.runtime.result",0x241);

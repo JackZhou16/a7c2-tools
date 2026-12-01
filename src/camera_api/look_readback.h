@@ -77,7 +77,7 @@ static int rb_undo(const char *name) {
     char p[640];snprintf(p,sizeof p,"%s/setting/%s",root,name);
     int fd=open(p,O_RDONLY|O_NOFOLLOW);struct stat st;
     if(fd<0)return bad("undo-open");
-    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<8||st.st_size>200000){close(fd);return bad("undo-size");}
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<8||st.st_size>524288){close(fd);return bad("undo-size");}
     int result=rb_chunk(fd,4294967295U,0,(uint64_t)st.st_size);close(fd);return result;
 }
 static int rb_result(const char *identifier) {

@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 深化机内 worker 与 API 安全性：修正 `names.c` 和 `portrait_frames.c` 的 Linux AArch64 `O_DIRECTORY`/`O_NOFOLLOW` 打开标志（替换误用的 `O_DIRECT`/`O_LARGEFILE` 位掩码）；修复 `resource_files.c` 模式 1/4 检查未填充清单字段并在校验可删性前挂载 `/usr` 可写的问题；为 `sound_files.c` 全部读回增加 `sizeof(scratch)` 上限校验与 `EINTR` 重试；在 `look_undo.h` 改为 `rename()` 前完成音频文件读回校验；在 `command.c` 补齐 `name_file()` 指针边界、`publish_audio_config()` 尾部边界、`sound both reset` 空间预检，并在 `restore_mounts()` 失败时清零 `undo_rolled_back`；将 `rb_undo` 诊断读回上限提升至 512 KiB；在 `wifi_ssh.c` 中批量排空突发 netlink 消息；并让 `targeted_sound`/`sshupdates` 正确识别 `a7c2-api sound both reset` 写入的空 `custom.txt`。
 - 加固机内固件稳定性：`wifi-ssh` 改用自管道 + `poll()`、有界 `SIGTERM` 转 `SIGKILL` 停止流程、即时 `SIGCHLD` 回收并忽略 `SIGPIPE`；`boot.sh` 复制前先清理旧 `dropbear`/`authorized_keys` 以避免 `ETXTBSY`。`a7c2-api` 在恢复只读挂载前先关闭 `/cp` 句柄，校验固定槽位全部 14 条 Gamma 曲线，`space_for()` 防护 `f_frsize==0` 与 32 位溢出，图标追加前先校对齐边界并保证清理幂等。`usb_command.c` 将 `RLIMIT_NOFILE` 关闭循环上限钳制为 65536，`usbapi.py` 在结果异常时输出退出码与 `stderr` 且继续保留机内现场。
 - 自定义外观导入会拒绝输出端点为零的原生 Gamma 曲线。桌面端也会拒绝采样轴未覆盖到 65535 的记录。保存相同菜单图标时，机内程序逐个释放未变化的图标库，并跳过对这些文件的写入。
 - 恢复流程在提取参考文件前，再次核对解码副本的机型和版本。外层 DAT 读取器会拒绝缺失、截断或重复的必要数据块、无效的 USB 描述表，以及末尾校验值之后的多余数据。固件构建遇到需要替换的稀疏 TAR 条目时会停止。

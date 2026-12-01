@@ -140,9 +140,16 @@ int main(void) {
         if(fds[1].revents&POLLIN)drain_wake();
         if(quitting)break;
         if(fds[0].revents&(POLLIN|POLLERR|POLLHUP|POLLNVAL)) {
-            char messages[8192];ssize_t n=recv(fd,messages,sizeof(messages),MSG_DONTWAIT);
-            if(n==0)break;
-            if(n<0&&errno!=EINTR&&errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=ENOBUFS)break;
+            int fatal=0;
+            for(int k=0;k<64;k++) {
+                char messages[8192];ssize_t n=recv(fd,messages,sizeof(messages),MSG_DONTWAIT);
+                if(n>0)continue;
+                if(n==0){fatal=1;break;}
+                if(errno==EAGAIN||errno==EWOULDBLOCK)break;
+                if(errno==EINTR||errno==ENOBUFS)continue;
+                fatal=1;break;
+            }
+            if(fatal)break;
         }
     }
     stop_service(&child);close(fd);close(wake_pipe[0]);close(wake_pipe[1]);close(lock);return 0;

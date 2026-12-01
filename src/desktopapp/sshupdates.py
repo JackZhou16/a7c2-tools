@@ -159,7 +159,8 @@ def compile_sound(folder,payload,selection,csv,output):
     if programs['appFw.so']!=current['appFw.so']:
         raise ValueError('基础固件尚未加入自定义音效读取器；请先在电脑重新生成固件候选')
     raw=Path(payload).read_bytes()
-    audio,configuration,name,rows=targeted_sound.configuration(csv,raw,selection,installed=bool(csv))
+    audio,configuration,name,rows=targeted_sound.configuration(csv,raw,selection,installed=bool(csv),
+        initialize_missing=csv==targeted_sound.encode({}))
     updates={'/usr/share/avsystemsound/'+name:(None,audio),
              '/usr/share/avsystemsound/custom.txt':(csv or None,configuration)}
     if programs['cpapp-b.bin']!=current['cpapp-b.bin']:

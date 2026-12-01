@@ -116,7 +116,7 @@ def decode(csv):
             raise ValueError('Custom sound row dimensions differ')
         if offset+size>51200:raise ValueError('Custom sound row exceeds audio bounds')
         rows[kind]=dict(name=match[2].decode(),size=size,offset=offset)
-    if not rows or encode(rows)!=csv:raise ValueError('Unrecognized custom sound configuration; preserve diagnostics')
+    if encode(rows)!=csv:raise ValueError('Unrecognized custom sound configuration; preserve diagnostics')
     if (1 in rows)!=(2 in rows):raise ValueError('Incomplete mechanical sound pair')
     if 1 in rows and (rows[2]['name']!=rows[1]['name'] or rows[2]['size']!=64 or
                       rows[2]['offset']!=rows[1]['size'] or rows[1]['offset']):
@@ -209,11 +209,12 @@ def install_connected(camera,root,state,payload,selection,backup_copy,zig=None):
     runtime=boot_trial.probe(camera,root,state,dict(probe=str(probe),wbi=str(wbi)))
     reserved={Path(row['filename']).name for row in runtime['entries'] if row.get('kind') in KINDS
               if row.get('filename','').startswith(ROOT) and Path(row['filename']).name in FILES}
-    # Card builds include the sparse loader before the first custom clip exists.
-    # Only that pristine state may initialize a missing CSV: neither RAM nor
-    # persistent owned files may contain a previous custom sound to preserve.
-    initial=installed and csv_source is None and sparse(ap) and not reserved
-    if initial:
+    # Card builds include the sparse loader before the first custom clip exists,
+    # and `a7c2-api sound both reset` clears custom.txt to encode({}).
+    # Only those explicit empty states may initialize without prior rows.
+    empty_reset=csv_source==encode({})
+    initial=installed and sparse(ap) and not reserved and (empty_reset or csv_source is None)
+    if initial and not empty_reset:
         initial=all(camera.read(ROOT+name,True) is None for name in FILES)
     audio,csv,filename,rows=configuration(old_csv,payload,selection,installed=installed,
         reserved_names=reserved,initialize_missing=initial)

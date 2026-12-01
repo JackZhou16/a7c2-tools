@@ -96,18 +96,20 @@ static int undo_replace_file(unsigned id,const unsigned char *data,size_t size,i
     char p[640],temporary[680];if(undo_file_path(id,p,sizeof p))return -1;
     snprintf(temporary,sizeof temporary,"%s.a7c2-%s",p,restoring?"undo":"new");
     int fd=open(temporary,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW,0644);if(fd<0)return bad("audio-stage");
-    int result=-1;
+    int result=-1,renamed=0;
     if(transfer(fd,(void*)data,size,0,1)||fsync(fd))goto done;
-    if(rename(temporary,p)||undo_sync_audio())goto done;
     unsigned char check[1024];
     for(size_t at=0;at<size;){size_t n=size-at;if(n>sizeof check)n=sizeof check;
         if(transfer(fd,check,n,(off_t)at,0)||memcmp(check,data+at,n))goto done;at+=n;}
+    if(rename(temporary,p))goto done;
+    renamed=1;
+    if(undo_sync_audio())goto done;
 #ifdef CAMERA_API_TEST
     if(!restoring){const char *signal_at=getenv("A7C2_API_SIGNAL_AT");
         if(signal_at&&strtoul(signal_at,NULL,10)==undo_count){raise(SIGHUP);raise(SIGTERM);}}
 #endif
     result=0;
-done:close(fd);if(result)unlink(temporary);return result?bad("audio-readback"):0;
+done:close(fd);if(result&&!renamed)unlink(temporary);return result?bad("audio-readback"):0;
 }
 
 static int undo_mark(const char *marker) {

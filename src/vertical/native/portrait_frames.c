@@ -10,6 +10,8 @@ _Static_assert(sizeof(struct PfStat)==128,"stat ABI");
 _Static_assert(sizeof(struct PfResult)==64,"portrait report ABI");
 static struct PfResult result;
 static i64 handles[3]={-1,-1,-1};
+/* Linux AArch64: NOFOLLOW=0x8000,CLOEXEC=0x80000 (0x20000 is O_LARGEFILE). */
+enum {PF_READ=0x88000,PF_RDWR=0x88002};
 static u8 io_buf[4096],memory_buf[4096],verify_buf[4096];
 
 static int pf_same(const u8*a,const u8*b,u32 n){for(u32 i=0;i<n;i++)if(a[i]!=b[i])return 0;return 1;}
@@ -131,7 +133,7 @@ __attribute__((visibility("default"))) void _init(void) {
  if(!result.status){i64 state=pf_mount();if(state<0)result.status=state;}
  result.phase=1;
  for(u32 i=0;i<pf_count&&!result.status;i++) {
-  result.file=i;handles[i]=op(pf_files[i].path,0x20000);
+  result.file=i;handles[i]=op(pf_files[i].path,PF_READ);
   if(handles[i]<0){result.status=handles[i];break;}
   u64 size=0;result.status=pf_size(handles[i],&size);
   if(!result.status)result.status=pf_tail(handles[i],&pf_files[i],size);
@@ -144,7 +146,7 @@ __attribute__((visibility("default"))) void _init(void) {
   result.phase=2;result.status=pf_freeze();
   if(!result.status){result.phase=3;result.status=pf_remount(0);}
   if(!result.status)for(u32 i=0;i<pf_count&&!result.status;i++) {
-   cl(handles[i]);handles[i]=op(pf_files[i].path,0x20002);if(handles[i]<0)result.status=handles[i];
+   cl(handles[i]);handles[i]=op(pf_files[i].path,PF_RDWR);if(handles[i]<0)result.status=handles[i];
   }
   if(!result.status)result.phase=4;
   for(u32 step=0;step<pf_count&&!result.status;step++) {

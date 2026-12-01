@@ -16,7 +16,8 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 3. `f15e575` — Pin recovery imports to a validated cache generation
 4. `5fb1a99` — Validate A7C II recovery snapshot identity and update container boundaries
 5. `a752226` — Reject zero-endpoint Gamma curves and free unchanged icon banks *(committed from previously staged work)*
-6. *(current commit)* — Harden on-camera `wifi-ssh` daemon, `a7c2-api`, `usb_command.c`, `fixedbank` Gamma validation, and `usbapi` diagnostics + `HANDOFF.md`
+6. `17e7fae` — Harden on-camera daemon, API teardown, fixedbank curves and add `HANDOFF.md` *(Pass 1)*
+7. *(Pass 2 commit)* — Fix AArch64 open flags & bounds in native workers, atomic audio readback order, `a7c2-api` safety guards, and sound-reset CSV interop
 
 ---
 
@@ -55,7 +56,25 @@ Fetched and audited all 89 upstream issues + 173 comments on 2026-12-01. Key sta
 - **`look_undo.h` & `look_icons.h` memory/bounds hygiene**: Made `undo_close()` and `icons_close()` idempotent (no `close(-1)`, no dangling pointers), tracked `undo_created` explicitly instead of checking a closed `undo_fd`, and checked `I_MAX_APPEND`/`I_MAX_FILE` *including* alignment padding before writing into `v->after`.
 - **Full 14-curve Gamma validation (`photoformat.py`, `fixedbank.py`, `full_look.h`, `fixed_look.h`)**: Every slot's 14 Gamma curves (2 domains × 7 columns) are validated for axis coverage through 65535, 18-bit range, monotonicity, positive endpoint, and `0x220` endpoint metadata on both desktop firmware build and on-camera API write.
 - **`usb_command.c` & `usbapi.py` (Issue #81)**: Clamped `RLIMIT_NOFILE` close loop at `65536` (prevents hanging the detached monitor child if `nofile` is huge/`RLIM_INFINITY`); guarded `cl(fd)` when `fd < 0`; improved `usbapi._collect()` error reporting with exit status and `stderr` while strictly preserving `/tmp/jiritsu/a7c2.api.*` on failure.
-- **Tests**: `dev/desktop/test_camera_api_stability.py` (11/11 passed, including compiling full `command.c` with `API_FULL_NATIVE=1 API_FIXED_BANK=1 API_MENU_ICONS=2`), `dev/desktop/test_native_gamma.py` (5/5), `dev/desktop/test_native_icon_resources.py` (2/2).
+- **Tests (Pass 1)**: `dev/desktop/test_wifi_ssh.py` (5/5 passed with `cc -std=c11 -Wall -Wextra -Werror`), `dev/desktop/test_camera_api_stability.py` (11/11), `dev/desktop/test_native_gamma.py` (5/5), `dev/desktop/test_native_icon_resources.py` (2/2).
+
+### 3.3 Pass 2 Deep Hardening — AArch64 Native Workers, Atomic Audio, API Guards & Sound Interop
+- **Linux AArch64 `O_DIRECTORY`/`O_NOFOLLOW` open-flag fixes (`src/looks/native/names.c`, `src/vertical/native/portrait_frames.c`)**:
+  - On Linux AArch64, `O_DIRECTORY=0x4000`, `O_NOFOLLOW=0x8000`, `O_DIRECT=0x10000`, `O_LARGEFILE=0x20000` (different from x86_64!).
+  - `names.c:sync_dir()` was opening `/usr/share/app` with `0x10000` (`O_DIRECT` instead of `O_DIRECTORY`), and regular file opens in `names.c` and `portrait_frames.c` passed `0x20000`/`0x200c1`/`0x20002` (`O_LARGEFILE` instead of `O_NOFOLLOW`). Switched to explicit AArch64 flags `0x8c000` (`O_CLOEXEC|O_NOFOLLOW|O_DIRECTORY`), `0x88000` (`O_CLOEXEC|O_NOFOLLOW`), `0x880c1`, and `0x88002` (matching `resource_files.c` and `sound_files.c`).
+  - Also hardened `names.c:mount_state()` with an `EINTR`/short-read loop and added regular-file / `st.size` / `a->size+12` bounds checks in `names.c:recreate_original()`.
+- **Unpopulated inventory check & premature `/usr` RW remount fix (`src/looks/native/resource_files.c`)**:
+  - When `req.mode != 0`, `out.files[]` and `out.stages[]` are not populated (zero-initialized), while `current()` populates local `struct Info value`. Modes 1 and 4 checked `!out.files[req.index].status` / `!out.stages[req.index].status` instead of `!value.status`, causing `unlinkat` to fail with `-ENOENT` when a target/stage was already absent. Fixed to check `!value.status`, reject non-deletable indices (`!deletable[req.index]`) *before* `remount(0)`, and skip `/usr` RW remount entirely when mode 1/4 already matches absent inventory.
+- **Bounded `scratch` readback & `EINTR` retry (`src/shutter_sound/native/sound_files.c`)**:
+  - Guarded `check()` (`read`, syscall 63) and added `read_scratch_at()` (`pread`, syscall 67) for `old_csv()`, `check_temporary()`, and `replace_atomic()` to check `size <= sizeof(scratch)` (`-75`), retry `-4` (`EINTR`), handle short reads, and check `close_file(&fd)` before `rename()`.
+- **Atomic audio readback order & `a7c2-api` transaction guards (`src/camera_api/look_undo.h`, `command.c`, `look_readback.h`, `wifi_ssh.c`)**:
+  - `look_undo.h:undo_replace_file()` now verifies byte-for-byte readback of the staged temporary file **before** calling `rename(temporary, p)` and `undo_sync_audio()` (tracking `renamed` so corrupt bytes can never replace `custom.txt` / `custom-shutter*.bin`).
+  - `command.c`: added explicit `ptr == 65535 || base + ptr*4 + 4 > s.st_size` bounds check in `name_file()` (returning `name-layout`); checked `sizeof(csv) - at < 10` before writing `"/* END */\n"` in `publish_audio_config()`; added `/usr` preflight space/inode check for `sound both reset`; cleared `undo_rolled_back = 0` when `restore_mounts()` fails in `cleanup:` so the API never falsely reports `"rollback_complete":true` while holding the lock and leaving a partition RW.
+  - `look_readback.h:rb_undo()` raised its diagnostic size limit from `200000` to `524288` to cover fixed-bank + icon/name undo journals budgeted by `command.c`.
+  - `wifi_ssh.c`: drains queued netlink messages in a bounded non-blocking loop (`k < 64`) on socket activity to prevent `ENOBUFS` overflow and redundant `getifaddrs()` bursts during Wi-Fi link transitions.
+- **Custom sound reset CSV interoperability (`src/shutter_sound/targeted_sound.py`, `src/desktopapp/sshupdates.py`)**:
+  - `a7c2-api sound both reset` writes `encode({})` to `custom.txt`, which `targeted_sound.decode()` previously rejected with `Unrecognized custom sound configuration`. Updated `decode()`, `install_connected()`, and `sshupdates.compile_sound()` to accept exact `encode({})` (still rejecting garbage/trailing bytes and missing configs).
+- **Tests (Pass 2)**: `dev/desktop/test_camera_api_stability.py` expanded to **18/18 passed** (including executing compiled `look_undo.h`, `look_readback.h`, both `API_FIXED_BANK=1` and `API_FIXED_BANK=0` builds of `command.c`, and cross-compiling all **10 freestanding AArch64 worker configs** via `clang --target=aarch64-none-elf -ffreestanding -Wall -Wextra -Werror`). Full runnable offline suite: **125 passed, 0 new failures**.
 
 ---
 
@@ -77,19 +96,24 @@ These were identified by static audit of `src/looks/looktool/fixedbankcode.py` a
 4. **Cross-check `fixedregion.py` cold-boot under NOR/XIP vs RAM boot**:
    - Confirm in 4-core QEMU Cortex-A9 whether `0x02700000–0x02B00000` survives full WBI suspend/resume cycles (normal switch OFF → switch ON without battery pull), or if any CP sleep/wake path loses the `A7_FIXED` MMU entries or RAM contents! **This is a prime suspect if camera lockups occur specifically after standby/wake rather than fresh cold boot.**
 
-### 4.2 Linux / AArch64 Verification Suite (Run on Linux/WSL with `zig` + `qemu-aarch64`)
-1. Run `dev/ssh/test_wifi_events_linux.py` under `unshare --net` with AArch64 `wifi-ssh` + real Dropbear to verify:
-   - zero idle CPU ticks with the new `poll()` + self-pipe loop,
+### 4.2 Prebuilt-Binary & Toolchain-Dependent Fixes (Require `zig` + `unicorn` + Linux/WSL)
+1. **`src/vertical/native/aliases.c` (lines 31 & 39) + prebuilt `src/vertical/assets/aliases*.so` + `dev/vertical/test_aliases.py` (lines 48 & 53)**:
+   - **Confirmed AArch64 flag bug** (same bug fixed in `names.c` & `portrait_frames.c` in Pass 2): `rs_sync()` calls `op("/usr/share/app", 0x10000)` (`O_DIRECT` on AArch64 instead of `O_DIRECTORY=0x4000` / `0x8c000`) and `rs_source()` calls `op(src[i], 0x20000)` (`O_LARGEFILE` instead of `O_NOFOLLOW=0x8000` / `0x88000`).
+   - **Deliberately left untouched in Pass 2** because `src/vertical/assets/aliases.so` and `aliases_recovery.so` are checked-in prebuilt AArch64 binaries (and `dev/vertical/test_aliases.py:48,53` currently asserts the old x86 values against those `.so` files). Once `zig` + `unicorn` are available, fix `aliases.c`, rebuild `aliases.so` and `aliases_recovery.so`, and update `dev/vertical/test_aliases.py` assertions together so source and binaries stay in sync.
+2. Run `dev/ssh/test_wifi_events_linux.py` under `unshare --net` with AArch64 `wifi-ssh` + real Dropbear to verify:
+   - zero idle CPU ticks with the new `poll()` + self-pipe loop and bounded netlink drain,
    - rapid Wi-Fi IP toggles without `ETXTBSY`,
    - `SIGTERM` teardown while an SSH child ignores `SIGTERM`.
-2. Run `dev/ssh/test_camera_command_linux.py` and `dev/ssh/test_resource_transport_linux.py` with AArch64 `a7c2-api` to verify full look/icon/sound transactions, `fixed_close()` before read-only remount, and `fixed_validate()` curve checks.
-3. Build a signed test firmware (`firmwarelocal.build` with official 2.01 `BODYDATA.DAT` — note: keep `BODYDATA.DAT` outside git!) and run `dev/firmware/verify_native.py --body-loader`.
+3. Run `dev/ssh/test_camera_command_linux.py`, `dev/ssh/test_resource_transport_linux.py`, `dev/desktop/test_resource_files_native.py`, `dev/desktop/test_names_native.py`, `dev/desktop/test_names_forward_native.py`, `dev/desktop/test_names_purge_native.py`, `dev/shutter_sound/tests/test_overwrite_native.py`, and `dev/vertical/test_portrait_native.py` with `zig` + `unicorn` + `qemu-aarch64`.
+4. Build a signed test firmware (`firmwarelocal.build` with official 2.01 `BODYDATA.DAT` — note: keep `BODYDATA.DAT` outside git!) and run `dev/firmware/verify_native.py --body-loader`.
 
 ### 4.3 Secondary Upstream Issues Worth Tracking Separately
 - **#80**: Include `r5fit/data/inputs.npz`, `r5fit/data/context.npz`, and `src/looks/assets/cube-dcp-base.dcp` in the macOS packaging spec + add a CI parity check against Windows.
 - **#63**: Investigate fast-shutter (< 1/8s) electronic shutter sound fallback in CP sound routing.
 - **#83**: Fix macOS UI scroll area after adding 4+ custom looks in the install wizard.
-- **#41 / `test_firmware_boot.py:83`**: Note that upstream's `test_ssh_only_adds_async_dispatch_after_vendor_boot` currently fails because `sshboot.patch_startup` also invokes `startup.patch_log_hook` (while `test_log_startup.py` passes).
+- **Pre-existing upstream test mismatches**:
+  - `dev/desktop/test_firmware_boot.py:83` (`test_ssh_only_adds_async_dispatch_after_vendor_boot`) fails because `sshboot.patch_startup` also invokes `startup.patch_log_hook` (while `test_log_startup.py` passes).
+  - `dev/desktop/test_ssh_updates.py:79` (`test_version_restore_requires_exact_native_version_file_and_is_explicit`) hardcodes `b'\x01\x03'` (`3.01`) while `desktopapp.VERSION` is `3.11` (`b'\x11\x03'`).
 
 ---
 

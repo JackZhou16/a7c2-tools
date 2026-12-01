@@ -129,9 +129,12 @@ static int name_file(const char *filename,int slot,const char *name,int writing)
     unsigned count=get32(header+12)&0x1fff;off_t base=(16+count*2+3)&~3;
     if(memcmp(header,"uxc\7\0\0\0\0",8)||header[8]!=8||header[9]||header[10]!=5||header[11]||count!=2866||s.st_size%4||s.st_size<base){bad("name-layout");goto done;}
     unsigned rid=label_ids[slot-1];off_t index=16+2*((rid&0xffffff)-0xa000);
-    if(transfer(fd,pointer,2,index,0)||transfer(fd,tag,4,base+4*(pointer[0]|pointer[1]<<8),0))goto done;
+    if(transfer(fd,pointer,2,index,0))goto done;
+    unsigned ptr=pointer[0]|((unsigned)pointer[1]<<8);
+    if(ptr==65535||base+(off_t)ptr*4+4>s.st_size){bad("name-layout");goto done;}
+    if(transfer(fd,tag,4,base+(off_t)ptr*4,0))goto done;
     if(get32(tag)!=(0x1e000000|(rid&0xffffff))){bad("name-layout");goto done;}
-    off_t text=base+4*(pointer[0]|pointer[1]<<8)+4;
+    off_t text=base+(off_t)ptr*4+4;
     if(text<0||text>s.st_size){bad("name-layout");goto done;}
     unsigned char existing[64]={0};size_t available=(size_t)(s.st_size-text);
     if(available>sizeof existing)available=sizeof existing;
@@ -270,6 +273,7 @@ static int publish_audio_config(struct audio_row *rows) {
     char csv[1536];size_t at=(size_t)snprintf(csv,sizeof csv,"\n/* START */\n/usr/share/avsystemsound/\n");
     for(int i=0;i<AUDIO_ROWS;i++)if(rows[i].present){int n=snprintf(csv+at,sizeof(csv)-at,"CUSTOM,0x%04X,APP,%s,0x%X,0x%X,AA_RT,6,%X,0,0,0\n",i+1,audio_names[rows[i].file],rows[i].size,rows[i].offset,i+1);
         if(n<0||(size_t)n>=sizeof(csv)-at)return bad("audio-config-size");at+=(size_t)n;}
+    if(sizeof(csv)-at<10)return bad("audio-config-size");
     memcpy(csv+at,"/* END */\n",10);at+=10;
     if(undo_snapshot_file(name_count+8)||undo_replace_file(name_count+8,(unsigned char*)csv,at,0))return -1;
     return 0;
@@ -383,7 +387,7 @@ int main(int argc,char **argv) {
     if(checked||(is_look&&icons_prepare((unsigned)slot))||
         space_for(0,journal_bytes,2,(icon_masks||(API_FIXED_BANK&&is_look))?2:1)||
         (is_look&&space_for(2,72*name_count+icon_growth,name_count+4,0))||
-        (custom&&space_for(2,53248,2,2))||writable(0)){rmdir(p);goto answer;}
+        ((custom||reset_sound)&&space_for(2,custom?53248:4096,2,2))||writable(0)){rmdir(p);goto answer;}
     if(undo_begin(custom||reset_sound)){rmdir(p);goto cleanup;}
     if(save_state("running",argv[1])){rmdir(p);goto cleanup;}
     if(!is_look&&custom_audio_available&&sound_shutdown_fix(1)){result=-1;goto operation_done;}
@@ -425,7 +429,7 @@ cleanup: {
 #if API_FIXED_BANK
     fixed_close();
 #endif
-    if(restore_mounts()){result=-1;release=0;}
+    if(restore_mounts()){result=-1;release=0;undo_rolled_back=0;}
     if(release)rmdir(p);
 }
 answer:
