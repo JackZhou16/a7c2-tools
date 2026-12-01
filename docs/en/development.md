@@ -1,5 +1,11 @@
 # Development guide
 
+## On-camera daemon, API and fixed-bank stability hardening (2026-12-01)
+
+`src/camera_api/wifi_ssh.c` is the only resident process launched from `/sbin/init2`. Its teardown previously blocked in an unbounded `waitpid(*child, NULL, 0)` and closed the netlink socket inside the signal handler. It now uses a non-blocking `O_CLOEXEC` self-pipe with `poll()` (zero polling or wake timers when idle), handles `SIGTERM`/`SIGINT`/`SIGHUP`, ignores `SIGPIPE`, reaps exited children promptly on `SIGCHLD`, and escalates `stop_service()` from `SIGTERM` to `SIGKILL` on the child process group with bounded timeouts. `sshboot.py`'s `boot.sh` unlinks stale `$session/dropbear`, `dropbear.pid` and `authorized_keys` before copying so a surviving session binary cannot fail reconnect with `ETXTBSY`.
+
+`src/camera_api/command.c` now calls `fixed_close()` before `restore_mounts()` so `/cp/cpapp-b.bin` has no open descriptor during read-only remount, falls back from zero `f_frsize` to `f_bsize` with 64-bit math in `space_for()`, and uses idempotent `undo_close()` / `icons_close()` teardown. `look_icons.h` checks append capacity including alignment padding before writing into `v->after`. Both `fixedbank.parse()` and `fixed_look.h` validate all 14 stored Gamma curves per slot (axis, monotonicity, 18-bit range and positive endpoint metadata). `usb_command.c` clamps `RLIMIT_NOFILE` at 65536 before closing inherited descriptors, and `usbapi.py` reports exit status and `stderr` on empty or malformed USB API output while preserving `/tmp/jiritsu/a7c2.api.*`. These are host-compiled C and offline Python checks; Linux netlink namespace tests, AArch64 cross-builds, and physical camera cold-boot/lockup qualification remain separate.
+
 ## A7C II Custom Look regression checks (2026-12-01)
 
 The legacy Q10 gain of −1024 can turn a valid native Gamma curve into 129 zeros. The desktop builder and the on-camera importer reject that result before publishing the slot. The adjacent gain of −1023 remains usable when it yields a positive endpoint. This was reproduced with synthetic records. The cause of the reported black preview and the cause of a whole-body lockup have not been established. [Upstream black preview report](https://github.com/QAQLeonard/a7c2-tools/issues/32)

@@ -1,0 +1,140 @@
+"""Compile and exercise Wi-Fi SSH daemon shutdown, signal and boot-script safety."""
+import os
+import shutil
+import subprocess
+import time
+
+import pytest
+
+from desktopapp import sshboot
+from desktopapp.paths import ROOT
+
+
+@pytest.fixture(scope='module')
+def wifi_harness(tmp_path_factory):
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    work = tmp_path_factory.mktemp('wifi-ssh-harness')
+    source = work / 'harness.c'
+    source.write_text(r'''
+#define WIFI_SSH_TEST 1
+#define STOP_TERM_STEPS 6
+#define STOP_KILL_STEPS 6
+#define STOP_STEP_MS 20
+#include "wifi_ssh.c"
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    if (!strcmp(argv[1], "stop-stubborn")) {
+        pid_t child = fork();
+        if (child < 0) return 3;
+        if (!child) {
+            setpgid(0, 0);
+            signal(SIGTERM, SIG_IGN);
+            pid_t grand = fork();
+            if (!grand) {
+                signal(SIGTERM, SIG_IGN);
+                for (;;) pause();
+            }
+            for (;;) pause();
+        }
+        setpgid(child, child);
+        struct timespec brief = {0, 50000000L};
+        nanosleep(&brief, NULL);
+        stop_service(&child);
+        if (child != 0) return 4;
+        return 0;
+    }
+    if (!strcmp(argv[1], "stop-polite")) {
+        pid_t child = fork();
+        if (child < 0) return 3;
+        if (!child) {
+            setpgid(0, 0);
+            for (;;) pause();
+        }
+        setpgid(child, child);
+        struct timespec brief = {0, 30000000L};
+        nanosleep(&brief, NULL);
+        stop_service(&child);
+        return child == 0 ? 0 : 4;
+    }
+    if (!strcmp(argv[1], "wake-before-poll")) {
+        if (open_wake_pipe()) return 3;
+        struct sigaction stop_act = {.sa_handler = stop_signal};
+        sigemptyset(&stop_act.sa_mask);
+        sigaction(SIGTERM, &stop_act, NULL);
+        raise(SIGTERM);
+        struct pollfd pfd = {.fd = wake_pipe[0], .events = POLLIN};
+        int r = poll(&pfd, 1, 2000);
+        int ok = (r == 1) && (pfd.revents & POLLIN) && quitting == 1;
+        drain_wake();
+        close(wake_pipe[0]);
+        close(wake_pipe[1]);
+        return ok ? 0 : 4;
+    }
+    if (!strcmp(argv[1], "reap-sigchld")) {
+        if (open_wake_pipe()) return 3;
+        struct sigaction chld_act = {.sa_handler = child_signal, .sa_flags = SA_NOCLDSTOP};
+        sigemptyset(&chld_act.sa_mask);
+        sigaction(SIGCHLD, &chld_act, NULL);
+        pid_t child = fork();
+        if (child < 0) return 3;
+        if (!child) _exit(0);
+        struct pollfd pfd = {.fd = wake_pipe[0], .events = POLLIN};
+        int r;
+        do { r = poll(&pfd, 1, 2000); } while (r < 0 && errno == EINTR);
+        drain_wake();
+        pid_t reaped = waitpid(child, NULL, WNOHANG);
+        close(wake_pipe[0]);
+        close(wake_pipe[1]);
+        return (r == 1 && child_changed == 1 && reaped == child) ? 0 : 4;
+    }
+    if (!strcmp(argv[1], "wifi-address")) {
+        char addr[INET_ADDRSTRLEN];
+        wifi_address(addr, sizeof(addr));
+        return 0;
+    }
+    return 2;
+}
+''', encoding='ascii')
+    binary = work / 'wifi-harness'
+    done = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror',
+                           '-I', str(ROOT / 'src/camera_api'), str(source), '-o', str(binary)],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    return binary
+
+
+def test_stop_service_escalates_sigkill_for_sigterm_ignoring_group(wifi_harness):
+    started = time.monotonic()
+    result = subprocess.run([str(wifi_harness), 'stop-stubborn'], capture_output=True, timeout=5)
+    elapsed = time.monotonic() - started
+    assert result.returncode == 0
+    assert elapsed < 2.0
+
+
+def test_stop_service_reaps_polite_child_promptly(wifi_harness):
+    started = time.monotonic()
+    result = subprocess.run([str(wifi_harness), 'stop-polite'], capture_output=True, timeout=5)
+    elapsed = time.monotonic() - started
+    assert result.returncode == 0
+    assert elapsed < 1.0
+
+
+def test_signal_delivered_before_poll_wakes_without_hanging(wifi_harness):
+    result = subprocess.run([str(wifi_harness), 'wake-before-poll'], capture_output=True, timeout=5)
+    assert result.returncode == 0
+
+
+def test_exited_child_wakes_poll_and_is_reaped_immediately(wifi_harness):
+    result = subprocess.run([str(wifi_harness), 'reap-sigchld'], capture_output=True, timeout=5)
+    assert result.returncode == 0
+
+
+def test_boot_script_unlinks_stale_dropbear_and_authorized_keys():
+    lines = sshboot.BOOT.splitlines()
+    rm_idx = next(i for i, line in enumerate(lines)
+                  if 'rm -f' in line and '"$session/dropbear"' in line and '"$session/authorized_keys"' in line)
+    cp_idx = next(i for i, line in enumerate(lines) if 'cp "$source/dropbear"' in line)
+    assert rm_idx < cp_idx

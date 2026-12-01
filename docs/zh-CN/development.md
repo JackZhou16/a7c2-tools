@@ -1,5 +1,11 @@
 # 开发说明
 
+## 机内守护进程、API 与固定槽位稳定性加固（2026-12-01）
+
+`src/camera_api/wifi_ssh.c` 是固件从 `/sbin/init2` 拉起的唯一常驻进程。此前 `stop_service()` 使用无超时的 `waitpid(*child, NULL, 0)`，且信号处理函数直接关闭 netlink 套接字。现改用非阻塞 `O_CLOEXEC` 自管道与 `poll()`（空闲仍无轮询、无唤醒定时器），统一处理 `SIGTERM`/`SIGINT`/`SIGHUP`、忽略 `SIGPIPE`、通过 `SIGCHLD` 即时回收子进程，并在 `stop_service()` 中对子进程组执行有界等待与 `SIGKILL` 升级，避免关机或断网时卡死。`sshboot.py` 的 `boot.sh` 复制前先删除旧 `$session/dropbear`、`dropbear.pid` 和 `authorized_keys`，防止旧会话进程导致重连时触发 `ETXTBSY`。
+
+`src/camera_api/command.c` 在 `restore_mounts()` 之前先调用 `fixed_close()`，避免 `/cp/cpapp-b.bin` 仍持有打开句柄时恢复只读挂载失败；`space_for()` 对 `f_frsize == 0` 回退至 `f_bsize` 并改用 64 位计数；`undo_close()` 与 `icons_close()` 改为幂等清理。`look_icons.h` 在写入对齐填充前先检查含填充在内的追加上限。`fixedbank.py` 与 `fixed_look.h` 共同校验每个固定槽位内全部 14 条 Gamma 曲线（采样轴、单调性、18 位范围与正端点元数据）。`usb_command.c` 将 `RLIMIT_NOFILE` 关闭循环上限钳制为 65536，`usbapi.py` 在 USB API 无输出或格式异常时报告退出码与 `stderr` 且继续保留 `/tmp/jiritsu/a7c2.api.*` 现场。以上均为宿主机编译的 C 与离线 Python 回归测试；Linux netlink 命名空间测试、AArch64 交叉构建以及实体机冷启动／整机防卡死验收仍需独立完成。
+
 ## A7C II 自定义外观回归检查（2026-12-01）
 
 旧式外观的 Q10 增益取 −1024 时，能把有效的原生 Gamma 曲线变成 129 个零。桌面构建和机内导入都会在发布槽位前拒绝该结果。相邻增益 −1023 只要得到正端点就仍可使用。此行为已在合成记录上复现。上游黑屏报告及整机卡死的根因仍待确认。[上游黑屏报告](https://github.com/QAQLeonard/a7c2-tools/issues/32)

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Harden on-camera firmware stability: `wifi-ssh` now uses a self-pipe with `poll()`, bounded `SIGTERM`-to-`SIGKILL` teardown, `SIGCHLD` reaping, and `SIGPIPE` ignoring; `boot.sh` unlinks stale `dropbear`/`authorized_keys` before copying to avoid `ETXTBSY`. `a7c2-api` closes `/cp` before remounting read-only, validates all 14 stored Gamma curves per fixed slot, guards `space_for()` against zero `f_frsize` and 32-bit overflow, checks icon-append padding before writing, and makes cleanup idempotent. `usb_command.c` clamps `RLIMIT_NOFILE` at 65536 and `usbapi.py` surfaces exit status and `stderr` on incomplete results without discarding camera state.
 - Custom Look imports reject native Gamma records with a zero output endpoint. The desktop also rejects records whose sampling axis ends before 65535. Saving identical menu artwork skips icon-bank writes and releases each unchanged bank after inspection.
 - Recovery rechecks the model and version of the decoded reference before extraction. The outer DAT reader rejects incomplete or duplicate required chunks, invalid descriptor tables, and data beyond the final checksum. The firmware builder stops before replacing a sparse TAR member.
 - Firmware generation and recovery now reject truncated FDAT sections during input validation. Seeking past a section boundary can no longer read bytes from an adjacent section.

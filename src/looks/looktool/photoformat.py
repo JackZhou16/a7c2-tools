@@ -43,6 +43,19 @@ def gamma_values(record):
     return struct.unpack_from('<129I', record)
 
 
+def validate_gamma_record(record):
+    values = gamma_values(record)
+    if any(not 0 <= v <= 0x3ffff for v in values):
+        raise ValueError('Gamma ordinates must be in 0..0x3ffff')
+    if any(a > b for a, b in zip(values, values[1:])):
+        raise ValueError('Gamma ordinates must be monotone')
+    if not values[-1]:
+        raise ValueError('Gamma record requires a positive endpoint')
+    if struct.unpack_from('<I', record, 0x220)[0] != values[-1]:
+        raise ValueError('Gamma record endpoint metadata differs')
+    return values
+
+
 def replace_gamma_values(template, values):
     """Keep native metadata; caller supplies values in established native units.
 

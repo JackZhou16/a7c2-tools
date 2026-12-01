@@ -17,6 +17,7 @@ test -x "$source/dropbear" && test -s "$source/hostkey" && test -s "$source/pass
 test -n "${1:-}" || exit 0
 umask 077
 /bin/busybox mkdir -p "$session"
+/bin/busybox rm -f "$session/dropbear" "$session/dropbear.pid" "$session/authorized_keys"
 /bin/busybox cp "$source/dropbear" "$source/hostkey" "$source/password.hash" "$session/"
 /bin/busybox test ! -s "$source/authorized_keys" || /bin/busybox cp "$source/authorized_keys" "$session/"
 /bin/busybox chmod 700 "$session" "$session/dropbear"

@@ -31,8 +31,12 @@ static int fixed_validate(int cp,const unsigned char *p){
             return bad("fixed-grid-range");
         if(get32(p+X_MODES+i*8)!=50+i*2||get32(p+X_MODES+i*8+4)!=51+i*2)
             return bad("fixed-mode-row");
-        for(unsigned j=0;j<14;j++)if(get32(p+X_GAMMA+1400+i*56+j*4)!=FIXED_BASE+rec+912+j*576)
-            return bad("fixed-curve-pointer");
+        for(unsigned j=0;j<14;j++){
+            if(get32(p+X_GAMMA+1400+i*56+j*4)!=FIXED_BASE+rec+912+j*576)
+                return bad("fixed-curve-pointer");
+            if(full_curve_valid(p+rec+912+j*576))
+                return -1;
+        }
     }
     return 0;
 }

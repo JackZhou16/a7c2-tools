@@ -165,8 +165,10 @@ done:close(fd);return result;
 }
 static int space_for(int index,unsigned bytes,unsigned blocks,unsigned files) {
     char p[640];path(p,sizeof(p),mounts[index]);struct statvfs s;if(statvfs(p,&s))return bad("mount-info");
-    blocks+=(bytes+s.f_frsize-1)/s.f_frsize;
-    if(s.f_bavail<blocks||(s.f_files&&s.f_favail<files))return bad("no-space");return 0;
+    uint64_t unit=s.f_frsize?(uint64_t)s.f_frsize:(uint64_t)s.f_bsize;
+    if(!unit)return bad("mount-info");
+    uint64_t needed=(uint64_t)blocks+((uint64_t)bytes+unit-1)/unit;
+    if(s.f_bavail<needed||(s.f_files&&s.f_favail<files))return bad("no-space");return 0;
 }
 static int install_look(int slot,const char *name,const unsigned char *data,size_t input_size) {
 #if API_FIXED_BANK
@@ -420,6 +422,9 @@ operation_done:
 cleanup: {
     int release=undo_active&&(!result||undo_rolled_back);
     undo_close();undo_closed=1;
+#if API_FIXED_BANK
+    fixed_close();
+#endif
     if(restore_mounts()){result=-1;release=0;}
     if(release)rmdir(p);
 }
@@ -435,7 +440,7 @@ answer:
             );
         else
 #endif
-        if(undo_fd>=0)printf("{\"state\":\"failed\",\"error\":\"%s\",\"rollback_complete\":%s}\n",error,undo_rolled_back?"true":"false");
+        if(undo_created)printf("{\"state\":\"failed\",\"error\":\"%s\",\"rollback_complete\":%s}\n",error,undo_rolled_back?"true":"false");
         else printf("{\"state\":\"failed\",\"error\":\"%s\"}\n",error);
     }else if(argc!=2&&strcmp(argv[1],"readback")&&strcmp(argv[1],"undo")&&strcmp(argv[1],"result")){
         const char *restart=!strcmp(argv[1],"look")?",\"reload_required\":true,\"restart_method\":\"battery_removal\",\"live_reload\":false,\"runtime_verified\":false":"";

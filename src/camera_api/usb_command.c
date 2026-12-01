@@ -38,7 +38,7 @@ __attribute__((visibility("default"))) void USB_API_ENTRY(void){
     if(!((count==1&&(equal((u8*)argv[1],"info")||equal((u8*)argv[1],"task")))||
          (count==3&&(equal((u8*)argv[1],"look")||equal((u8*)argv[1],"sound"))))||n-at>51200){finish(-22);return;}
     i64 fd=op(USB_API_DIR "a7c2.api.stdin",0x241);
-    if(fd<0||write_all(fd,request+at,(u32)n-at)){cl(fd);finish(-5);return;}cl(fd);
+    if(fd<0||write_all(fd,request+at,(u32)n-at)){if(fd>=0)cl(fd);finish(-5);return;}cl(fd);
     /* Detach a bounded monitor; the App waits only for its immediate child. */
     i64 child=sc(220,17,0,0,0,0,0);
     if(child<0){finish(child);return;}
@@ -48,6 +48,7 @@ __attribute__((visibility("default"))) void USB_API_ENTRY(void){
     if(monitor)exit_child(0);
     sc(157,0,0,0,0,0,0); /* separate the monitor from the USB caller's session */
     u64 limit[2]={65536,65536};sc(163,7,(i64)limit,0,0,0,0);
+    if(limit[0]>65536)limit[0]=65536;
     for(u64 i=0;i<limit[0];i++)cl((i64)i);
     i64 api=sc(220,17,0,0,0,0,0);
     if(api<0){finish(api);exit_child(1);}

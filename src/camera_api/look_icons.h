@@ -132,8 +132,9 @@ static int i_one(unsigned bank,unsigned slot) {
             if(!v->after)return bad("icon-memory");
         }
         size_t n=i_encode(raw,decoded,encoded);
-        while(v->length%4){v->after[v->length-v->size]=0;v->length++;}
-        if(v->length+n+4>v->size+I_MAX_APPEND||v->length+n+4>I_MAX_FILE)return bad("icon-growth");
+        size_t pad=(4-(v->length%4))%4;
+        if(v->length+pad+n+4>v->size+I_MAX_APPEND||v->length+pad+n+4>I_MAX_FILE)return bad("icon-growth");
+        while(pad--){v->after[v->length-v->size]=0;v->length++;}
         put32(v->window_after[v->count],(uint32_t)n);put32(v->window_after[v->count]+4,(uint32_t)(v->length-at-4));
         memcpy(v->after+v->length-v->size,encoded,n);v->length+=n;v->windows[v->count++]=(unsigned)at+12;
     }
@@ -141,7 +142,9 @@ static int i_one(unsigned bank,unsigned slot) {
         free(v->before);v->before=NULL;
         return 0;
     }
-    while(v->length%4){v->after[v->length-v->size]=0;v->length++;}
+    size_t tail=(4-(v->length%4))%4;
+    if(v->length+tail>v->size+I_MAX_APPEND||v->length+tail>I_MAX_FILE)return bad("icon-growth");
+    while(tail--){v->after[v->length-v->size]=0;v->length++;}
     icon_growth+=(unsigned)(v->length-v->size);return 0;
 }
 
@@ -181,7 +184,14 @@ done:close(fd);if(result)return result;
     return 0;
 }
 
-static void icons_close(void){for(unsigned i=0;i<4;i++){free(icon_banks[i].before);free(icon_banks[i].after);}}
+static void icons_close(void){
+    for(unsigned i=0;i<4;i++){
+        free(icon_banks[i].before);icon_banks[i].before=NULL;
+        free(icon_banks[i].after);icon_banks[i].after=NULL;
+        icon_banks[i].size=icon_banks[i].length=0;icon_banks[i].count=0;
+    }
+    icon_growth=0;icon_masks=NULL;
+}
 #else
 static const unsigned char *icon_masks;
 static unsigned icon_growth;

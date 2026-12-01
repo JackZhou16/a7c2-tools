@@ -50,9 +50,23 @@ static int full_axis(const unsigned char *record,uint32_t *nodes){
     if(count!=128||nodes[128]!=65535)return bad("full-native-axis");
     for(int i=1;i<129;i++)if(nodes[i]<=nodes[i-1])return bad("full-native-axis");return 0;
 }
+static int full_curve_valid(const unsigned char *record){
+    uint32_t nodes[129];if(full_axis(record,nodes))return -1;
+    uint32_t top=get32(record+512);
+    if(!top||top>0x3ffffU||get32(record+0x220)!=top)return bad("full-native-endpoint");
+    for(int i=0;i<129;i++){
+        uint32_t y=get32(record+i*4);
+        if(y>0x3ffffU||(i&&y<get32(record+(i-1)*4)))return bad("full-native-monotone");
+    }
+    return 0;
+}
 static int full_curve(unsigned char *record,const unsigned char *edit,const int *tone){
     uint32_t nodes[129];if(full_axis(record,nodes))return -1;uint32_t old_top=get32(record+512),top=old_top;
     if(!old_top||old_top>0x3ffffU||get32(record+0x220)!=old_top)return bad("full-native-endpoint");
+    for(int i=0;i<129;i++){
+        uint32_t y=get32(record+i*4);
+        if(y>old_top||(i&&y<get32(record+(i-1)*4)))return bad("full-native-monotone");
+    }
     if(edit){
         const unsigned char *axis=edit+80,*y=edit+1688;
         for(int i=0;i<128;i++){uint32_t x=(i==127?nodes[128]:nodes[i])*32U;if(get32(axis+i*4)!=x)return bad("full-native-axis");put32(record+i*4,get32(y+i*4)/2U);}

@@ -1,12 +1,15 @@
-/* Wi-Fi events start/stop SSH. Blocking netlink receive; no polling/timers. */
+/* Wi-Fi events start/stop SSH. Blocking netlink poll; no polling/timers. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#ifndef WIFI_SSH_TEST
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
+#endif
 #include <net/if.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -14,6 +17,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #ifndef SERVICE_ROOT
 #define SERVICE_ROOT "/usr/lib/a7c2-tools/ssh"
@@ -24,8 +28,38 @@
 #ifndef BUSYBOX
 #define BUSYBOX "/bin/busybox"
 #endif
-static volatile sig_atomic_t quitting,network_fd=-1;
-static void stop_signal(int sig){(void)sig;quitting=1;if(network_fd>=0){close(network_fd);network_fd=-1;}}
+#ifndef STOP_TERM_STEPS
+#define STOP_TERM_STEPS 30
+#endif
+#ifndef STOP_KILL_STEPS
+#define STOP_KILL_STEPS 10
+#endif
+#ifndef STOP_STEP_MS
+#define STOP_STEP_MS 50
+#endif
+static volatile sig_atomic_t quitting,child_changed;
+static int wake_pipe[2]={-1,-1};
+static void wake_write(void) {
+    int saved=errno;
+    if(wake_pipe[1]>=0){unsigned char b=1;ssize_t r=write(wake_pipe[1],&b,1);(void)r;}
+    errno=saved;
+}
+static void stop_signal(int sig){(void)sig;quitting=1;wake_write();}
+static void child_signal(int sig){(void)sig;child_changed=1;wake_write();}
+static void drain_wake(void) {
+    unsigned char buf[64];
+    while(wake_pipe[0]>=0&&read(wake_pipe[0],buf,sizeof(buf))>0){}
+}
+static int open_wake_pipe(void) {
+    if(pipe(wake_pipe))return -1;
+    for(int i=0;i<2;i++){
+        int fl=fcntl(wake_pipe[i],F_GETFL,0);
+        if(fl<0||fcntl(wake_pipe[i],F_SETFL,fl|O_NONBLOCK)||fcntl(wake_pipe[i],F_SETFD,FD_CLOEXEC)){
+            close(wake_pipe[0]);close(wake_pipe[1]);wake_pipe[0]=wake_pipe[1]=-1;return -1;
+        }
+    }
+    return 0;
+}
 static void wifi_address(char *out,size_t size) {
     struct ifaddrs *all=NULL;out[0]=0;if(getifaddrs(&all))return;
     for(struct ifaddrs *a=all;a;a=a->ifa_next) {
@@ -38,40 +72,79 @@ static void wifi_address(char *out,size_t size) {
     }
     freeifaddrs(all);
 }
+static int wait_child_bounded(pid_t pid,int steps) {
+    for(int i=0;i<steps;i++) {
+        pid_t r=waitpid(pid,NULL,WNOHANG);
+        if(r==pid||(r<0&&errno==ECHILD))return 1;
+        struct timespec ts={.tv_sec=STOP_STEP_MS/1000,.tv_nsec=(STOP_STEP_MS%1000)*1000000L};
+        nanosleep(&ts,NULL);
+    }
+    pid_t r=waitpid(pid,NULL,WNOHANG);
+    return r==pid||(r<0&&errno==ECHILD);
+}
 static void stop_service(pid_t *child) {
     if(*child<=0)return;
-    kill(-*child,SIGTERM);while(waitpid(*child,NULL,0)<0&&errno==EINTR){}*child=0;
+    pid_t pid=*child;
+    kill(-pid,SIGTERM);
+    if(!wait_child_bounded(pid,STOP_TERM_STEPS)){
+        kill(-pid,SIGKILL);
+        wait_child_bounded(pid,STOP_KILL_STEPS);
+    }
+    *child=0;
 }
+#ifndef WIFI_SSH_TEST
 int main(void) {
     int lock=open(STATE_ROOT "/a7c2-wifi-ssh.lock",O_CREAT|O_RDWR,0600);
-    if(lock<0||flock(lock,LOCK_EX|LOCK_NB))return 1;fcntl(lock,F_SETFD,FD_CLOEXEC);
+    if(lock<0||flock(lock,LOCK_EX|LOCK_NB)){if(lock>=0)close(lock);return 1;}
+    fcntl(lock,F_SETFD,FD_CLOEXEC);
+    if(open_wake_pipe()){close(lock);return 2;}
     int fd=socket(AF_NETLINK,SOCK_RAW|SOCK_CLOEXEC,NETLINK_ROUTE);
     struct sockaddr_nl address={.nl_family=AF_NETLINK,.nl_groups=RTMGRP_LINK|RTMGRP_IPV4_IFADDR};
-    if(fd<0||bind(fd,(struct sockaddr*)&address,sizeof(address)))return 2;
-    network_fd=fd;
-    struct sigaction action={.sa_handler=stop_signal};sigemptyset(&action.sa_mask);
-    sigaction(SIGTERM,&action,NULL);sigaction(SIGINT,&action,NULL);
+    if(fd<0||bind(fd,(struct sockaddr*)&address,sizeof(address))){
+        if(fd>=0)close(fd);close(wake_pipe[0]);close(wake_pipe[1]);close(lock);return 2;
+    }
+    struct sigaction stop_act={.sa_handler=stop_signal};sigemptyset(&stop_act.sa_mask);
+    sigaction(SIGTERM,&stop_act,NULL);sigaction(SIGINT,&stop_act,NULL);sigaction(SIGHUP,&stop_act,NULL);
+    struct sigaction chld_act={.sa_handler=child_signal,.sa_flags=SA_NOCLDSTOP};sigemptyset(&chld_act.sa_mask);
+    sigaction(SIGCHLD,&chld_act,NULL);
+    signal(SIGPIPE,SIG_IGN);
     pid_t child=0;char active[INET_ADDRSTRLEN]={0};
     while(!quitting) {
+        if(child_changed){child_changed=0;drain_wake();if(child>0&&waitpid(child,NULL,WNOHANG)==child)child=0;}
         char ready[INET_ADDRSTRLEN];wifi_address(ready,sizeof(ready));
         if(strcmp(ready,active)) {
             stop_service(&child);snprintf(active,sizeof(active),"%s",ready);
-            if(active[0]) {
-                sigset_t blocked,previous;sigemptyset(&blocked);sigaddset(&blocked,SIGTERM);sigaddset(&blocked,SIGINT);
+            if(active[0]&&!quitting) {
+                sigset_t blocked,previous;sigemptyset(&blocked);
+                sigaddset(&blocked,SIGTERM);sigaddset(&blocked,SIGINT);
+                sigaddset(&blocked,SIGHUP);sigaddset(&blocked,SIGCHLD);
                 sigprocmask(SIG_BLOCK,&blocked,&previous);
                 child=fork();
                 if(!child){
-                    signal(SIGTERM,SIG_DFL);signal(SIGINT,SIG_DFL);setpgid(0,0);close(fd);close(lock);
+                    signal(SIGTERM,SIG_DFL);signal(SIGINT,SIG_DFL);signal(SIGHUP,SIG_DFL);
+                    signal(SIGCHLD,SIG_DFL);signal(SIGPIPE,SIG_DFL);
+                    setpgid(0,0);close(fd);close(lock);close(wake_pipe[0]);close(wake_pipe[1]);
                     sigprocmask(SIG_SETMASK,&previous,NULL);
                     execl(BUSYBOX,"busybox","sh",SERVICE_ROOT "/boot.sh",active,(char*)0);_exit(127);
                 }
                 if(child>0)setpgid(child,child);
+                else {child=0;active[0]=0;}
                 sigprocmask(SIG_SETMASK,&previous,NULL);
             }
         }
-        char messages[8192];ssize_t n=recv(fd,messages,sizeof(messages),0);
-        if(n<0&&errno!=EINTR&&errno!=ENOBUFS)break;
+        if(quitting)break;
         if(child>0&&waitpid(child,NULL,WNOHANG)==child)child=0;
+        struct pollfd fds[2]={{.fd=fd,.events=POLLIN},{.fd=wake_pipe[0],.events=POLLIN}};
+        int pr=poll(fds,2,-1);
+        if(pr<0){if(errno==EINTR)continue;break;}
+        if(fds[1].revents&POLLIN)drain_wake();
+        if(quitting)break;
+        if(fds[0].revents&(POLLIN|POLLERR|POLLHUP|POLLNVAL)) {
+            char messages[8192];ssize_t n=recv(fd,messages,sizeof(messages),MSG_DONTWAIT);
+            if(n==0)break;
+            if(n<0&&errno!=EINTR&&errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=ENOBUFS)break;
+        }
     }
-    stop_service(&child);if(network_fd>=0)close(fd);close(lock);return 0;
+    stop_service(&child);close(fd);close(wake_pipe[0]);close(wake_pipe[1]);close(lock);return 0;
 }
+#endif

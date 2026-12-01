@@ -3,7 +3,7 @@
 struct undo_row { int fd; off_t at, size; size_t count; unsigned char *before; unsigned file_id; };
 static struct undo_row undo_rows[UNDO_LIMIT];
 static unsigned undo_count;
-static int undo_fd=-1,undo_active,undo_rolled_back;
+static int undo_fd=-1,undo_created,undo_active,undo_rolled_back;
 static char undo_path[640];
 static const char *icon_names[]={"image_00_32_IPSX.uxc","image_01_32_IPSX.uxc",
                                "image_00_23_IPSX.uxc","image_01_23_IPSX.uxc"};
@@ -42,6 +42,7 @@ static int undo_begin(int whole_files) {
     path(undo_path,sizeof undo_path,"/setting/a7c2-api.undo.XXXXXX");
     undo_fd=mkstemp(undo_path);
     if(undo_fd<0)return bad("undo-create");
+    undo_created=1;
     if(transfer(undo_fd,whole_files?"A7IUNDO2":"A7IUNDO1",8,0,1)||fsync(undo_fd))return bad("undo-create");
     undo_active=1;return 0;
 }
@@ -141,7 +142,11 @@ static int undo_abort(void) {
 }
 
 static void undo_close(void) {
-    for(unsigned i=0;i<undo_count;i++){close(undo_rows[i].fd);free(undo_rows[i].before);}
-    if(undo_fd>=0)close(undo_fd);
+    for(unsigned i=0;i<undo_count;i++){
+        if(undo_rows[i].fd>=0){close(undo_rows[i].fd);undo_rows[i].fd=-1;}
+        free(undo_rows[i].before);undo_rows[i].before=NULL;
+    }
+    undo_count=0;
+    if(undo_fd>=0){close(undo_fd);undo_fd=-1;}
     undo_active=0;
 }

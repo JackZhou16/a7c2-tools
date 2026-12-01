@@ -1,0 +1,130 @@
+# AI Handoff — A7C II Firmware Stability & Anti-Freeze Work
+
+> **Last updated**: 2026-12-01
+> **Repository**: `https://github.com/JackZhou16/a7c2-tools` (fork of `https://github.com/QAQLeonard/a7c2-tools`)
+> **Active branch**: `fix/firmware-input-bounds` (branched from upstream `main` `af4228d` — 3.11)
+> **Primary goal**: Audit and harden on-camera firmware stability, prioritizing bugs that can cause the camera to freeze/lock up during use (typically only recoverable by removing the battery) or fail during shutdown/look-switching/updates.
+
+---
+
+## 1. Current Branch & Commit History
+
+Commits on `fix/firmware-input-bounds` (oldest → newest):
+
+1. `af4228d` *(base / `origin/main`)* — Fix custom-look Gamma migration and release 3.11
+2. `62513d6` — Reject truncated FDAT inputs and bound firmware section reads
+3. `f15e575` — Pin recovery imports to a validated cache generation
+4. `5fb1a99` — Validate A7C II recovery snapshot identity and update container boundaries
+5. `a752226` — Reject zero-endpoint Gamma curves and free unchanged icon banks *(committed from previously staged work)*
+6. *(current commit)* — Harden on-camera `wifi-ssh` daemon, `a7c2-api`, `usb_command.c`, `fixedbank` Gamma validation, and `usbapi` diagnostics + `HANDOFF.md`
+
+---
+
+## 2. Upstream Issue Triage (`QAQLeonard/a7c2-tools/issues`)
+
+Fetched and audited all 89 upstream issues + 173 comments on 2026-12-01. Key stability/freeze/brick issues and current status:
+
+| Upstream Issue | Symptom / Report | Root Cause / Status in This Repo |
+| --- | --- | --- |
+| **#31** (open, 20c) | Camera fails to boot after standard flash (LED 2-3-5 blink, HID `054C:0D68`); switching Still/Movie/S&Q to Movie boots & recovers | Still-mode creative-look / WBI / pre-flash settings interaction on 3.0.x. 3.10+ switched to card-flash + WBI2→WBI3 invalidation (`firmwarewbi.py`) + fixed CP storage (`fixedregion.py`/`fixedbankcode.py`). **Still needs CP null-guard audit & physical cold-boot qualification** (see §4). |
+| **#32** (closed, 7c) | Black preview when adjusting creative look parameters on custom A7Look | (1) Upstream fixed null ST curve fallback in `custom_gamma_rows`; (2) Commit `a752226` + this pass additionally reject zero-endpoint Gamma curves (`gain=-1024`) and validate all 14 stored Gamma curves per slot in both Python (`fixedbank.py`/`photoformat.py`) and C (`full_look.h`/`fixed_look.h`). |
+| **#58** / **#34** (closed) | Fast dial switching to custom look slot freezes live-view preview until switching away and back | Upstream fixed via `uploadpending.py` (trial-3 two-frame ack) & `fixedbankcode.py` `profile_changed` / `grid_checker`. **See §4.1 for remaining CP null-pointer safety guard in `grid_checker`.** |
+| **#13** / **#60** / **#66** (closed) | High-refresh EVF horizontal jitter line / 4K60 line tearing on custom looks | Upstream addressed via `uploadpending.py` (restoring native repeat gate + hardware ack). Needs physical 4K60 verification on fixed-bank builds. |
+| **#81** (open) | After 3.11 flash & battery pull, USB look/sound write fails at `usbapi.py:69 previous=self._collect(old)` | `usb_command.c` had an unclamped `RLIMIT_NOFILE` close loop, and `usbapi.py:_collect()` crashed in `json.loads()` on empty/non-JSON output without reading `stderr` or reporting exit `code` (e.g. `-19` or `exit=127`). Fixed clamp + diagnostics while strictly preserving `/tmp/jiritsu/a7c2.api.*` on failure. |
+| **#64** (open) | Camera stuck in USB service PID `054C:0336`, cannot return to MSC `0E8A` even after 12 min battery pull | Unresolved camera-side persistent USB state; desktop side already hardened against unsafe driver/exit assumptions. |
+| **#63** (open) | Custom electronic shutter sound falls back to stock sound faster than 1/8s | Shutter-speed-dependent CP sound variant routing (`candidate.py` / `targeted_sound.py`); not yet fixed for electronic fast-shutter path. |
+| **#80** (open, 6c) | macOS 3.10/3.11 packaged `.app` missing `inputs.npz`, `context.npz`, `cube-dcp-base.dcp`; monochrome LUTs fail `_tone()` monotonicity in `dcpexport.py` | Packaging / offline converter issue (not camera freeze); worth fixing in a separate PR. |
+| **#38** / **#41** (closed) | 5s+ boot after battery removal | Expected Sony behavior: battery pull forces cold OS load instead of WBI resume. |
+
+---
+
+## 3. What Has Been Fixed & Verified (This Pass)
+
+### 3.1 Resident Camera Daemon Shutdown/Freeze Hardening (`src/camera_api/wifi_ssh.c`, `src/desktopapp/sshboot.py`)
+`wifi-ssh` is the **only resident daemon** started from `/sbin/init2` on the camera AP.
+- **Fixed infinite `waitpid(*child, NULL, 0)` hang in `stop_service()`**: If Dropbear or an SSH child (note: `a7c2-api` explicitly ignores `SIGTERM` during `protect_transaction()`!) delayed or ignored `SIGTERM` during camera power-off / WBI suspend / Wi-Fi drop, `wifi-ssh` could hang indefinitely. Replaced with bounded `WNOHANG` polling (~1.5s) → `kill(-pid, SIGKILL)` escalation → bounded reap (~0.5s).
+- **Eliminated async-signal `close(network_fd)` race & `SIGTERM`-before-`recv` TOCTOU hang**: Replaced signal-handler `close()` with a non-blocking `O_CLOEXEC` self-pipe + `poll()` (infinite timeout → still **zero polling, zero wake timers, zero idle CPU ticks**).
+- **Added `SIGCHLD` immediate reaping + `SIGHUP` handling + `SIGPIPE` ignore**: Prevents zombie accumulation and orphan Dropbear processes.
+- **Handled `recv() == 0` EOF and `fork() < 0`**: Prevents 100% CPU busy-spin on netlink EOF and prevents poisoned `active` IP state on transient fork error.
+- **Fixed `boot.sh` `ETXTBSY` on Wi-Fi reconnect (`src/desktopapp/sshboot.py`)**: Unlinks `$session/dropbear`, `$session/dropbear.pid`, and `$session/authorized_keys` before copying so a still-running SSH child cannot cause `cp` to fail under `set -eu`.
+- **Tests**: `dev/desktop/test_wifi_ssh.py` (5/5 passed with `cc -std=c11 -Wall -Wextra -Werror`).
+
+### 3.2 On-Camera API, Mount Safety, Memory & Gamma Integrity (`src/camera_api/`, `src/looks/looktool/`, `src/desktopapp/`)
+- **`command.c` mount-RO safety**: Calls `fixed_close()` **before** `restore_mounts()` in `cleanup:` so `/cp/cpapp-b.bin` has no open descriptor when remounting `/cp` read-only (prevents `EBUSY` leaving `/cp` RW across battery pull).
+- **`command.c` `space_for()` divide-by-zero & overflow guard**: Falls back from `f_frsize == 0` to `f_bsize` (rejecting 0) and uses 64-bit block calculation.
+- **`look_undo.h` & `look_icons.h` memory/bounds hygiene**: Made `undo_close()` and `icons_close()` idempotent (no `close(-1)`, no dangling pointers), tracked `undo_created` explicitly instead of checking a closed `undo_fd`, and checked `I_MAX_APPEND`/`I_MAX_FILE` *including* alignment padding before writing into `v->after`.
+- **Full 14-curve Gamma validation (`photoformat.py`, `fixedbank.py`, `full_look.h`, `fixed_look.h`)**: Every slot's 14 Gamma curves (2 domains × 7 columns) are validated for axis coverage through 65535, 18-bit range, monotonicity, positive endpoint, and `0x220` endpoint metadata on both desktop firmware build and on-camera API write.
+- **`usb_command.c` & `usbapi.py` (Issue #81)**: Clamped `RLIMIT_NOFILE` close loop at `65536` (prevents hanging the detached monitor child if `nofile` is huge/`RLIM_INFINITY`); guarded `cl(fd)` when `fd < 0`; improved `usbapi._collect()` error reporting with exit status and `stderr` while strictly preserving `/tmp/jiritsu/a7c2.api.*` on failure.
+- **Tests**: `dev/desktop/test_camera_api_stability.py` (11/11 passed, including compiling full `command.c` with `API_FULL_NATIVE=1 API_FIXED_BANK=1 API_MENU_ICONS=2`), `dev/desktop/test_native_gamma.py` (5/5), `dev/desktop/test_native_icon_resources.py` (2/2).
+
+---
+
+## 4. High-Priority Next Steps for the Next AI / Maintainer
+
+> **Important environment note**: This MacBook Air currently has `/Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12` (with `pytest 8.3.4`) and Apple `cc`/`clang`, but does **NOT** have `keystone`, `unicorn`, `capstone`, `pyusb`, `PySide6`, `pycryptodomex`, `zig`, `aarch64-linux-gnu-gcc`, or `qemu-aarch64` installed. Therefore, **DO NOT modify ARM32/AArch64 assembly or cross-compiled binaries until a full toolchain environment is available**, and never claim physical acceptance from offline tests.
+
+### 4.1 CP Firmware Assembly Audit Targets (Potential Camera Freeze / Data Abort)
+These were identified by static audit of `src/looks/looktool/fixedbankcode.py` and require a `keystone` + `unicorn` + real 2.01 CP fixture environment to assemble, test, and version cleanly:
+1. **`fixedbankcode.py` `grid_checker` (lines 71–80) — unchecked `[r8, #12]` pointer dereference**:
+   - Line 77 loads `ldr.w r0, [r8, #12]` and immediately writes `strb.w r1, [r0, #0x54]` when the grid pointer changes and `fp <= 2`.
+   - In `sixbuild.py`, the `helper` path for `[sl, #1] == 1` or `[sb+4][6] == 1` reaches `grid_checker` **without** verifying `[r8, #12] != 0`.
+   - Adding `cmp r0, #0; beq current` (4 bytes) eliminates any possibility of a CP NULL-pointer Data Abort if `[r8, #12]` is ever NULL during mode transitions.
+   - **Compatibility constraint**: `grid_checker` sits *after* `matrix`, so adding 4 bytes does NOT change `READER_ENTRY` or `VENEER_ENTRY`, **but** `fixedbankcode.inspect()` compares exact generated code bytes at `SOURCE_CODE_START`, so `inspect()` MUST accept both the previous and hardened `grid_checker` code revisions so existing 3.11 cameras remain recognizable!
+2. **`fixedbankcode.py` `profile_changed` (lines 106–129) — verify `fp` non-null invariant**:
+   - Line 110 executes `ldr r0, [fp]`. Confirm in Unicorn / C2 disassembly that `fp` is strictly non-null on all paths reaching `0x23FFD4`, or add `cmp fp, #0; beq finish` under the same dual-revision `inspect()` support.
+3. **`fixedbankcode.py` `wrapper` (`matrix`/`primary_chroma`/`secondary_chroma`) — verify return register & overflow wrapping**:
+   - Confirm whether Sony's native `0x751092`, `0x7512E8`, `0x751640` return `void` (so clobbering `r0` in the post-call loop is safe) and whether 16-bit signed wrap (`ldrh + ldrsh -> strh`) can ever saturate/wrap unexpectedly when combining extreme user Contrast/Saturation adjustments with custom deltas.
+4. **Cross-check `fixedregion.py` cold-boot under NOR/XIP vs RAM boot**:
+   - Confirm in 4-core QEMU Cortex-A9 whether `0x02700000–0x02B00000` survives full WBI suspend/resume cycles (normal switch OFF → switch ON without battery pull), or if any CP sleep/wake path loses the `A7_FIXED` MMU entries or RAM contents! **This is a prime suspect if camera lockups occur specifically after standby/wake rather than fresh cold boot.**
+
+### 4.2 Linux / AArch64 Verification Suite (Run on Linux/WSL with `zig` + `qemu-aarch64`)
+1. Run `dev/ssh/test_wifi_events_linux.py` under `unshare --net` with AArch64 `wifi-ssh` + real Dropbear to verify:
+   - zero idle CPU ticks with the new `poll()` + self-pipe loop,
+   - rapid Wi-Fi IP toggles without `ETXTBSY`,
+   - `SIGTERM` teardown while an SSH child ignores `SIGTERM`.
+2. Run `dev/ssh/test_camera_command_linux.py` and `dev/ssh/test_resource_transport_linux.py` with AArch64 `a7c2-api` to verify full look/icon/sound transactions, `fixed_close()` before read-only remount, and `fixed_validate()` curve checks.
+3. Build a signed test firmware (`firmwarelocal.build` with official 2.01 `BODYDATA.DAT` — note: keep `BODYDATA.DAT` outside git!) and run `dev/firmware/verify_native.py --body-loader`.
+
+### 4.3 Secondary Upstream Issues Worth Tracking Separately
+- **#80**: Include `r5fit/data/inputs.npz`, `r5fit/data/context.npz`, and `src/looks/assets/cube-dcp-base.dcp` in the macOS packaging spec + add a CI parity check against Windows.
+- **#63**: Investigate fast-shutter (< 1/8s) electronic shutter sound fallback in CP sound routing.
+- **#83**: Fix macOS UI scroll area after adding 4+ custom looks in the install wizard.
+- **#41 / `test_firmware_boot.py:83`**: Note that upstream's `test_ssh_only_adds_async_dispatch_after_vendor_boot` currently fails because `sshboot.patch_startup` also invokes `startup.patch_log_hook` (while `test_log_startup.py` passes).
+
+---
+
+## 5. How to Run Offline Tests Locally
+
+On this machine (without `pyusb`/`keystone`/`unicorn`/`PySide6`):
+
+```sh
+cd a7c2-tools
+PYTHONPATH=src:src/looks:src/looks/tests:src/shutter_sound:src/vertical:dev/desktop \
+  /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12 -m pytest --noconftest \
+  dev/desktop/test_camera_api_stability.py \
+  dev/desktop/test_wifi_ssh.py \
+  dev/desktop/test_native_gamma.py \
+  dev/desktop/test_native_icon_resources.py \
+  dev/desktop/test_firmware_archive.py \
+  dev/desktop/test_recovery.py \
+  dev/desktop/test_camera_command.py \
+  dev/desktop/test_log_startup.py \
+  src/looks/tests/test_photobasis.py \
+  src/looks/tests/test_photoformat.py \
+  src/looks/tests/test_six.py -v
+```
+
+In a full dev environment (with `desktop-requirements.txt`, `keystone-engine`, `unicorn`, `capstone`, `pycryptodomex`, `pyusb`, `PySide6`):
+
+```sh
+pytest -q
+```
+
+---
+
+## 6. Hard Safety & Privacy Rules (From `AGENTS.md`)
+
+- **Never** commit `BODYDATA.DAT`, firmware dumps, body backups, calibration data, private keys, or private logs to Git.
+- **Never** replay a camera write whose outcome is unknown; stop and preserve evidence.
+- **Never** claim physical camera stability from offline/emulation/C-harness tests alone. Physical cold-boot, standby/wake, EVF/LCD, photo/video, and playback acceptance must be recorded separately.
+- Keep `docs/en/` and `docs/zh-CN/` (`development.md` & `changelog.md`) in sync.

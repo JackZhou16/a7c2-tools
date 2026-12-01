@@ -41,10 +41,24 @@ class Connection:
         if len(raw)!=8:raise RuntimeError('USB API 结果尚未完整保存；不会重发。')
         code=struct.unpack('<q',raw)[0]
         output=self._read('a7c2.api.stdout',True)
-        if output is None:raise RuntimeError('机内 API 未启动；请使用含机内 API 的 3.10 固件。')
-        response=json.loads(output.decode('utf-8'))
+        stderr_raw=self._read('a7c2.api.stderr',True)
+        stderr_text=stderr_raw.decode('utf-8',errors='replace').strip() if stderr_raw else ''
+        if output is None:
+            if code==-19:
+                raise RuntimeError('机内型号/权限预检未通过（code=-19）；未启动机内 API，不会重发。')
+            raise RuntimeError(f'机内 API 未启动（code={code}）；请使用含机内 API 的 3.10+ 固件。')
+        if not output.strip():
+            if code==127<<8:
+                raise RuntimeError('机内 /usr/lib/a7c2-tools/ssh/a7c2-api 无法执行（exit=127）；请确认已刷入含机内 API 的固件并完成扣电池冷启动。')
+            detail=f' stderr={stderr_text[:200]}' if stderr_text else ''
+            raise RuntimeError(f'相机 API 无输出（status={code}）；保留现场，不重复写入。{detail}')
+        try:
+            response=json.loads(output.decode('utf-8'))
+        except (UnicodeDecodeError,json.JSONDecodeError) as exc:
+            detail=f' stderr={stderr_text[:200]}' if stderr_text else ''
+            raise RuntimeError(f'相机 API 返回格式异常（status={code}）；保留现场，不重复写入。{detail}') from exc
         if not isinstance(response,dict) or code not in (0,256) or (code and response.get('state')!='failed'):
-            raise RuntimeError('Camera API result is incomplete; preserve logs')
+            raise RuntimeError(f'Camera API result is incomplete (status={code}); preserve logs')
         (self.workspace/'last-response.private.json').write_text(json.dumps(response,ensure_ascii=False,indent=2),encoding='utf-8')
         for name in NAMES:
             if self._read(name,True) is not None:
