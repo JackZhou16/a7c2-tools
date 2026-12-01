@@ -102,11 +102,6 @@ def verify_container(path, public_bytes, *, expected_plaintext=None):
         decoded = fdat._crypters['CXD90057_k8']().decrypt(payload)
         decoded.seek(0)
         prefix = decoded.read(fdat.FdatHeader.size)
-        # fwtool's decrypted stream is sequential; its header parser needs a
-        # seekable view only of the fixed header, not a second full-size copy.
-        header = fdat.readFdat(io.BytesIO(prefix))
-        if header.model != MODEL:
-            raise ValueError('Signed candidate is not ILCE-7CM2')
         plaintext_bytes = len(prefix)
         expected = Path(expected_plaintext).open('rb') if expected_plaintext is not None else None
         try:
@@ -121,6 +116,10 @@ def verify_container(path, public_bytes, *, expected_plaintext=None):
         finally:
             if expected is not None:
                 expected.close()
+        # Only the header is buffered. Validate its extents against all decoded bytes.
+        header = fdat.readFdat(io.BytesIO(prefix), fileSize=plaintext_bytes)
+        if header.model != MODEL:
+            raise ValueError('Signed candidate is not ILCE-7CM2')
     return dict(model='ILCE-7CM2',version=header.version,outer_crc_valid=True,
                 rsa_signature_valid=True,native_block_checksums_valid=True,
                 plaintext_bytes=plaintext_bytes,plaintext_byte_readback=expected_plaintext is not None)

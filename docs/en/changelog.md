@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Firmware generation and recovery now reject truncated FDAT sections during input validation. Seeking past a section boundary can no longer read bytes from an adjacent section.
+
 ## 3.11
 
 Fixed a known custom-look bug.

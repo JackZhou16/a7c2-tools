@@ -15,13 +15,14 @@ class FilePart(object):
   return True
 
  def seek(self, pos, ref=os.SEEK_SET):
-  if ref == os.SEEK_SET:
-   self.pos = pos
-  elif ref == os.SEEK_CUR:
-   self.pos += pos
+  if ref == os.SEEK_CUR:
+   pos += self.pos
   elif ref == os.SEEK_END:
-   self.pos = self.size + pos
-  pos = min(max(pos, 0), self.size)
+   pos += self.size
+  elif ref != os.SEEK_SET:
+   raise ValueError('Invalid seek origin')
+  self.pos = min(max(pos, 0), self.size)
+  return self.pos
 
  def tell(self):
   return self.pos

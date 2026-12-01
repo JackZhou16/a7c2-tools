@@ -260,10 +260,12 @@ def _calcCrc(file):
  return crc32(FilePart(file, 12, FdatHeader.size - 12))
 
 
-def readFdat(file):
- """Reads a decrypted FDAT file and returns its contents"""
+def readFdat(file, *, fileSize=None):
+ """Read a decrypted FDAT. Header-only callers supply the measured stream size."""
  header = FdatHeader.unpack(file)
 
+ if header is None:
+  raise ValueError('Truncated FDAT header')
  if header.magic != fdatHeaderMagic:
   raise Exception('Wrong magic')
 
@@ -279,12 +281,23 @@ def readFdat(file):
  if header.luwFlag != luwFlagNormal:
   raise Exception('Unsupported LUW flag')
 
+ if fileSize is None:
+  file.seek(0, io.SEEK_END)
+  fileSize = file.tell()
+
+ def checkExtent(offset, size):
+  if offset + size > fileSize or (size and offset < FdatHeader.size):
+   raise ValueError('FDAT section outside payload bounds')
+
+ checkExtent(header.firmwareOffset, header.firmwareSize)
+ if not 1 <= header.numFileSystems <= maxNumFileSystems:
+  raise ValueError('Invalid FDAT filesystem count')
  fileSystem = None
- for i in range(0, len(header.fileSystemHeaders), FdatFileSystemHeader.size):
-  fs = FdatFileSystemHeader.unpack(header.fileSystemHeaders, i)
-  if fs.modeType == fsModeTypeUser:
+ for i in range(header.numFileSystems):
+  fs = FdatFileSystemHeader.unpack(header.fileSystemHeaders, i * FdatFileSystemHeader.size)
+  checkExtent(fs.offset, fs.size)
+  if fileSystem is None and fs.modeType == fsModeTypeUser:
    fileSystem = fs
-   break
  if not fileSystem:
   raise Exception('No file system found')
 
