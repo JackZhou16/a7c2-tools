@@ -7,11 +7,11 @@ import pytest
 from desktopapp import firmwarelocal, official
 
 
-def sample_fdat():
+def sample_fdat(model=firmwarelocal.MODEL, version='2.01'):
     fdat, _, _, _ = firmwarelocal.tools()
     stream = io.BytesIO()
     fdat.writeFdat(fdat.FdatFile(
-        firmwarelocal.MODEL, 0x20, '2.01', False,
+        model, 0x20, version, False,
         io.BytesIO(b'firmware'), io.BytesIO(b'filesystem'),
     ), stream)
     return stream.getvalue()
@@ -74,3 +74,29 @@ def test_out_of_bounds_second_filesystem_is_rejected():
             + data[fdat.FdatHeader.size:])
     with pytest.raises(ValueError, match='FDAT section'):
         fdat.readFdat(io.BytesIO(data))
+
+
+@pytest.mark.parametrize('model, version', [
+    (firmwarelocal.MODEL + 1, '2.01'), (firmwarelocal.MODEL, '2.00'),
+])
+def test_recovery_checks_model_and_version_of_the_snapshot_it_uses(monkeypatch, model, version):
+    fdat, _, _, _ = firmwarelocal.tools()
+    stream = io.BytesIO(sample_fdat())
+    changed = sample_fdat(model, version)
+    read = fdat.readFdat
+
+    def read_and_change_source(file):
+        contents = read(file)
+        if file is stream:
+            stream.seek(0)
+            stream.write(changed)
+        return contents
+
+    class Source:
+        def open(self, mode):
+            return stream
+
+    monkeypatch.setattr(fdat, 'readFdat', read_and_change_source)
+    with pytest.raises(ValueError, match='ILCE-7CM2 2.01'):
+        with official.firmware(Source()):
+            pytest.fail('Recovery accepted a snapshot for another model or firmware version')

@@ -6,6 +6,8 @@ The reader checks the firmware and declared filesystem extents against the decod
 
 Local reference preparation returns the directory for the selected import. Reading the shared cache root directly still selects the latest published import via `current.json`.
 
+The desktop checks the ILCE-7CM2 2.01 identity again on the decoded reference it will actually extract. Both outer DAT readers validate the complete chunk framing and CRC, including the final four-byte DEND payload. Repeated unknown metadata chunks remain supported. TAR replacement requires contiguous storage for each selected member because sparse members can occupy fewer archive bytes than their logical size.
+
 ## 3.11 custom-look migration (2026-11-24)
 
 Fixed-look migration restores the native Gamma record load and both native Gamma calls before replacing the retired adapter code. Both legacy native-photo and full-record sources use precomputed fixed-bank curves. Release regression covers no looks, neutral slots, defaults, legacy looks, mixed types and a single selected slot crossed with factory, electronic, mechanical and both audio selections; original Gamma instructions and native record pointers are checked. These local and packaged tests do not establish physical cold-boot acceptance.

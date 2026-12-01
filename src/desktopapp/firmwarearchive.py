@@ -8,7 +8,7 @@ CHUNK = 4 << 20
 
 
 def replace_members(source, replacements, destination):
-    """Copy a seekable TAR and replace existing regular-file data extents only."""
+    """Copy a seekable TAR and replace contiguous regular-file data extents only."""
     source.seek(0)
     with tarfile.open(fileobj=source, mode='r:') as archive:
         members = archive.getmembers()
@@ -21,6 +21,8 @@ def replace_members(source, replacements, destination):
         path = Path(value)
         if member is None or not member.isfile():
             raise ValueError('Replacement must name an existing regular TAR member: ' + name)
+        if member.issparse() or any(key.startswith('GNU.sparse.') for key in member.pax_headers):
+            raise ValueError('Replacement requires a contiguous TAR member: ' + name)
         if path.stat().st_size != member.size:
             raise ValueError('R5-style TAR replacement must retain member length: ' + name)
         ranges.append((member.offset_data, member.offset_data + member.size, name, path))

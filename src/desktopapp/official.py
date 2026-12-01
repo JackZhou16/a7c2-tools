@@ -126,6 +126,11 @@ def prepare_restore(arguments):
     return value,str(path),voice
 
 
+def _check_firmware_identity(model, version):
+    if (model, version) != (MODEL, '2.01'):
+        raise ValueError('Wrong Sony model or version; expected ILCE-7CM2 2.01')
+
+
 @contextmanager
 def firmware(source):
     """Open a user-supplied official file locally; never download or contact USB."""
@@ -136,6 +141,7 @@ def firmware(source):
         if stream.read(8) == fdat.fdatHeaderMagic:
             stream.seek(0)
             contents = fdat.readFdat(stream)
+            _check_firmware_identity(contents.model, contents.version)
             cipher = 'decrypted-FDAT'
             plain = stream
         else:
@@ -143,10 +149,9 @@ def firmware(source):
             outer = dat.readDat(stream)
             cipher, plain = fdat.decryptFdat(outer.firmwareData)
             header = fdat.FdatHeader.unpack(plain)
-            contents = type('Header', (), {'model': header.model,
-                'version': '%x.%02x' % (header.versionMajor, header.versionMinor)})()
-        if contents.model != MODEL or contents.version != '2.01':
-            raise ValueError('Wrong Sony model or version; expected ILCE-7CM2 2.01')
+            if header is None:
+                raise ValueError('Truncated FDAT header')
+            _check_firmware_identity(header.model, '%x.%02x' % (header.versionMajor, header.versionMinor))
         # Keep streams seekable for the nested tar/filesystem readers.
         plain.seek(0)
         count, last = 0, time.monotonic()
@@ -158,6 +163,7 @@ def firmware(source):
                 last = time.monotonic()
         decoded.seek(0)
         contents = fdat.readFdat(decoded)
+        _check_firmware_identity(contents.model, contents.version)
         yield contents, cipher
 
 
