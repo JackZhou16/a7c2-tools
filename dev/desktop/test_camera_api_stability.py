@@ -930,3 +930,227 @@ def test_ui_scroll_layout_constraints_and_syntax():
     assert 'body.layout().invalidate()' in guide_src and 'body.updateGeometry()' in guide_src
 
 
+def test_command_c_boot_id_validation_and_transaction_hardening(tmp_path):
+    cmd_src = (ROOT / 'src/camera_api/command.c').read_text(encoding='utf-8')
+    undo_src = (ROOT / 'src/camera_api/look_undo.h').read_text(encoding='utf-8')
+    usb_src = (ROOT / 'src/camera_api/usb_command.c').read_text(encoding='utf-8')
+    wifi_src = (ROOT / 'src/camera_api/wifi_ssh.c').read_text(encoding='utf-8')
+    assert 'sigaction(SIGINT,&action,NULL)' in cmd_src
+    assert 'sync_setting_dir("task-directory","task-sync")' in cmd_src
+    assert 'O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC' in cmd_src
+    assert 'sync_setting_dir("undo-directory","undo-sync")' in undo_src
+    assert 'fcntl(fd,F_DUPFD_CLOEXEC,0)' in undo_src
+    assert 'while(tr&&errno==EINTR)' in undo_src
+    assert 'int wstatus=0;' in usb_src and '0x8241' in usb_src
+    assert 'IFF_LOOPBACK' in wifi_src and 'O_NOFOLLOW|O_CLOEXEC' in wifi_src
+
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    # Reuse a minimal compiled binary to verify empty/whitespace boot_id is rejected on `task`
+    # when a task file exists (boot_id is read on non-empty task state).
+    cfg = tmp_path / 'boot_cfg.h'
+    cfg.write_text(r'''
+#ifdef __APPLE__
+#define st_mtim st_mtimespec
+#ifndef MS_REMOUNT
+#define MS_REMOUNT 32
+#endif
+#ifndef MS_RDONLY
+#define MS_RDONLY 1
+#endif
+#ifndef MS_NOSUID
+#define MS_NOSUID 2
+#endif
+#ifndef MS_NODEV
+#define MS_NODEV 4
+#endif
+#ifndef MS_NOEXEC
+#define MS_NOEXEC 8
+#endif
+#ifndef MS_SYNCHRONOUS
+#define MS_SYNCHRONOUS 16
+#endif
+#ifndef MS_MANDLOCK
+#define MS_MANDLOCK 64
+#endif
+#ifndef MS_NOATIME
+#define MS_NOATIME 1024
+#endif
+#ifndef MS_NODIRATIME
+#define MS_NODIRATIME 2048
+#endif
+#ifndef MS_RELATIME
+#define MS_RELATIME (1UL << 21)
+#endif
+#ifndef ST_NODEV
+#define ST_NODEV 4
+#endif
+#ifndef ST_NOEXEC
+#define ST_NOEXEC 8
+#endif
+#ifndef ST_SYNCHRONOUS
+#define ST_SYNCHRONOUS 16
+#endif
+#ifndef ST_MANDLOCK
+#define ST_MANDLOCK 64
+#endif
+#ifndef ST_NOATIME
+#define ST_NOATIME 1024
+#endif
+#ifndef ST_NODIRATIME
+#define ST_NODIRATIME 2048
+#endif
+#ifndef ST_RELATIME
+#define ST_RELATIME (1UL << 21)
+#endif
+#define mount(s, t, fs, f, d) ((void)(s), (void)(t), (void)(fs), (void)(f), (void)(d), 0)
+#endif
+#define API_FULL_NATIVE 0
+#define API_FIXED_BANK 0
+#define API_MENU_ICONS 0
+static const unsigned slot_mask = 63, photo_available = 0, sound_available = 0, custom_audio_available = 0;
+static const unsigned cp_file_size = 64U, ap_file_size = 64U;
+static const struct api_guard look_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard look_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard sound_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard sound_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard custom_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+struct sound_ap_edit {unsigned offset, size; const unsigned char *before, *after, *previous;};
+static const struct sound_ap_edit sound_lifecycle_edits[] = {{0, 1, (const unsigned char[]){0}, (const unsigned char[]){0}, 0}};
+static const unsigned sound_variant_offset = 0;
+static const unsigned char sound_variant_before[] = {0,0,0,0}, sound_variant_after[] = {0,0,0,0};
+static const unsigned char sound_front_before[] = {0,0}, sound_mechanical_before[] = {0,0};
+static const unsigned table_offset = 0, table_magic = 0, table_layout = 0;
+static const unsigned photo_mask_offset = 0, photo_params_offset = 0;
+static const unsigned label_ids[] = {0x0200ab2d,0x0200ab2c,0x0200ab2e,0x0200ab2f,0x0200ab30,0x0200ab31};
+static const char *name_files[] = {"string_english_horizontal.uxc"};
+static const unsigned name_count = 1;
+#define SOUND_GATE_SIZE 4
+static const unsigned sound_table_offset = 0, sound_gate_offset = 0, sound_front_offset = 0, sound_mechanical_offset = 0;
+static const unsigned char sound_tables[][5] = {{0},{0},{0},{0},{0}};
+static const unsigned char sound_gates[][SOUND_GATE_SIZE] = {{0},{0},{0},{0},{0}};
+static const unsigned sound_flags[] = {0,1,2,3,4};
+static const unsigned sound_states = 5;
+static const unsigned char sound_front[] = {0,0}, sound_mechanical[] = {0,0};
+''', encoding='ascii')
+    binary = tmp_path / 'a7c2-api-boot'
+    done = subprocess.run([
+        cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-const-variable', '-Wno-unused-function',
+        '-I', str(tmp_path), '-I', str(ROOT / 'src/camera_api'),
+        '-DCAMERA_CONFIG="boot_cfg.h"', '-DCAMERA_API_TEST=1',
+        str(ROOT / 'src/camera_api/command.c'), '-o', str(binary)
+    ], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    cam = tmp_path / 'cam'
+    (cam / 'setting').mkdir(parents=True)
+    (cam / 'tmp_wbshd').mkdir(parents=True)
+    (cam / 'proc/sys/kernel/random').mkdir(parents=True)
+    (cam / 'setting/a7c2-api.task').write_text('pending_reload 00000000-0000-0000-0000-000000000001 look\n', encoding='ascii')
+    env = dict(os.environ, A7C2_TEST_ROOT=str(cam))
+    for bad_id in ('\n', 'short\n', 'bad boot id\n'):
+        (cam / 'proc/sys/kernel/random/boot_id').write_text(bad_id, encoding='ascii')
+        res = subprocess.run([str(binary), 'task'], env=env, capture_output=True, text=True, timeout=5)
+        assert res.returncode == 1 and '"error":"boot-id"' in res.stdout, res.stdout + res.stderr
+
+
+def test_cameraoperations_partial_batch_commit_never_reports_rolled_back(tmp_path):
+    import base64
+    import json
+    from desktopapp import cameraoperations
+
+    look_file = tmp_path / 'sample.a7look'
+    look_file.write_text(json.dumps({
+        'schema': 'a7c2-creative-look/1',
+        'target': {'model': 'ILCE-7CM2', 'firmware': '2.01'},
+        'base': 'ST',
+        'name': 'Sample',
+        'table_format': 'native-5x9x9-s7-planar',
+        'table_base64': base64.b64encode(bytes(1215)).decode(),
+    }), encoding='utf-8')
+
+    class PartialConn:
+        def __init__(self, responses):
+            self.responses = list(responses)
+        def execute_api(self, command, data=None):
+            if command.endswith(' info'):
+                return {'state': 'idle', 'api_protocol': 2, 'slots': [1, 2], 'menu_icons_protocol': 2, 'native_look_protocol': 2, 'native_photo': True}
+            return self.responses.pop(0)
+
+    # Multi-slot batch where slot 1 commits and slot 2 rolls back must record NEEDS_REVIEW + partial_commits=1.
+    ws1 = tmp_path / 'ws-partial'
+    conn1 = PartialConn([
+        {'state': 'pending_reload'},
+        {'state': 'failed', 'error': 'no-space', 'rollback_complete': True},
+    ])
+    with pytest.raises(RuntimeError, match='no-space'):
+        cameraoperations.run('direct_looks_import', {
+            'workspace': str(ws1),
+            'operations': [
+                {'slot': 1, 'action': 'write', 'path': str(look_file), 'name': 'One'},
+                {'slot': 2, 'action': 'write', 'path': str(look_file), 'name': 'Two'},
+            ],
+        }, tmp_path / 'job1', connection=conn1)
+    saved1 = json.loads((ws1 / 'command.private.json').read_text(encoding='utf-8'))
+    assert saved1['phase'] == 'NEEDS_REVIEW' and saved1['partial_commits'] == 1
+
+    # Single-slot rollback with zero prior commits still records ROLLED_BACK.
+    ws2 = tmp_path / 'ws-single'
+    conn2 = PartialConn([{'state': 'failed', 'error': 'no-space', 'rollback_complete': True}])
+    with pytest.raises(RuntimeError, match='no-space'):
+        cameraoperations.run('direct_looks_import', {
+            'workspace': str(ws2),
+            'operations': [{'slot': 1, 'action': 'write', 'path': str(look_file), 'name': 'One'}],
+        }, tmp_path / 'job2', connection=conn2)
+    saved2 = json.loads((ws2 / 'command.private.json').read_text(encoding='utf-8'))
+    assert saved2['phase'] == 'ROLLED_BACK' and 'partial_commits' not in saved2
+
+
+def test_sshupdates_remounts_ro_on_staging_error_and_rejects_abnormal_api_exit(tmp_path, monkeypatch):
+    import json
+    from desktopapp import sshupdates
+
+    class FailStageConn:
+        def __init__(self):
+            self.commands = []
+        def read(self, path, missing=False):
+            if path == '/proc/sys/kernel/random/boot_id':
+                return b'00000000-0000-0000-0000-000000000001\n'
+            if path == '/proc/self/mounts':
+                return b'device /cp vfat ro 0 0\n'
+            return b'old CP'
+        def execute(self, command, data=None):
+            self.commands.append(command)
+            if data is not None:
+                raise RuntimeError('disk full during staging')
+            return b''
+
+    folder = tmp_path / 'pkg'
+    sshupdates.save_package({'/cp/cpapp-b.bin': (b'old CP', b'new CP')}, folder, 'looks', source_baseline=tmp_path / 'base')
+    conn = FailStageConn()
+    with pytest.raises(RuntimeError, match='disk full'):
+        sshupdates.apply(folder, conn)
+    assert 'mount -o remount,rw /cp' in conn.commands
+    assert 'mount -o remount,ro /cp' in conn.commands
+    assert not any(c.startswith('rmdir ') for c in conn.commands)
+    state = json.loads((folder / 'update.private.json').read_text(encoding='utf-8'))
+    assert state['phase'] == 'NEEDS_REVIEW'
+    assert any(e.get('event') == 'remounted_ro_after_error' for e in state['journal'])
+
+    # execute_api must reject abnormal exit codes (e.g. 255 / 139) even with failed JSON payload.
+    ssh_conn = sshupdates.Connection.__new__(sshupdates.Connection)
+    ssh_conn.command = ['ssh', 'fixture']
+    monkeypatch.setattr(subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess([], 255, b'{"state":"failed"}', b'connection dropped'))
+    with pytest.raises(RuntimeError, match='exit status'):
+        ssh_conn.execute_api('/usr/bin/a7c2-api info')
+
+
+def test_write_json_removes_temporary_file_on_serialization_failure(tmp_path):
+    from desktopapp.paths import write_json
+    target = tmp_path / 'state.json'
+    with pytest.raises(TypeError):
+        write_json(target, {'bad': object()})
+    assert list(tmp_path.iterdir()) == []
+
+
+

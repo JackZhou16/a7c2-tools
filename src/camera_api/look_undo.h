@@ -13,6 +13,14 @@ static int undo_file_path(unsigned id,char *out,size_t size) {
     snprintf(out,size,"%s/usr/share/avsystemsound/%s",root,
         id==name_count+8?"custom.txt":audio_names[id-name_count-5]);return 0;
 }
+static int sync_setting_dir(const char *open_err,const char *sync_err) {
+    char parent[640];path(parent,sizeof parent,"/setting");
+    int directory=open(parent,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if(directory<0)return bad(open_err);
+    int synced=fsync(directory);
+    if(close(directory))synced=-1;
+    return synced?bad(sync_err):0;
+}
 static int undo_sync_audio(void) {
     char p[640];path(p,sizeof p,"/usr/share/avsystemsound");int fd=open(p,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     if(fd<0)return bad("audio-directory");int ok=fsync(fd);if(close(fd))ok=-1;return ok?bad("audio-directory"):0;
@@ -42,8 +50,10 @@ static int undo_begin(int whole_files) {
     path(undo_path,sizeof undo_path,"/setting/a7c2-api.undo.XXXXXX");
     undo_fd=mkstemp(undo_path);
     if(undo_fd<0)return bad("undo-create");
+    fcntl(undo_fd,F_SETFD,FD_CLOEXEC);
     undo_created=1;
     if(transfer(undo_fd,whole_files?"A7IUNDO2":"A7IUNDO1",8,0,1)||fsync(undo_fd))return bad("undo-create");
+    if(sync_setting_dir("undo-directory","undo-sync"))return -1;
     undo_active=1;return 0;
 }
 
@@ -58,7 +68,7 @@ static int undo_record(int fd,off_t at,size_t count) {
     unsigned char *old=malloc(keep?keep:1);
     if(!old)return bad("undo-memory");
     if(keep&&transfer(fd,old,keep,at,0)){free(old);return -1;}
-    int copy=dup(fd);
+    int copy=fcntl(fd,F_DUPFD_CLOEXEC,0);
     if(copy<0){free(old);return bad("undo-descriptor");}
     uint64_t header[4]={(uint64_t)id,(uint64_t)at,(uint64_t)file.st_size,(uint64_t)keep};
     if(transfer(undo_fd,header,sizeof header,journal.st_size,1)||
@@ -95,13 +105,15 @@ static int undo_snapshot_file(unsigned id) {
 static int undo_replace_file(unsigned id,const unsigned char *data,size_t size,int restoring) {
     char p[640],temporary[680];if(undo_file_path(id,p,sizeof p))return -1;
     snprintf(temporary,sizeof temporary,"%s.a7c2-%s",p,restoring?"undo":"new");
-    int fd=open(temporary,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW,0644);if(fd<0)return bad("audio-stage");
+    int fd=open(temporary,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0644);if(fd<0)return bad("audio-stage");
     int result=-1,renamed=0;
-    if(transfer(fd,(void*)data,size,0,1)||fsync(fd))goto done;
+    if(transfer(fd,(void*)data,size,0,1)||fsync(fd)){bad("audio-write");goto done;}
     unsigned char check[1024];
     for(size_t at=0;at<size;){size_t n=size-at;if(n>sizeof check)n=sizeof check;
-        if(transfer(fd,check,n,(off_t)at,0)||memcmp(check,data+at,n))goto done;at+=n;}
-    if(rename(temporary,p))goto done;
+        if(transfer(fd,check,n,(off_t)at,0)||memcmp(check,data+at,n)){bad("audio-readback");goto done;}at+=n;}
+    if(close(fd)){fd=-1;bad("audio-close");goto done;}
+    fd=-1;
+    if(rename(temporary,p)){bad("audio-rename");goto done;}
     renamed=1;
     if(undo_sync_audio())goto done;
 #ifdef CAMERA_API_TEST
@@ -109,7 +121,7 @@ static int undo_replace_file(unsigned id,const unsigned char *data,size_t size,i
         if(signal_at&&strtoul(signal_at,NULL,10)==undo_count){raise(SIGHUP);raise(SIGTERM);}}
 #endif
     result=0;
-done:close(fd);if(result&&!renamed)unlink(temporary);return result?bad("audio-readback"):0;
+done:if(fd>=0)close(fd);if(result&&!renamed)unlink(temporary);return result;
 }
 
 static int undo_mark(const char *marker) {
@@ -129,7 +141,9 @@ static int undo_abort(void) {
             else if(undo_replace_file(r->file_id,r->before,r->count,1))failed=1;
             continue;
         }
-        if((r->count&&transfer(r->fd,r->before,r->count,r->at,1))||ftruncate(r->fd,r->size)||fsync(r->fd))failed=1;
+        int tr=0;
+        if(r->count&&transfer(r->fd,r->before,r->count,r->at,1))failed=1;
+        else {do{tr=ftruncate(r->fd,r->size);}while(tr&&errno==EINTR);if(tr||fsync(r->fd))failed=1;}
         unsigned char check[1024];
         for(size_t at=0;at<r->count&&!failed;){
             size_t n=r->count-at;if(n>sizeof check)n=sizeof check;

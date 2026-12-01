@@ -15,7 +15,8 @@
 static u8 request[52000];
 static void exit_child(i64 code){sc(94,code,0,0,0,0,0);for(;;){}}
 static void finish(i64 status){
-    i64 fd=op(USB_API_DIR "a7c2.api.result",0x241);
+    /* Linux AArch64: O_NOFOLLOW=0x8000, O_WRONLY|O_CREAT|O_TRUNC=0x241. */
+    i64 fd=op(USB_API_DIR "a7c2.api.result",0x8241);
     if(fd>=0){write_all(fd,&status,8);sc(82,fd,0,0,0,0,0);cl(fd);}
 }
 static int equal(const u8 *a,const char *b){u32 i=0;while(b[i]&&a[i]==(u8)b[i])i++;return !b[i]&&!a[i];}
@@ -37,8 +38,9 @@ __attribute__((visibility("default"))) void USB_API_ENTRY(void){
     }
     if(!((count==1&&(equal((u8*)argv[1],"info")||equal((u8*)argv[1],"task")))||
          (count==3&&(equal((u8*)argv[1],"look")||equal((u8*)argv[1],"sound"))))||n-at>51200){finish(-22);return;}
-    i64 fd=op(USB_API_DIR "a7c2.api.stdin",0x241);
-    if(fd<0||write_all(fd,request+at,(u32)n-at)){if(fd>=0)cl(fd);finish(-5);return;}cl(fd);
+    i64 fd=op(USB_API_DIR "a7c2.api.stdin",0x8241);
+    if(fd<0||write_all(fd,request+at,(u32)n-at)||sc(82,fd,0,0,0,0,0)){cl(fd);finish(-5);return;}
+    if(sc(57,fd,0,0,0,0,0)){finish(-5);return;}
     /* Detach a bounded monitor; the App waits only for its immediate child. */
     i64 child=sc(220,17,0,0,0,0,0);
     if(child<0){finish(child);return;}
@@ -55,13 +57,13 @@ __attribute__((visibility("default"))) void USB_API_ENTRY(void){
     if(!api){
         const char *names[]={USB_API_DIR "a7c2.api.stdin",USB_API_DIR "a7c2.api.stdout",USB_API_DIR "a7c2.api.stderr"};
         for(i64 i=0;i<3;i++){
-            i64 f=op(names[i],i?0x241:0);
+            i64 f=op(names[i],i?0x8241:0x8000);
             if(f<0||(f!=i&&sc(24,f,i,0,0,0,0)<0))exit_child(126);
             if(f!=i)cl(f);
         }
         char *env[]={"PATH=/bin:/usr/bin",0};
         sc(221,(i64)USB_API_COMMAND,(i64)argv,(i64)env,0,0,0);exit_child(127);
     }
-    i64 status=0,wait;do{wait=sc(260,api,(i64)&status,0,0,0,0);}while(wait==-4);
-    finish(wait<0?wait:status);exit_child(0);
+    int wstatus=0;i64 wait;do{wait=sc(260,api,(i64)&wstatus,0,0,0,0);}while(wait==-4);
+    finish(wait<0?wait:(i64)wstatus);exit_child(0);
 }

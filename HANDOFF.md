@@ -18,7 +18,8 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 5. `a752226` — Reject zero-endpoint Gamma curves and free unchanged icon banks *(committed from previously staged work)*
 6. `17e7fae` — Harden on-camera daemon, API teardown, fixedbank curves and add `HANDOFF.md` *(Pass 1)*
 7. `d39c1b9` — Harden AArch64 native workers, atomic audio readback, API guards and sound reset interop *(Pass 2)*
-8. *(Pass 3 commit)* — Harden firmware image parsers/writers, cross-namespace USB temp guards, AArch64 launcher/trust workers, high-contrast DCP tone curves, and install-wizard scroll layout
+8. `ef1f5b7` — Harden image parsers, USB temp guards, AArch64 workers, DCP tone and UI scroll *(Pass 3)*
+9. *(Pass 4 commit)* — Deepen on-camera API durability, signal/FD/close hygiene, daemon kill fallback, and SSH/API client resilience
 
 ---
 
@@ -96,6 +97,22 @@ Fetched and audited all 89 upstream issues + 173 comments on 2026-12-01. Key sta
   - `src/desktopapp/window.py`, `lookeditor.py`, `installguide.py`: Added `QLayout.SetMinimumSize` on `looks`, `custom_box`, and `LookEditor`, and invalidated/updated `StepStack`, `InstallGuide`, and scroll `pageBody` geometry in `InstallGuide.refresh()` so adding 4–6 custom looks updates the scroll region properly on macOS/Windows without breaking short-step height (`< 350px`).
 - **Tests (Pass 3)**: `dev/desktop/test_camera_api_stability.py` expanded to **29/29 passed** (including all **12 freestanding AArch64 worker configs** via `clang --target=aarch64-none-elf -ffreestanding -Werror` plus `ext2`/`fat`/`squashfs`/`fat_cp`/`firmwarespace`/`usbapi`/`dcpexport` tests), and `src/looks/tests/test_stale_probe.py` expanded to cover `a7c2.api.*`.
 
+### 3.5 Pass 4 Deep Hardening — On-Camera Durability, Signal/FD Hygiene, Daemon Fallback & SSH/API Resilience
+- **On-camera `a7c2-api` durability, signal & descriptor hygiene (`src/camera_api/command.c`, `look_undo.h`, `look_icons.h`, `fixed_look.h`)**:
+  - `command.c:protect_transaction()` now ignores `SIGINT` in addition to `SIGHUP`/`SIGTERM`/`SIGPIPE` so an interactive Ctrl-C/SSH break cannot terminate an in-flight `/cp` or `/usr` write mid-transaction.
+  - `command.c:boot_id()` rejects empty, short (`< 8`), or whitespace-containing `/proc/sys/kernel/random/boot_id` reads before writing `/setting/a7c2-api.task`.
+  - `command.c:save_state()` opens `.task.new` with `O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC`, unlinks `.task.new` on write/rename failure, and calls `sync_setting_dir()` unconditionally (not just under `API_FIXED_BANK`).
+  - `look_undo.h:undo_begin()` sets `FD_CLOEXEC` and calls `sync_setting_dir()` after `fsync(undo_fd)` so the undo journal entry is crash-durable before any camera file changes; `undo_record()` uses `F_DUPFD_CLOEXEC`; `undo_replace_file()` closes & checks `close(fd)` *before* `rename()` and preserves per-stage error codes; `undo_abort()` retries `ftruncate()` on `EINTR`.
+  - Checked `close(fd)` return values on all writing paths (`name_file`, `install_look`, `sound_shutdown_fix`, `sound_switch`, `install_audio`, `reset_audio`, `fixed_install`, `fixed_publish`, `icons_publish`) and added `O_NOFOLLOW|O_CLOEXEC` uniformly; deferred pre-write lock release (`pre_write`) into `cleanup:` so the lock is never released if `restore_mounts()` fails to return `/setting` read-only.
+- **Resident daemon & USB adaptor (`src/camera_api/wifi_ssh.c`, `usb_command.c`)**:
+  - `wifi_ssh.c`: `wifi_address()` guards `!a->ifa_name` and skips `IFF_LOOPBACK`; opens lock atomically with `O_NOFOLLOW|O_CLOEXEC`; `stop_service()` falls back from process-group `-pid` to direct `pid` on `ESRCH` / `SIGKILL` escalation; main loop clears `child` on `ECHILD`.
+  - `usb_command.c`: opens `a7c2.api.{stdin,stdout,stderr,result}` with AArch64 `O_NOFOLLOW` (`0x8000`), fsyncs & checks `close()` on `a7c2.api.stdin` before fork, and uses an explicit 32-bit `int wstatus` for `wait4`.
+- **Client resilience (`src/desktopapp/cameraoperations.py`, `sshupdates.py`, `paths.py`)**:
+  - `cameraoperations.py`: Multi-slot look batches where slot 1 commits (`pending_reload`) and a later slot rolls back now record `phase='NEEDS_REVIEW'` + `partial_commits=N` instead of misleadingly recording `ROLLED_BACK`.
+  - `sshupdates.py`: `_password_command()` drains Paramiko `stdout`/`stderr` concurrently with chunked stdin writes and a 120s wall-clock deadline (eliminating stdout/stderr channel deadlocks); `execute_api()` rejects exit codes outside `(0, 1)`; `apply()` best-effort remounts any RW-remounted partitions back to RO in reverse order on error (preserving lock & `NEEDS_REVIEW`, never replaying).
+  - `paths.py:write_json()`: Unlinks the temporary `.new` file if JSON serialization, `fsync`, or `replace` fails.
+- **Tests (Pass 4)**: `dev/desktop/test_camera_api_stability.py` expanded to **33/33 passed**, `dev/desktop/test_wifi_ssh.py` expanded to **6/6 passed** (including detached-session `setsid()` kill fallback), and full offline regression suite **150 passed, 0 failed**.
+
 ---
 
 ## 4. High-Priority Next Steps for the Next AI / Maintainer
@@ -113,13 +130,16 @@ These were identified by static audit of `src/looks/looktool/fixedbankcode.py` a
    - Line 110 executes `ldr r0, [fp]`. Confirm in Unicorn / C2 disassembly that `fp` is strictly non-null on all paths reaching `0x23FFD4`, or add `cmp fp, #0; beq finish` under the same dual-revision `inspect()` support.
 3. **`fixedbankcode.py` `wrapper` (`matrix`/`primary_chroma`/`secondary_chroma`) — verify return register & overflow wrapping**:
    - Confirm whether Sony's native `0x751092`, `0x7512E8`, `0x751640` return `void` (so clobbering `r0` in the post-call loop is safe) and whether 16-bit signed wrap (`ldrh + ldrsh -> strh`) can ever saturate/wrap unexpectedly when combining extreme user Contrast/Saturation adjustments with custom deltas.
-4. **Cross-check `fixedregion.py` cold-boot under NOR/XIP vs RAM boot**:
+4. **Cross-check `fixedregion.py` cold-boot under NOR/XIP vs RAM boot & Cortex-A9 I-cache coherency**:
    - Confirm in 4-core QEMU Cortex-A9 whether `0x02700000–0x02B00000` survives full WBI suspend/resume cycles (normal switch OFF → switch ON without battery pull), or if any CP sleep/wake path loses the `A7_FIXED` MMU entries or RAM contents! **This is a prime suspect if camera lockups occur specifically after standby/wake rather than fresh cold boot.**
+   - Also check `fixedregion.py:107-113`: `copier` copies executable code to `CODE_START` (`0x02700000`) and executes `dsb sy; isb sy` without D-cache clean / I-cache invalidate (`DCCMVAC`/`ICIALLU`). Verify from C2 CP disassembly at `0x1083A0` whether L1 I-cache/D-cache are strictly off at that boot point (on both cold boot and NOR/XIP boot).
 
 ### 4.2 Prebuilt-Binary & Toolchain-Dependent Fixes (Require `zig` + `unicorn` + Linux/WSL)
 1. **`src/vertical/native/aliases.c` (lines 31 & 39) + prebuilt `src/vertical/assets/aliases*.so` + `dev/vertical/test_aliases.py` (lines 48 & 53)**:
    - **Confirmed AArch64 flag bug** (same bug fixed in `names.c` & `portrait_frames.c` in Pass 2): `rs_sync()` calls `op("/usr/share/app", 0x10000)` (`O_DIRECT` on AArch64 instead of `O_DIRECTORY=0x4000` / `0x8c000`) and `rs_source()` calls `op(src[i], 0x20000)` (`O_LARGEFILE` instead of `O_NOFOLLOW=0x8000` / `0x88000`).
-   - **Deliberately left untouched in Pass 2** because `src/vertical/assets/aliases.so` and `aliases_recovery.so` are checked-in prebuilt AArch64 binaries (and `dev/vertical/test_aliases.py:48,53` currently asserts the old x86 values against those `.so` files). Once `zig` + `unicorn` are available, fix `aliases.c`, rebuild `aliases.so` and `aliases_recovery.so`, and update `dev/vertical/test_aliases.py` assertions together so source and binaries stay in sync.
+   - **Deliberately left untouched** because `src/vertical/assets/aliases.so` and `aliases_recovery.so` are checked-in prebuilt AArch64 binaries (and `dev/vertical/test_aliases.py:48,53` currently asserts the old x86 values against those `.so` files). Once `zig` + `unicorn` are available, fix `aliases.c`, rebuild `aliases.so` and `aliases_recovery.so`, and update `dev/vertical/test_aliases.py` assertions together so source and binaries stay in sync.
+2. **`src/fl23/native/installer.c:69` (`mount_state()`) + prebuilt `src/{fl23,camera_runtime}/assets/installer.so`**:
+   - Uses a single `read()` (syscall 63) on `/proc/mounts` without an `EINTR`/EOF loop (on Linux `seq_file`, a read can stop at 4096 bytes before `/usr` appears). Tracked here so `installer.c` and both prebuilt `installer.so` assets can be updated and verified together once `zig` + `unicorn` are available.
 2. Run `dev/ssh/test_wifi_events_linux.py` under `unshare --net` with AArch64 `wifi-ssh` + real Dropbear to verify:
    - zero idle CPU ticks with the new `poll()` + self-pipe loop and bounded netlink drain,
    - rapid Wi-Fi IP toggles without `ETXTBSY`,

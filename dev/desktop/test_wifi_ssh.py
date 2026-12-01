@@ -59,6 +59,19 @@ int main(int argc, char **argv) {
         stop_service(&child);
         return child == 0 ? 0 : 4;
     }
+    if (!strcmp(argv[1], "stop-detached-session")) {
+        pid_t child = fork();
+        if (child < 0) return 3;
+        if (!child) {
+            setsid();
+            signal(SIGTERM, SIG_IGN);
+            for (;;) pause();
+        }
+        struct timespec brief = {0, 40000000L};
+        nanosleep(&brief, NULL);
+        stop_service(&child);
+        return child == 0 ? 0 : 4;
+    }
     if (!strcmp(argv[1], "wake-before-poll")) {
         if (open_wake_pipe()) return 3;
         struct sigaction stop_act = {.sa_handler = stop_signal};
@@ -120,6 +133,14 @@ def test_stop_service_reaps_polite_child_promptly(wifi_harness):
     elapsed = time.monotonic() - started
     assert result.returncode == 0
     assert elapsed < 1.0
+
+
+def test_stop_service_kills_child_even_if_it_detached_session(wifi_harness):
+    started = time.monotonic()
+    result = subprocess.run([str(wifi_harness), 'stop-detached-session'], capture_output=True, timeout=5)
+    elapsed = time.monotonic() - started
+    assert result.returncode == 0
+    assert elapsed < 2.0
 
 
 def test_signal_delivered_before_poll_wakes_without_hanging(wifi_harness):

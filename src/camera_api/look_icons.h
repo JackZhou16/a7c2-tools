@@ -96,7 +96,7 @@ static void i_paint(unsigned char *raw,int compact,int selected) {
 static int i_one(unsigned bank,unsigned slot) {
     struct icon_bank *v=&icon_banks[bank];unsigned group=bank&1;
     char p[640];snprintf(p,sizeof p,"%s/usr/share/app/%s",root,icon_names[bank]);
-    int fd=open(p,O_RDONLY|O_NOFOLLOW);struct stat st;
+    int fd=open(p,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);struct stat st;
     if(fd<0)return bad("icon-open");
     if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<16||st.st_size>I_MAX_FILE){close(fd);return bad("icon-file-size");}
     v->size=v->length=(size_t)st.st_size;v->device=st.st_dev;v->inode=st.st_ino;
@@ -159,7 +159,7 @@ static int icons_publish(void) {
     for(unsigned i=0;i<4;i++){
         struct icon_bank *v=&icon_banks[i];if(v->length==v->size&&!v->count)continue;
         char p[640];snprintf(p,sizeof p,"%s/usr/share/app/%s",root,icon_names[i]);
-        int fd=open(p,O_RDWR|O_NOFOLLOW);struct stat st;int result=-1;unsigned char check[1024],expected[1024];
+        int fd=open(p,O_RDWR|O_NOFOLLOW|O_CLOEXEC);struct stat st;int result=-1;unsigned char check[1024],expected[1024];
         if(fd<0)return bad("icon-publish-open");
         if(fstat(fd,&st)||st.st_dev!=v->device||st.st_ino!=v->inode||st.st_size!=(off_t)v->size){bad("icon-source-changed");goto done;}
         for(size_t at=0;at<v->size;){
@@ -179,7 +179,7 @@ static int icons_publish(void) {
             if(transfer(fd,check,n,(off_t)at,0)||memcmp(check,expected,n)){bad("icon-readback");goto done;}at+=n;
         }
         result=0;
-done:close(fd);if(result)return result;
+done:if(close(fd)&&!result)result=bad("icon-close");if(result)return result;
     }
     return 0;
 }

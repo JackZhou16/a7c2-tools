@@ -105,7 +105,10 @@ def run(action,args,job,*,connection=None):
             except BaseException as exc:
                 # One status query can resolve a lost reply, but never resubmits.
                 replied=state.get('phase')=='REPLIED'
-                state.update(phase='ROLLED_BACK' if replied and response.get('rollback_complete') else 'NEEDS_REVIEW',error=str(exc))
+                committed=sum(1 for row in results if isinstance(row.get('response'),dict) and row['response'].get('state')=='pending_reload')
+                rolled_back=replied and committed==0 and bool(response.get('rollback_complete'))
+                state.update(phase='ROLLED_BACK' if rolled_back else 'NEEDS_REVIEW',error=str(exc))
+                if committed:state['partial_commits']=committed
                 if not replied:
                     try:state['observed_task']=cameraapi.call(channel,'task')
                     except Exception:pass

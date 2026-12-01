@@ -63,8 +63,8 @@ static int open_wake_pipe(void) {
 static void wifi_address(char *out,size_t size) {
     struct ifaddrs *all=NULL;out[0]=0;if(getifaddrs(&all))return;
     for(struct ifaddrs *a=all;a;a=a->ifa_next) {
-        if(!a->ifa_addr||a->ifa_addr->sa_family!=AF_INET)continue;
-        if(!(a->ifa_flags&IFF_UP)||!(a->ifa_flags&IFF_RUNNING))continue;
+        if(!a->ifa_name||!a->ifa_addr||a->ifa_addr->sa_family!=AF_INET)continue;
+        if((a->ifa_flags&IFF_LOOPBACK)||!(a->ifa_flags&IFF_UP)||!(a->ifa_flags&IFF_RUNNING))continue;
         char path[128];snprintf(path,sizeof(path),"/sys/class/net/%s/wireless",a->ifa_name);struct stat st;
         if(stat(path,&st)&&strncmp(a->ifa_name,"wlan",4)&&strncmp(a->ifa_name,"p2p",3))continue;
         struct sockaddr_in *address=(struct sockaddr_in*)a->ifa_addr;
@@ -85,18 +85,17 @@ static int wait_child_bounded(pid_t pid,int steps) {
 static void stop_service(pid_t *child) {
     if(*child<=0)return;
     pid_t pid=*child;
-    kill(-pid,SIGTERM);
+    if(kill(-pid,SIGTERM)&&errno==ESRCH)kill(pid,SIGTERM);
     if(!wait_child_bounded(pid,STOP_TERM_STEPS)){
-        kill(-pid,SIGKILL);
+        kill(-pid,SIGKILL);kill(pid,SIGKILL);
         wait_child_bounded(pid,STOP_KILL_STEPS);
     }
     *child=0;
 }
 #ifndef WIFI_SSH_TEST
 int main(void) {
-    int lock=open(STATE_ROOT "/a7c2-wifi-ssh.lock",O_CREAT|O_RDWR,0600);
+    int lock=open(STATE_ROOT "/a7c2-wifi-ssh.lock",O_CREAT|O_RDWR|O_NOFOLLOW|O_CLOEXEC,0600);
     if(lock<0||flock(lock,LOCK_EX|LOCK_NB)){if(lock>=0)close(lock);return 1;}
-    fcntl(lock,F_SETFD,FD_CLOEXEC);
     if(open_wake_pipe()){close(lock);return 2;}
     int fd=socket(AF_NETLINK,SOCK_RAW|SOCK_CLOEXEC,NETLINK_ROUTE);
     struct sockaddr_nl address={.nl_family=AF_NETLINK,.nl_groups=RTMGRP_LINK|RTMGRP_IPV4_IFADDR};
@@ -110,7 +109,7 @@ int main(void) {
     signal(SIGPIPE,SIG_IGN);
     pid_t child=0;char active[INET_ADDRSTRLEN]={0};
     while(!quitting) {
-        if(child_changed){child_changed=0;drain_wake();if(child>0&&waitpid(child,NULL,WNOHANG)==child)child=0;}
+        if(child_changed){child_changed=0;drain_wake();if(child>0){pid_t w=waitpid(child,NULL,WNOHANG);if(w==child||(w<0&&errno==ECHILD))child=0;}}
         char ready[INET_ADDRSTRLEN];wifi_address(ready,sizeof(ready));
         if(strcmp(ready,active)) {
             stop_service(&child);snprintf(active,sizeof(active),"%s",ready);
@@ -133,7 +132,7 @@ int main(void) {
             }
         }
         if(quitting)break;
-        if(child>0&&waitpid(child,NULL,WNOHANG)==child)child=0;
+        if(child>0){pid_t w=waitpid(child,NULL,WNOHANG);if(w==child||(w<0&&errno==ECHILD))child=0;}
         struct pollfd fds[2]={{.fd=fd,.events=POLLIN},{.fd=wake_pipe[0],.events=POLLIN}};
         int pr=poll(fds,2,-1);
         if(pr<0){if(errno==EINTR)continue;break;}

@@ -34,7 +34,8 @@ static unsigned long mount_flags[3];
 static int bad(const char *why){error=why;return -1;}
 static int protect_transaction(void){
     struct sigaction action={.sa_handler=SIG_IGN};sigemptyset(&action.sa_mask);
-    if(sigaction(SIGHUP,&action,NULL)||sigaction(SIGTERM,&action,NULL)||sigaction(SIGPIPE,&action,NULL))
+    if(sigaction(SIGHUP,&action,NULL)||sigaction(SIGINT,&action,NULL)||
+       sigaction(SIGTERM,&action,NULL)||sigaction(SIGPIPE,&action,NULL))
         return bad("transaction-signal-setup");
     return 0;
 }
@@ -80,19 +81,21 @@ static int input(unsigned char *out,size_t capacity,size_t *size) {
 }
 static int boot_id(char *id) {
     char p[640];path(p,sizeof(p),"/proc/sys/kernel/random/boot_id");FILE *f=fopen(p,"r");if(!f)return bad("boot-id");
-    int ok=fgets(id,40,f)!=NULL;fclose(f);if(!ok)return bad("boot-id");id[strcspn(id,"\r\n")]=0;return 0;
+    int ok=fgets(id,40,f)!=NULL;fclose(f);if(!ok)return bad("boot-id");
+    id[strcspn(id,"\r\n")]=0;size_t len=strlen(id);
+    if(len<8||strcspn(id," \t")!=len)return bad("boot-id");
+    return 0;
 }
 static int save_state(const char *state,const char *operation) {
     char p[640],to[640],id[40];if(boot_id(id))return -1;
     path(p,sizeof(p),"/setting/a7c2-api.task.new");path(to,sizeof(to),"/setting/a7c2-api.task");
-    FILE *f=fopen(p,"w");if(!f)return bad("task-write");int ok=fprintf(f,"%s %s %s\n",state,id,operation)>=0;
-    if(fflush(f)||fsync(fileno(f)))ok=0;if(fclose(f))ok=0;if(!ok||rename(p,to))return bad("task-write");
-#if API_FIXED_BANK
-    char parent[640];path(parent,sizeof parent,"/setting");int directory=open(parent,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-    if(directory<0)return bad("task-directory");int synced=fsync(directory);if(close(directory))synced=-1;
-    if(synced)return bad("task-sync");
-#endif
-    return 0;
+    int fd=open(p,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC,0644);
+    if(fd<0)return bad("task-write");
+    FILE *f=fdopen(fd,"w");if(!f){close(fd);unlink(p);return bad("task-write");}
+    int ok=fprintf(f,"%s %s %s\n",state,id,operation)>=0;
+    if(fflush(f)||fsync(fileno(f)))ok=0;if(fclose(f))ok=0;
+    if(!ok||rename(p,to)){unlink(p);return bad("task-write");}
+    return sync_setting_dir("task-directory","task-sync");
 }
 static int read_state(char *state,char *id,char *operation) {
     char p[640];path(p,sizeof(p),"/setting/a7c2-api.task");FILE *f=fopen(p,"r");if(!f){if(errno==ENOENT)return 0;return bad("task-read");}
@@ -123,7 +126,7 @@ static int ready(int look) {
     if(!look&&!strcmp(state,"pending_reload")&&!strcmp(saved,current))return bad("pending-reload");return 0;
 }
 static int name_file(const char *filename,int slot,const char *name,int writing) {
-    char p[640];snprintf(p,sizeof(p),"%s/usr/share/app/%s",root,filename);int fd=open(p,writing?O_RDWR:O_RDONLY);
+    char p[640];snprintf(p,sizeof(p),"%s/usr/share/app/%s",root,filename);int fd=open(p,(writing?O_RDWR:O_RDONLY)|O_NOFOLLOW|O_CLOEXEC);
     if(fd<0)return bad("name-open");int result=-1;unsigned char header[16],pointer[2],tag[4];struct stat s;
     if(transfer(fd,header,16,0,0)||fstat(fd,&s))goto done;
     unsigned count=get32(header+12)&0x1fff;off_t base=(16+count*2+3)&~3;
@@ -148,15 +151,15 @@ static int name_file(const char *filename,int slot,const char *name,int writing)
         if(replace_bytes(fd,s.st_size,record,size)||replace_bytes(fd,index,pointer,2))goto done;
     }
     result=0;
-done:close(fd);return result;
+done:if(close(fd)&&writing&&!result)result=bad("write");return result;
 }
-static int cp_open(void){char p[640];path(p,sizeof(p),"/cp/cpapp-b.bin");return open(p,O_RDWR);}
+static int cp_open(void){char p[640];path(p,sizeof(p),"/cp/cpapp-b.bin");return open(p,O_RDWR|O_NOFOLLOW|O_CLOEXEC);}
 #include "full_look.h"
 #include "fixed_look.h"
 #include "look_icons.h"
 #include "look_readback.h"
 static int check_file(const char *suffix,unsigned expected,const struct api_guard *guards,size_t count) {
-    char p[640];path(p,sizeof(p),suffix);int fd=open(p,O_RDONLY);if(fd<0)return bad("layout-open");
+    char p[640];path(p,sizeof(p),suffix);int fd=open(p,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return bad("layout-open");
     struct stat s;unsigned char data[256];int result=-1;
     if(fstat(fd,&s)||s.st_size!=expected){bad("layout-size");goto done;}
     for(size_t i=0;i<count;i++)for(unsigned at=0;at<guards[i].size;){
@@ -207,7 +210,7 @@ done:
 #if API_FULL_NATIVE
     free(prepared);
 #endif
-    close(fd);return result;
+    if(close(fd)&&!result)result=bad("write");return result;
 
 #endif
 }
@@ -224,7 +227,7 @@ static int sound_current(int fd) {
 static int sound_shutdown_fix(int apply) {
     char p[640];unsigned char code[64];path(p,sizeof p,"/usr/lib/appFw.so");
     if(apply&&writable(2))return -1;
-    int fd=open(p,apply?O_RDWR|O_NOFOLLOW:O_RDONLY|O_NOFOLLOW);
+    int fd=open(p,(apply?O_RDWR:O_RDONLY)|O_NOFOLLOW|O_CLOEXEC);
     if(fd<0)return bad("ap-open");int result=-1;
     for(unsigned i=0;i<sizeof(sound_lifecycle_edits)/sizeof(sound_lifecycle_edits[0]);i++){
         const struct sound_ap_edit *e=&sound_lifecycle_edits[i];
@@ -234,7 +237,7 @@ static int sound_shutdown_fix(int apply) {
         if(apply&&replace_bytes(fd,e->offset,e->after,e->size))goto done;
     }
     result=0;
-done:close(fd);return result;
+done:if(close(fd)&&apply&&!result)result=bad("write");return result;
 }
 static int sound_switch(int selection,int enabled) {
     if(writable(1))return -1;int fd=cp_open();if(fd<0)return bad("cp-open");int result=-1,current=sound_current(fd);if(current<0)goto done;
@@ -242,7 +245,7 @@ static int sound_switch(int selection,int enabled) {
     if(next==current){result=0;goto done;}
     if(replace_bytes(fd,sound_table_offset,sound_tables[next],5)||replace_bytes(fd,sound_gate_offset,sound_gates[next],SOUND_GATE_SIZE)
        ||replace_bytes(fd,sound_front_offset,sound_front,2)||replace_bytes(fd,sound_mechanical_offset,sound_mechanical,2))goto done;result=0;
-done:close(fd);return result;
+done:if(close(fd)&&!result)result=bad("write");return result;
 }
 struct audio_row {unsigned present,file,size,offset;};
 #define AUDIO_ROWS 15
@@ -288,7 +291,8 @@ static int install_audio(int selection,unsigned char *audio,size_t length,struct
     mechanical_variants(rows);
     if(rows[0].present){
         if(writable(1))return -1;int fd=cp_open();if(fd<0)return bad("cp-open");
-        int result=replace_bytes(fd,sound_variant_offset,sound_variant_after,4);close(fd);if(result)return -1;
+        int result=replace_bytes(fd,sound_variant_offset,sound_variant_after,4);
+        if(close(fd)&&!result)result=bad("write");if(result)return -1;
     }
     return publish_audio_config(rows);
 }
@@ -301,7 +305,7 @@ static int reset_audio(int selection,struct audio_row *rows){
         replace_bytes(fd,sound_front_offset,sound_front_before,2)||
         replace_bytes(fd,sound_mechanical_offset,sound_mechanical_before,2)||
         replace_bytes(fd,sound_variant_offset,sound_variant_before,4);
-    close(fd);return result?-1:0;
+    if(close(fd)&&!result)result=bad("write");return result?-1:0;
 }
 
 int main(int argc,char **argv) {
@@ -388,8 +392,9 @@ int main(int argc,char **argv) {
         space_for(0,journal_bytes,2,(icon_masks||(API_FIXED_BANK&&is_look))?2:1)||
         (is_look&&space_for(2,72*name_count+icon_growth,name_count+4,0))||
         ((custom||reset_sound)&&space_for(2,custom?53248:4096,2,2))||writable(0)){rmdir(p);goto answer;}
-    if(undo_begin(custom||reset_sound)){rmdir(p);goto cleanup;}
-    if(save_state("running",argv[1])){rmdir(p);goto cleanup;}
+    int pre_write=0;
+    if(undo_begin(custom||reset_sound)){pre_write=1;goto cleanup;}
+    if(save_state("running",argv[1])){const char *saved=error;if(undo_active&&!undo_mark("ROLLBK01"))undo_rolled_back=1;error=saved;pre_write=1;goto cleanup;}
     if(!is_look&&custom_audio_available&&sound_shutdown_fix(1)){result=-1;goto operation_done;}
     if(is_look)result=install_look(slot,argv[3],data,size);
     else if(custom){if(!install_audio(selection,data,size,rows))result=sound_switch(selection,1);}
@@ -424,7 +429,7 @@ operation_done:
     }
     if(!result&&!undo_active)rmdir(p);
 cleanup: {
-    int release=undo_active&&(!result||undo_rolled_back);
+    int release=(undo_active&&(!result||undo_rolled_back))||pre_write;
     undo_close();undo_closed=1;
 #if API_FIXED_BANK
     fixed_close();
