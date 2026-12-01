@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Firmware generation and recovery now reject truncated FDAT sections during input validation. Seeking past a section boundary can no longer read bytes from an adjacent section.
+- Recovery jobs keep the original reference they selected, even after another import. A cancelled extraction leaves the previous reference available.
 
 ## 3.11
 

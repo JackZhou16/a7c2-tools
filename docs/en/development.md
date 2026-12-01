@@ -4,6 +4,8 @@
 
 The reader checks the firmware and declared filesystem extents against the decoded input length. Signed-container readback counts bytes as it decodes and uses that count to validate the buffered header. Section seeks stay within the selected section. Regression tests use synthetic 2.01 input for the desktop build and recovery readers.
 
+Local reference preparation returns the directory for the selected import. Reading the shared cache root directly still selects the latest published import via `current.json`.
+
 ## 3.11 custom-look migration (2026-11-24)
 
 Fixed-look migration restores the native Gamma record load and both native Gamma calls before replacing the retired adapter code. Both legacy native-photo and full-record sources use precomputed fixed-bank curves. Release regression covers no looks, neutral slots, defaults, legacy looks, mixed types and a single selected slot crossed with factory, electronic, mechanical and both audio selections; original Gamma instructions and native record pointers are checked. These local and packaged tests do not establish physical cold-boot acceptance.
