@@ -2305,6 +2305,284 @@ static const unsigned char sound_mechanical[] = {0,0};
         assert res4.returncode == 1 and '"boot-id"' in res4.stdout, (res4.stdout, res4.stderr)
 
 
+def test_pass9_senser_framing_usb_handles_and_fl23_fixes(tmp_path, monkeypatch):
+    import hashlib
+    import importlib.util
+    import io
+    import json
+    import struct
+    import sys
+    import types
+
+    # 1. Stub minimal usb + libusb_package + Cryptodome.Hash.SHA256 so both transports can be tested offline.
+    disposed = []
+    crypto_mod = types.ModuleType('Cryptodome')
+    crypto_mod.__path__ = []
+    crypto_hash = types.ModuleType('Cryptodome.Hash')
+    crypto_hash.__path__ = []
+    crypto_sha256 = types.ModuleType('Cryptodome.Hash.SHA256')
+    crypto_sha256.new = hashlib.sha256
+    crypto_hash.SHA256 = crypto_sha256
+    crypto_mod.Hash = crypto_hash
+    usb_mod = types.ModuleType('usb')
+    usb_mod.__path__ = []
+    usb_core = types.ModuleType('usb.core')
+    class FakeUSBError(Exception):
+        def __init__(self, msg='', backend_error_code=None):
+            super().__init__(msg)
+            self.backend_error_code = backend_error_code
+    class FakeUSBTimeoutError(FakeUSBError):
+        pass
+    usb_core.USBError = FakeUSBError
+    usb_core.USBTimeoutError = FakeUSBTimeoutError
+    usb_util = types.ModuleType('usb.util')
+    usb_util.dispose_resources = lambda d: disposed.append(d)
+    usb_backend = types.ModuleType('usb.backend')
+    usb_backend.__path__ = []
+    usb_libusb1 = types.ModuleType('usb.backend.libusb1')
+    usb_libusb1.get_backend = lambda find_library=None: object()
+    libusb_pkg = types.ModuleType('libusb_package')
+    libusb_pkg.find_library = lambda name: name
+    usb_mod.core = usb_core
+    usb_mod.util = usb_util
+    usb_mod.backend = usb_backend
+    usb_backend.libusb1 = usb_libusb1
+
+    for name, mod in [
+        ('Cryptodome', crypto_mod), ('Cryptodome.Hash', crypto_hash), ('Cryptodome.Hash.SHA256', crypto_sha256),
+        ('usb', usb_mod), ('usb.core', usb_core), ('usb.util', usb_util),
+        ('usb.backend', usb_backend), ('usb.backend.libusb1', usb_libusb1),
+        ('libusb_package', libusb_pkg),
+    ]:
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.syspath_prepend(str(ROOT / 'src/fl23/vendor'))
+
+    def load_mod(mod_name, rel_path, extra_sys_path=None):
+        if extra_sys_path:
+            monkeypatch.syspath_prepend(str(ROOT / extra_sys_path))
+        spec = importlib.util.spec_from_file_location(mod_name, ROOT / rel_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    # Load camera_runtime/core & transport.
+    cr_core = load_mod('core', 'src/camera_runtime/core.py', 'src/camera_runtime')
+    monkeypatch.setitem(sys.modules, 'core', cr_core)
+    cr_transport = load_mod('cr_transport_p9', 'src/camera_runtime/transport.py')
+
+    # Verify get_device disposes handles on len(found) != 1 and _sony_pids disposes all enumerated devices.
+    d1 = types.SimpleNamespace(idProduct=0x0e8a, _ctx=object())
+    d2 = types.SimpleNamespace(idProduct=0x0336, _ctx=object())
+    usb_core.find = lambda **kw: iter([d1, d2])
+    with pytest.raises(RuntimeError):
+        cr_transport.get_device(0x0e8a)
+    assert disposed == [d1, d2]
+    disposed.clear()
+    assert cr_transport._sony_pids() == ['0e8a', '0336']
+    assert disposed == [d1, d2]
+    disposed.clear()
+
+    # Verify SonySenserDevice stops on repeated empty reads & initial payload overshoot & wraps 16-bit sequence.
+    class EmptyDriver:
+        def reset(self): pass
+        def getId(self): return (0x054c, 0x0336)
+        def write(self, data): pass
+        def read(self, length, timeout=None): return b''
+
+    dev_empty = cr_transport.SonySenserDevice(EmptyDriver())
+    with pytest.raises(cr_transport.SenserProtocolError, match='empty USB reads'):
+        dev_empty.sendSenserPacket(0x40, b'\x01\x02\x03\x04')
+
+    # Load fl23/core, usbdev, backup & transport.
+    fl23_core = load_mod('core', 'src/fl23/core.py', 'src/fl23')
+    monkeypatch.setitem(sys.modules, 'core', fl23_core)
+    fl23_layout = load_mod('layout', 'src/fl23/layout.py')
+    monkeypatch.setitem(sys.modules, 'layout', fl23_layout)
+    fl23_usbdev = load_mod('usbdev', 'src/fl23/usbdev.py')
+    monkeypatch.setitem(sys.modules, 'usbdev', fl23_usbdev)
+    fl23_transport = load_mod('fl23_transport_p9', 'src/fl23/transport.py')
+    monkeypatch.setitem(sys.modules, 'transport', fl23_transport)
+    fl23_backup = load_mod('fl23_backup_p9', 'src/fl23/backup.py')
+
+    # Verify fl23 SonySenserDevice reads > 0x8000 without dropping 512 bytes (regression vs raw PMCA-RE).
+    payload = bytes((i * 17) & 0xff for i in range(0x10400))
+    header = fl23_transport.SonySenserDevice.SenserPacketHeader.pack(
+        size=len(payload), pFunc=0x40, sequence=0xFFFF, version=0, miconType=0, offsetType=0, response=0
+    )
+    stream = io.BytesIO(header + payload)
+    class ChunkedDriver:
+        def reset(self): pass
+        def getId(self): return (0x054c, 0x0336)
+        def write(self, data): pass
+        def read(self, length, timeout=None): return stream.read(length)
+
+    fl23_dev = fl23_transport.SonySenserDevice(ChunkedDriver())
+    fl23_dev._sequence = 0xFFFF
+    resp, out = fl23_dev.sendSenserPacket(0x40, b'\x01\x02\x03\x04')
+    assert resp == 0 and out == payload
+    assert fl23_dev._sequence == 0
+
+    # Verify fl23 usbdev.find disposes multiple handles and request_service_mode never calls auth.stop() on 0E8A.
+    fl23_usbdev.backend = lambda: object()
+    usb_core.find = lambda **kw: iter([d1, d2])
+    with pytest.raises(RuntimeError):
+        fl23_usbdev.find(0x0e8a)
+    assert disposed == [d1, d2]
+    disposed.clear()
+    auth_calls = []
+    class FakeAuth:
+        def __init__(self, driver): pass
+        def start(self): auth_calls.append('start')
+        def authenticate(self): auth_calls.append('authenticate')
+        def stop(self): auth_calls.append('stop')
+    import pmca.usb.sony as pmca_sony
+    monkeypatch.setattr(pmca_sony, 'SonySenserAuthDevice', FakeAuth)
+    monkeypatch.setattr(fl23_transport, 'Bounded', lambda d, budget=180: d)
+    import pmca.usb.driver.generic as pmca_generic
+    monkeypatch.setattr(pmca_generic, 'GenericUsbDriver', lambda b: b)
+    usb_core.find = lambda find_all=False, idVendor=None, idProduct=None, backend=None: iter([d1 if idProduct == 0x0e8a else d2])
+    switched = fl23_usbdev.request_service_mode()
+    assert switched['switched'] is True
+    assert auth_calls == ['start', 'authenticate']
+
+    # Verify fl23/core backup_records ignores BK4 at offset < 12 and save_json cleans up .tmp on error.
+    with pytest.raises(ValueError):
+        fl23_core.backup_records(b'BK4\0' + bytes(64))
+    bad_json = tmp_path / 'bad.json'
+    with pytest.raises(TypeError):
+        fl23_core.save_json(bad_json, {'x': object()})
+    assert not bad_json.with_suffix('.json.tmp').exists()
+
+    # Verify fl23/backup.verify() reports truncated CP units cleanly instead of IndexError.
+    bk_dir = tmp_path / 'bk'
+    bk_dir.mkdir()
+    u01 = fl23_layout.UNIT_FILES[fl23_core.CP_KEYS[0]]
+    u0d = fl23_layout.UNIT_FILES[fl23_core.CP_KEYS[1]]
+    (bk_dir / u01).write_bytes(b'\0' * 16)
+    (bk_dir / u0d).write_bytes(b'\0' * 16)
+    manifest = {
+        'format': fl23_backup.BACKUP_FORMAT, 'created': '2026-12-02T00:00:00',
+        'model': fl23_core.MODEL, 'version': fl23_core.VERSION,
+        'files': {u01: fl23_core.sha(b'\0' * 16), u0d: fl23_core.sha(b'\0' * 16)},
+    }
+    (bk_dir / fl23_backup.BACKUP_MANIFEST).write_text(json.dumps(manifest), encoding='utf-8')
+    rep = fl23_backup.Backup(bk_dir).verify()
+    assert rep['ok'] is False and any('色彩单元长度不符' in p for p in rep['problems'])
+
+
+def test_pass9_drivers_exiftool_identity_jobs_and_fwtool_hardening(tmp_path, monkeypatch):
+    import io
+    import json
+    import stat
+    import struct
+    import tarfile
+    import zipfile
+    from desktopapp import exiftool, identity, jobs, trustinstall
+    from desktopapp.platforms import usb_drivers
+    from desktopapp.vendor.fwtool import lz77, mbr
+    from desktopapp.vendor.fwtool.archive import axfs, cpio, tar
+    from looktool import devicejob
+
+    # 1. exiftool rejects backslash traversal, drive prefixes, and ZIP symlinks.
+    for bad in ('..\\escape.exe', 'C:escape.exe', 'exiftool-13.59_64/D:evil.exe'):
+        with pytest.raises(ValueError, match='archive path'):
+            exiftool.relative_name(bad)
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, 'w') as zf:
+        zi = zipfile.ZipInfo('exiftool-13.59_64/link')
+        zi.external_attr = (0o120777 << 16)
+        zf.writestr(zi, 'target')
+    with pytest.raises(ValueError, match='symlink'):
+        exiftool.unpack(zbuf.getvalue(), tmp_path / 'ex', 'win32')
+
+    # 2. usb_drivers.installer cleans up temp files on invalid download and uses timeout.
+    monkeypatch.setattr(usb_drivers, 'ROOT', tmp_path / 'no-bundled')
+    monkeypatch.setenv('A7C2_DESKTOP_DATA', str(tmp_path / 'data'))
+    seen_timeout = []
+    class BadResp:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def read(self): return b'NOT-A-ZIP'
+    def fake_urlopen(req, timeout=None):
+        seen_timeout.append(timeout)
+        return BadResp()
+    monkeypatch.setattr(usb_drivers.urllib.request, 'urlopen', fake_urlopen)
+    with pytest.raises(ValueError, match='not a ZIP'):
+        usb_drivers.installer()
+    assert seen_timeout == [30]
+    assert list((tmp_path / 'data/drivers').iterdir()) == []
+
+    # 3. identity._write_new_file sets 0600 on POSIX private keys and refuses overwrite.
+    key_path = tmp_path / 'firmware.private.pem'
+    identity._write_new_file(key_path, b'SECRET', private_mode=True)
+    if os.name == 'posix':
+        assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+    with pytest.raises(FileExistsError):
+        identity._write_new_file(key_path, b'OTHER', private_mode=True)
+
+    # 4. trustinstall.durable writes atomically and never overwrites existing files.
+    img = tmp_path / 'updater.img'
+    trustinstall.durable(img, b'ABCD')
+    assert img.read_bytes() == b'ABCD'
+    with pytest.raises(FileExistsError):
+        trustinstall.durable(img, b'EFGH')
+    assert img.read_bytes() == b'ABCD'
+
+    # 5. jobs.export_support cleans up temp on error and isolates corrupt transaction summaries.
+    job = tmp_path / 'job'
+    ws = tmp_path / 'ws'
+    job.mkdir(); ws.mkdir()
+    (job / 'request.private.json').write_text(json.dumps({'action': 'direct_verify', 'arguments': {'workspace': str(ws)}}), encoding='utf-8')
+    (ws / 'direct.private.json').write_text('{corrupt json', encoding='utf-8')
+    (ws / 'version-restore.private.json').write_text(json.dumps({'phase': 'VERSION_SET'}), encoding='utf-8')
+    summaries = jobs.transaction_summaries(job)
+    assert 'read_error' in summaries['direct-summary-0.json']
+    assert summaries['version-restore-summary-0.json']['phase'] == 'VERSION_SET'
+    out_zip = tmp_path / 'support.zip'
+    jobs.export_support(job, out_zip)
+    assert out_zip.is_file()
+    with pytest.raises(FileExistsError):
+        jobs.export_support(job, out_zip)
+
+    # 6. devicejob.write_json cleans up .new on NaN failure.
+    dj = tmp_path / 'job.private.json'
+    with pytest.raises(ValueError):
+        devicejob.write_json(dj, {'bad': float('nan')})
+    assert not dj.with_name(dj.name + '.new').exists()
+
+    # 7. fwtool lz77/axfs/cpio/mbr/tar hardening.
+    # Valid LZ77 0xf0 stream: literal 'A', 'B', back-ref bd=2 len=4 -> 'ABABAB', terminator (0,0).
+    stream_ok = bytes([0xf0, 0b00001100, ord('A'), ord('B'), (1 << 4) | 0, 2, 0, 0])
+    assert lz77.inflateLz77(io.BytesIO(stream_ok)) == b'ABABAB'
+    # Invalid back-reference bd > len(out) must raise ValueError (not ZeroDivisionError / silent corruption).
+    stream_bad_bd = bytes([0xf0, 0b00000001, (0 << 4) | 0, 5])
+    with pytest.raises(ValueError, match='back-reference'):
+        lz77.inflateLz77(io.BytesIO(stream_bad_bd))
+    # Truncated LZ77 stream raises ValueError.
+    with pytest.raises(ValueError, match='Truncated'):
+        lz77.inflateLz77(io.BytesIO(b''))
+    with pytest.raises(ValueError, match='Truncated'):
+        lz77.inflateLz77(io.BytesIO(b'\x0f\x00\x05\x00abc'))
+    # Truncated AXFS / CPIO / MBR headers and out-of-bounds MBR partition raise ValueError.
+    with pytest.raises(ValueError):
+        list(axfs.readAxfs(io.BytesIO(b'short')))
+    with pytest.raises(ValueError):
+        list(cpio.readCpio(io.BytesIO(b'070701')))
+    bad_mbr = bytearray(512)
+    bad_mbr[0x1be:0x1ce] = struct.pack('<B3sB3sII', 0, b'\0\0\0', 0x83, b'\0\0\0', 10, 50)
+    bad_mbr[510:512] = b'\x55\xaa'
+    with pytest.raises(ValueError, match='extends past end'):
+        list(mbr.readMbr(io.BytesIO(bytes(bad_mbr))))
+    # tar.readTar cleanly reads and closes.
+    tbuf = io.BytesIO()
+    with tarfile.open(fileobj=tbuf, mode='w') as tf:
+        ti = tarfile.TarInfo('hello.txt'); ti.size = 2
+        tf.addfile(ti, io.BytesIO(b'hi'))
+    entries = list(tar.readTar(io.BytesIO(tbuf.getvalue())))
+    assert len(entries) == 1 and entries[0].path == '/hello.txt'
+
+
+
 
 
 

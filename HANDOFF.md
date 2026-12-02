@@ -22,7 +22,8 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 9. `df1195b` — Deepen on-camera API durability, signal/FD/close hygiene, daemon kill fallback, and SSH/API client resilience *(Pass 4)*
 10. `6e80209` — Harden audio codec, macOS icons/auth, backup ZIPs, FDAT/FilePart and store cleanup *(Pass 5)*
 11. `460da16` — Harden `BODYDATA.DAT` composition/ext2/FAT/SquashFS/signing, boot scripts, `wifi-ssh` tmpfs cleanup, `a7c2-api` process-group/FD/gamma isolation, FL23 `photofull`/`fixedbank` gamma refresh, cross-namespace `api`/`trust` protection, checkpoints, and `fwtool` WBI/CramFS/LZPT bounds *(Pass 6 & 7)*
-12. *(Pass 8)* — Deep anti-freeze hardening from `chocotan/a7c2-qemu` hardware/boot cross-audit (`wifi_ssh.c` daemon detach & unexpected-exit tmpfs cleanup, `usb_command.c` `SIGCHLD`/`SIGPIPE` `rt_sigaction` reset & VFAT `fsync`, `command.c` pre-RO directory sync & `O_NOFOLLOW`/bounds/line-truncation guards, freestanding AArch64 `/proc/self/mem` `EINTR`/short-read & `O_CLOEXEC`/`O_NOFOLLOW` hardening, `-mno-outline-atomics`, `startup.py` zero-fork short-circuit, `sshupdates.py` fail-fast disconnect & temp cleanup, and non-`assert` invariants)
+12. `4da7311` — Deep anti-freeze hardening from `chocotan/a7c2-qemu` hardware/boot cross-audit (`wifi_ssh.c` daemon detach & unexpected-exit tmpfs cleanup, `usb_command.c` `SIGCHLD`/`SIGPIPE` `rt_sigaction` reset & VFAT `fsync`, `command.c` pre-RO directory sync & `O_NOFOLLOW`/bounds/line-truncation guards, freestanding AArch64 `/proc/self/mem` `EINTR`/short-read & `O_CLOEXEC`/`O_NOFOLLOW` hardening, `-mno-outline-atomics`, `startup.py` zero-fork short-circuit, `sshupdates.py` fail-fast disconnect & temp cleanup, and non-`assert` invariants) *(Pass 8)*
+13. *(Pass 9)* — Cross-audit against `ArcaneLantern/a7cii-open-gate-test`, `YuuLuo/a7c2-service-preload`, `ma1co/Sony-PMCA-RE`, and `ma1co/fwtool.py` (`fl23/transport.py` length-delimited Senser reader, `camera_runtime/transport.py` empty-read stall/overshoot/handle-leak fixes, `fl23/usbdev.py` `0x0e8a` `auth.stop()` removal, `usbservice.py` macOS/120s re-enumeration, `usb_drivers.py`/`windows_pnp.py`/`exiftool.py`/`identity.py`/`trustinstall.py`/`jobs.py`/`usbrecovery.py`/`usbsettings.py`/`fl23/{core,backup}.py`/`devicejob.py`/`sound_state.py` & `fwtool` `lz77`/`axfs`/`cpio`/`tar`/`mbr` hardening)
 
 ---
 
@@ -194,6 +195,29 @@ Cross-audited `a7c2-tools` against `chocotan/a7c2-qemu`'s documented A7C II hard
   - `sshupdates.py`: `_password_command()` fails fast on premature `channel.closed` during stdin send or exit-status wait instead of hanging up to 120s; `verify_reload()` and `sound_baseline()` clean up temporary staging dirs on any `BaseException` (with unique staging dir in `sound_baseline()`).
   - Replaced remaining non-test, non-vendor runtime `assert` statements in `src/` (`fixedlayout.py`, `fixedlookscode.py`, `r5fit/gamma_admissibility.py`) with explicit `ValueError`.
 - **Tests (Pass 8)**: `py_compile` passed; all **17 freestanding AArch64 worker configs** compiled cleanly with `clang --target=aarch64-none-elf -ffreestanding -fno-builtin -mno-outline-atomics -Wall -Wextra -Werror`; `dev/desktop/test_wifi_ssh.py` + `dev/desktop/test_camera_api_stability.py` **56 passed, 0 failed**; 47-file offline regression suite **394 passed, 19 skipped, 0 failed** (core 35 files: 327 passed, 1 skipped; 12 additional offline files: 67 passed, 18 skipped).
+
+### 3.10 Pass 9 Deep Hardening — Cross-Audit Against `ArcaneLantern/a7cii-open-gate-test`, `YuuLuo/a7c2-service-preload`, `ma1co/Sony-PMCA-RE` & `ma1co/fwtool.py`
+Cross-audited `a7c2-tools` against community A7C II USB/service/open-gate tooling and upstream vendored libraries:
+- **USB Senser Framing, Handle Lifecycle & Service Switch Fixes (`src/fl23/transport.py`, `src/camera_runtime/transport.py`, `src/fl23/usbdev.py`, `src/looks/looktool/usbservice.py`)**:
+  - `fl23/transport.py`: Replaced raw `pmca.usb.sony.SonySenserDevice` (which `a7cii-open-gate-test/ct1_common.py:475` documented drops 512 bytes after every `0x8000` chunk on Windows `libusb-win32` transfers > 1 MiB) with the length-delimited `SonySenserDevice`, added short-write checks in `Bounded.write()`, increased `service_timeout` from 25s to 120s (matching A7C II USB prompt timing), guarded `auth.stop()` on failed auth, and changed `call()` to catch `BaseException`.
+  - `camera_runtime/transport.py`: Bounded `_read_nonempty()` to 16 consecutive empty USB reads (preventing 100% CPU stall spin), rejected oversized initial payloads (`done > dataLen`), wrapped `_sequence` to 16 bits, and disposed all enumerated libusb handles in `get_device()` error paths and `_sony_pids()` (eliminating up to 240 leaked handles during 120s re-enumeration waits).
+  - `fl23/usbdev.py`: Removed erroneous `auth.stop()` in `request_service_mode()`'s `finally:` block right after `0x0e8a` authentication (which sent the Stop packet while the camera was switching to `0x0336`), extended wait to 60s, and disposed multi-device handles in `find()`.
+  - `looks/looktool/usbservice.py`: Added macOS `claim_camera_interface` calls for `0x0e8a`/`0x0336`, aligned wait budget to `SERVICE_WAIT` (120s), and tolerated transient `LIBUSB_ERROR_NO_DEVICE` (`-4`) during re-enumeration.
+- **Host Driver, PnP, ExifTool, RSA Key & Transaction Durability (`usb_drivers.py`, `windows_pnp.py`, `exiftool.py`, `identity.py`, `trustinstall.py`, `usbrecovery.py`, `usbsettings.py`, `jobs.py`, `actions/sound_state.py`, `fl23/{core,backup}.py`, `devicejob.py`)**:
+  - `usb_drivers.py`: Replaced timeout-less `urlretrieve` + non-atomic `write_bytes` in `installer()` with `urlopen(..., timeout=30)` + verified `fsync` temp staging + atomic `os.replace` + cleanup on error; added unique suffix to elevated job directories.
+  - `windows_pnp.py`: Guarded NULL/INVALID handle and clamped `SetupDiGetDeviceRegistryPropertyW` byte length to even `min(size, len(raw)) & ~1` with `errors='replace'`.
+  - `exiftool.py`: Rejected Windows backslash traversal, drive-letter prefixes, and ZIP symlinks in `relative_name()`/`unpack()`.
+  - `identity.py`: Atomic `fsync` write with POSIX `0o600` mode for `firmware.private.pem` and cleanup on error.
+  - `trustinstall.py`: Made `durable()` atomic (`temp` + `fsync` + `os.replace`, preserving non-overwrite semantics) and verified `len(expected) == PARTITION_BYTES` in `verify()`.
+  - `usbrecovery.py` & `usbsettings.py`: Saved/restored `transport.SERVICE_ATTEMPTS` in `finally:`.
+  - `jobs.py`: Atomic `export_support()` temp archive with cleanup on error, `OSError`-tolerant `setupapi.dev.log` read, and per-file isolation in `transaction_summaries()`.
+  - `actions/sound_state.py`: Added `1 <= kind <= len(entries)` bounds guard.
+  - `fl23/core.py`, `fl23/backup.py`, `devicejob.py`: Synced `BK4\0` offset `< 12` guard and `.tmp`/`.new` cleanup, added atomic backup writes, and guarded truncated CP units in `Backup.verify()`.
+- **Remaining `fwtool` Archive/Decompressor Hardening (`lz77/__init__.py`, `archive/{axfs,cpio,tar}.py`, `mbr/__init__.py`)**:
+  - `lz77`: Fixed EOF `TypeError`, `bd > len(out)` silent corruption / `ZeroDivisionError`, truncated `0x0f`/`0xf0` streams, and O(N²) `bytes` concatenation (`bytearray`).
+  - `axfs`: Fixed EOF infinite loop in filename read, checked `header is not None`, validated compressed block bounds, and added directory cycle detection.
+  - `cpio`, `mbr`, `tar`: Validated headers, lengths, EOF extents, and closed `TarFile` via context manager.
+- **Tests (Pass 9)**: `py_compile` passed across all 22 modified Python files; full 50-file offline regression suite (including host-compiled C harnesses with `-Werror`, all 17 freestanding AArch64 worker builds with `-mno-outline-atomics -Werror`, and new Pass 9 Senser/handle/driver/ExifTool/identity/support-export/`fwtool` tests) passed **418 passed, 19 skipped, 0 failed**.
 
 
 ---
