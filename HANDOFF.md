@@ -1,6 +1,6 @@
 # AI Handoff — A7C II Firmware Stability & Anti-Freeze Work
 
-> **Last updated**: 2026-12-01
+> **Last updated**: 2026-12-02
 > **Repository**: `https://github.com/JackZhou16/a7c2-tools` (fork of `https://github.com/QAQLeonard/a7c2-tools`)
 > **Active branch**: `fix/firmware-input-bounds` (branched from upstream `main` `af4228d` — 3.11)
 > **Primary goal**: Audit and harden on-camera firmware stability, prioritizing bugs that can cause the camera to freeze/lock up during use (typically only recoverable by removing the battery) or fail during shutdown/look-switching/updates.
@@ -19,7 +19,8 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 6. `17e7fae` — Harden on-camera daemon, API teardown, fixedbank curves and add `HANDOFF.md` *(Pass 1)*
 7. `d39c1b9` — Harden AArch64 native workers, atomic audio readback, API guards and sound reset interop *(Pass 2)*
 8. `ef1f5b7` — Harden image parsers, USB temp guards, AArch64 workers, DCP tone and UI scroll *(Pass 3)*
-9. *(Pass 4 commit)* — Deepen on-camera API durability, signal/FD/close hygiene, daemon kill fallback, and SSH/API client resilience
+9. `df1195b` — Deepen on-camera API durability, signal/FD/close hygiene, daemon kill fallback, and SSH/API client resilience *(Pass 4)*
+10. *(Pass 5 commit)* — Harden audio codec, macOS icon/auth/backup flows, FDAT/FilePart bounds, lock/store cleanup, and imagebank parsing
 
 ---
 
@@ -112,6 +113,27 @@ Fetched and audited all 89 upstream issues + 173 comments on 2026-12-01. Key sta
   - `sshupdates.py`: `_password_command()` drains Paramiko `stdout`/`stderr` concurrently with chunked stdin writes and a 120s wall-clock deadline (eliminating stdout/stderr channel deadlocks); `execute_api()` rejects exit codes outside `(0, 1)`; `apply()` best-effort remounts any RW-remounted partitions back to RO in reverse order on error (preserving lock & `NEEDS_REVIEW`, never replaying).
   - `paths.py:write_json()`: Unlinks the temporary `.new` file if JSON serialization, `fsync`, or `replace` fails.
 - **Tests (Pass 4)**: `dev/desktop/test_camera_api_stability.py` expanded to **33/33 passed**, `dev/desktop/test_wifi_ssh.py` expanded to **6/6 passed** (including detached-session `setsid()` kill fallback), and full offline regression suite **150 passed, 0 failed**.
+
+### 3.6 Pass 5 Deep Hardening — Audio Codec, macOS Icons & Auth Race, Backup/Recovery ZIPs, FDAT/FilePart & Storage Cleanup
+- **Shutter audio conversion & codec bounds (`src/shutter_sound/media.py`, `src/shutter_sound/native_codec.py`)**:
+  - `media.py`: Aligned `_encode_selected()` capacity limit to `MAX_NATIVE_BYTES = 51136` (matching `targeted_sound.py`, `cameraoperations.py`, and `command.c`'s 64-byte mechanical closing silence reserve); fixed ultra-short clip edge fade to `(len(samples) - 1) // 2` so 2-sample clips are not silenced to zero; capped `adjust_volume()` gain to `[-30.0, +60.0]` dB with finiteness checks to prevent `OverflowError`.
+  - `native_codec.py`: Validated `source_rate > 0` before `resample_poly` and guarded against empty/zero-peak resampled output (clean `ValueError` instead of `ZeroDivisionError`).
+- **Menu icon font fallback & corrupt-font safety (`src/looks/looktool/iconfile.py`)**:
+  - Added macOS Latin/CJK (`Helvetica.ttc`, `Hiragino Sans GB.ttc`, `STHeiti Medium.ttc`, `PingFang.ttc`, `Songti.ttc`) and Linux CJK (`NotoSansCJK-Regular.ttc`) fallback fonts after `Arial Narrow.ttf` — fixes live macOS failure on Chinese icon labels (`'胶片'`) and prevents `from_text('ST')` crashes if `Arial Narrow.ttf` is missing. Wrapped `ImageFont.truetype()` in `try/except OSError` and guarded empty glyph bboxes/masks.
+- **macOS Terminal authorization race & `lstat` ownership (`src/desktopapp/platforms/macos_authorization.py`)**:
+  - `wait_for_worker()`: Tolerates transient `(OSError, json.JSONDecodeError)` reads and performs an immediate `_read_status()` re-read when `not alive(pid)` or `exit_file.exists()`, eliminating a race where a worker finishing cleanly right between status read and `alive(pid)` check caused `execute()` to overwrite `SUCCEEDED` with a false `MacWorkerEnded` failure.
+  - `return_ownership()`: Switched to `os.lstat()` + `stat.S_ISLNK()` with `FileNotFoundError` handling to eliminate symlink-following TOCTOU and vanished-temp-file crashes.
+- **Voice backup, recovery discovery & ZIP decompression bounds (`src/desktopapp/screenreader.py`, `backup.py`, `recovery.py`)**:
+  - `screenreader.from_backup()` & `recovery.describe()`: Bounded `manifest.json` reads, rejected duplicate ZIP member names, and tracked actual decompressed bytes while streaming voice entries (rejecting spoofed ZIP headers exceeding or falling short of `entry.file_size`).
+  - `backup.voice_archive()`: Rejects pre-existing destinations cleanly and unlinks unique `.pending.zip` temps on any exception so failed backups never leave orphans that block retries.
+  - `recovery.discover()`: Tolerates a corrupt/unreadable `recovery-index.private.json` with a warning instead of aborting checkpoint discovery across `roots`.
+- **Firmware FDAT/FilePart bounds, lock/store cleanup & imagebank validation (`src/desktopapp/vendor/fwtool/sony/fdat.py`, `io/__init__.py`, `src/looks/looktool/devicelock.py`, `backupstore.py`, `src/vertical/verticaltool/imagebank.py`)**:
+  - `fdat.py`: Enforced `len(data) == self._decryptBlockSize` before `decryptBlock()` and `size <= self._encryptBlockSize` in `unpackBlock()`; checked `AesCbcCrypter.decrypt()` minimum/block-aligned stream size before seeking (raising `BlockCryptException` cleanly instead of negative-seek or AES `ValueError` bypassing `decryptFdat()`).
+  - `fwtool/io/__init__.py` (`FilePart`): Rejected negative `offset`/`size` (except `-1`), clamped `offset > file_end` to `size = 0`, and guarded `read()` when `remaining <= 0` so corrupt headers cannot trigger Python's negative-count read-to-EOF behavior.
+  - `devicelock.py`: Wrapped `DeviceLock.__exit__()` unlock in `try/finally` so `self.stream.close()` always runs.
+  - `backupstore.py`: Unlinked temporary `.new` files on error in both `write_json()` and `Store._put()`.
+  - `imagebank.py`: Added full bounds validation in `inspect()` (raising `ValueError` instead of raw `struct.error`), guarded empty `records` in `add()`, and validated window lengths and bounds in `apply()`.
+- **Tests (Pass 5)**: `dev/desktop/test_camera_api_stability.py` expanded to **39/39 passed**, `dev/desktop/test_macadmin.py` **23/23 passed**, `dev/desktop/test_wifi_ssh.py` **6/6 passed**, and full offline regression suite **160 passed, 0 failed**.
 
 ---
 

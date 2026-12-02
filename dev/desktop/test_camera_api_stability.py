@@ -1153,4 +1153,335 @@ def test_write_json_removes_temporary_file_on_serialization_failure(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_shutter_audio_capacity_fade_volume_and_codec_guards(tmp_path, monkeypatch):
+    import math
+    import sys
+    shutter_dir = str(ROOT / 'src/shutter_sound')
+    if shutter_dir not in sys.path:
+        sys.path.insert(0, shutter_dir)
+    import media
+    import native_codec
+
+    # 1. Capacity cap matches camera/command.c (51136 bytes = 51200 - 64-byte closing silence).
+    assert media.MAX_NATIVE_BYTES == 51136
+    tiny_wav = tmp_path / 'tiny.wav'
+    native_codec.write_wav(tiny_wav, [12000, -12000], 24000)
+    monkeypatch.setattr(native_codec, 'candidate', lambda *a, **k: (bytes(51200), [0], {}))
+    with pytest.raises(ValueError, match='capacity'):
+        media.convert(tiny_wav, tmp_path / 'out-over', peak=0.3)
+    assert not (tmp_path / 'out-over').exists()
+    monkeypatch.undo()
+
+    # 2. 2-sample non-silent clip must survive edge fade without zeroing out every sample.
+    conv_dir = tmp_path / 'out-tiny'
+    report = media.convert(tiny_wav, conv_dir, peak=0.3)
+    assert 0 < report['encoded_bytes'] <= 51136
+
+    # 3. Huge positive dB clamps cleanly at +60 dB instead of raising OverflowError; NaN/Inf rejected.
+    vol_dir = tmp_path / 'out-loud'
+    loud = media.adjust_volume(conv_dir, vol_dir, decibels=10000)
+    assert loud['volume_gain_db'] == 60.0 and math.isfinite(loud['requested_peak'])
+    with pytest.raises(ValueError, match='finite'):
+        media.adjust_volume(conv_dir, tmp_path / 'out-nan', decibels=float('nan'))
+
+    # 4. native_codec rejects zero source_rate and zero-energy resampled output cleanly.
+    monkeypatch.setattr(native_codec, 'read_wav', lambda _p: ([1000, -1000], 0))
+    with pytest.raises(ValueError, match='positive rate'):
+        native_codec.candidate(tiny_wav)
+
+    import numpy as np
+    import scipy.signal
+    monkeypatch.setattr(native_codec, 'read_wav', lambda _p: ([1000, -1000], 24000))
+    monkeypatch.setattr(scipy.signal, 'resample_poly', lambda arr, up, down: np.zeros(4, dtype=float))
+    with pytest.raises(ValueError, match='empty or silent'):
+        native_codec.candidate(tiny_wav)
+
+
+def test_iconfile_handles_cjk_fallback_and_corrupt_fonts(tmp_path):
+    from pathlib import Path
+    from looktool import iconfile
+
+    # Corrupt font passed explicitly raises ValueError cleanly (not raw OSError).
+    bad_font = tmp_path / 'bad.ttf'
+    bad_font.write_bytes(b'not-a-truetype-font')
+    with pytest.raises(ValueError):
+        iconfile.from_text('ST', font=str(bad_font))
+
+    # On macOS (and Linux/Windows systems with CJK fallback fonts), CJK icon text renders cleanly.
+    cjk_paths = [
+        '/System/Library/Fonts/Hiragino Sans GB.ttc',
+        '/System/Library/Fonts/STHeiti Medium.ttc',
+        '/System/Library/Fonts/PingFang.ttc',
+        '/System/Library/Fonts/Supplemental/Songti.ttc',
+        'C:/Windows/Fonts/msyh.ttc',
+        '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+    ]
+    if any(Path(p).is_file() for p in cjk_paths):
+        icon = iconfile.from_text('胶片')
+        pixels = iconfile.mask(icon)
+        assert icon['label'] == '胶片' and len(pixels) == 494 and any(pixels)
+
+
+def test_screenreader_backup_and_recovery_zip_bounds_and_cleanup(tmp_path, monkeypatch):
+    import json
+    from zipfile import ZipFile, ZIP_DEFLATED
+    from desktopapp import backup, recovery, screenreader
+
+    # 1. Oversized manifest.json in voice backup is rejected before json.loads.
+    big_manifest_zip = tmp_path / 'big-manifest.zip'
+    with ZipFile(big_manifest_zip, 'w', compression=ZIP_DEFLATED) as zf:
+        zf.writestr('manifest.json', b' ' * 70000)
+    with pytest.raises(ValueError, match='manifest'):
+        screenreader.from_backup(big_manifest_zip, cache=tmp_path / 'cache1')
+
+    # 2. Spoofed voice entry (decompressed bytes exceed or fall short of declared entry.file_size) and duplicates are rejected.
+    import io
+    voice_zip = tmp_path / 'spoof-voice.zip'
+    files = {}
+    with ZipFile(voice_zip, 'w', compression=ZIP_DEFLATED) as zf:
+        for name in screenreader.NAMES:
+            data = b'A' * 16
+            zf.writestr(name, data)
+            files[name] = {'bytes': 16, 'sha256': '0' * 64}
+        zf.writestr('manifest.json', json.dumps({
+            'schema': 'a7c2-voice-backup/1', 'model': 'ILCE-7CM2', 'version': '2.01',
+            'identity': {'model': 'ILCE-7CM2'}, 'files': files,
+        }))
+    orig_open = ZipFile.open
+    def over_open(self, name, *a, **k):
+        if getattr(name, 'filename', name) == screenreader.NAMES[0]:
+            return io.BytesIO(b'A' * 32)
+        return orig_open(self, name, *a, **k)
+    monkeypatch.setattr(ZipFile, 'open', over_open)
+    with pytest.raises(ValueError, match='exceeds its declared size'):
+        screenreader.from_backup(voice_zip, cache=tmp_path / 'cache2')
+    def short_open(self, name, *a, **k):
+        if getattr(name, 'filename', name) == screenreader.NAMES[0]:
+            return io.BytesIO(b'A' * 8)
+        return orig_open(self, name, *a, **k)
+    monkeypatch.setattr(ZipFile, 'open', short_open)
+    with pytest.raises(ValueError, match='Incomplete voice backup entry'):
+        screenreader.from_backup(voice_zip, cache=tmp_path / 'cache3')
+    monkeypatch.setattr(ZipFile, 'open', orig_open)
+
+    dup_zip = tmp_path / 'dup-voice.zip'
+    with ZipFile(dup_zip, 'w', compression=ZIP_DEFLATED) as zf:
+        for name in screenreader.NAMES:
+            zf.writestr(name, b'A' * 16)
+        zf.writestr(screenreader.NAMES[0], b'A' * 16)
+        zf.writestr('manifest.json', json.dumps({
+            'schema': 'a7c2-voice-backup/1', 'model': 'ILCE-7CM2', 'version': '2.01',
+            'identity': {'model': 'ILCE-7CM2'}, 'files': files,
+        }))
+    with pytest.raises(ValueError, match='Incomplete voice-guide backup'):
+        screenreader.from_backup(dup_zip, cache=tmp_path / 'cache4')
+
+    # 3. backup.voice_archive cleans up its .pending.zip temp file on mid-way camera failure and rejects overwrite.
+    class FailingCamera:
+        def __init__(self):
+            self.calls = 0
+        def read(self, path, missing=False):
+            self.calls += 1
+            return b'ok' if self.calls == 1 else None
+    dest = tmp_path / 'voice-resources.private.zip'
+    with pytest.raises(ValueError, match='语音包备份未完成'):
+        backup.voice_archive(FailingCamera(), dest, {'model': 'ILCE-7CM2'})
+    assert not list(tmp_path.glob('*.pending.zip')) and not dest.exists()
+    dest.write_bytes(b'existing')
+    with pytest.raises(FileExistsError):
+        backup.voice_archive(FailingCamera(), dest, {'model': 'ILCE-7CM2'})
+
+    # 4. recovery.discover survives a corrupted recovery-index.private.json; describe rejects oversized manifest.
+    monkeypatch.setenv('A7C2_DESKTOP_DATA', str(tmp_path / 'appdata'))
+    (tmp_path / 'appdata').mkdir(parents=True)
+    (tmp_path / 'appdata/recovery-index.private.json').write_text('{corrupt json', encoding='utf-8')
+    assert recovery.discover([]) == []
+    oversize_cp = tmp_path / 'checkpoint.private.zip'
+    with ZipFile(oversize_cp, 'w', compression=ZIP_DEFLATED) as zf:
+        zf.writestr('manifest.json', b' ' * (1024 * 1024 + 32))
+    with pytest.raises(ValueError, match='manifest'):
+        recovery.describe(oversize_cp)
+
+
+def test_macos_authorization_status_race_and_lstat_ownership(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    from desktopapp.platforms import macos_authorization as ma
+
+    # 1. Worker finishes writing SUCCEEDED right between reading RUNNING and alive(pid) returning False.
+    status = tmp_path / 'status.private.json'
+    exit_file = tmp_path / 'authorization.exit'
+    status.write_text(json.dumps({'phase': 'RUNNING', 'pid': 999999}), encoding='utf-8')
+    monkeypatch.setattr(ma.time, 'sleep', lambda _s: None)
+    def fake_alive(_pid):
+        status.write_text(json.dumps({'phase': 'SUCCEEDED'}), encoding='utf-8')
+        return False
+    monkeypatch.setattr(ma, 'alive', fake_alive)
+    assert ma.wait_for_worker(status, exit_file)['phase'] == 'SUCCEEDED'
+
+    # 2. Transient corrupt/partial JSON during write recovers cleanly without crashing.
+    reads = iter(['{partial', json.dumps({'phase': 'FAILED', 'error': 'x'})])
+    orig_read = Path.read_text
+    def flaky_read(self, *a, **k):
+        if self == status:
+            return next(reads)
+        return orig_read(self, *a, **k)
+    monkeypatch.setattr(Path, 'read_text', flaky_read)
+    assert ma.wait_for_worker(status, exit_file)['phase'] == 'FAILED'
+    monkeypatch.setattr(Path, 'read_text', orig_read)
+
+    # 3. return_ownership uses lstat (never follows symlinks) and skips vanished files.
+    work = tmp_path / 'work'
+    work.mkdir()
+    outside = tmp_path / 'outside.txt'
+    outside.write_text('keep', encoding='utf-8')
+    link = work / 'link.txt'
+    link.symlink_to(outside)
+    vanished = work / 'temp.new'
+    vanished.write_text('bye', encoding='utf-8')
+    chowned = []
+    orig_lstat = os.lstat
+    def fake_lstat(p):
+        if Path(p) == vanished:
+            raise FileNotFoundError(p)
+        return orig_lstat(p)
+    monkeypatch.setattr(os, 'lstat', fake_lstat)
+    monkeypatch.setattr(os, 'chown', lambda p, u, g, **k: chowned.append(Path(p)))
+    monkeypatch.setenv('A7C2_DESKTOP_DATA', str(tmp_path / 'data'))
+    ma.return_ownership({'job_dir': str(tmp_path / 'job'), 'arguments': {'workspace': str(work)}}, 501, 20)
+    assert outside not in chowned and link not in chowned
+
+
+def test_fdat_block_and_filepart_bounds(monkeypatch):
+    import io
+    import sys
+    import types
+
+    vendor = str(ROOT / 'src/desktopapp/vendor')
+    if vendor not in sys.path:
+        sys.path.insert(0, vendor)
+    from fwtool.io import FilePart
+
+    # FilePart rejects negative offset/size and never reads past EOF when offset > file length.
+    buf = io.BytesIO(b'0123456789')
+    with pytest.raises(ValueError):
+        FilePart(buf, -1, 4)
+    with pytest.raises(ValueError):
+        FilePart(buf, 0, -2)
+    past = FilePart(buf, 999)
+    assert past.size == 0 and past.read(5) == b'' and past.read() == b''
+
+    # Exercise BlockCrypter and AesCbcCrypter bounds even without PyCryptodome installed.
+    injected = []
+    if 'Cryptodome' not in sys.modules and 'Crypto' not in sys.modules:
+        try:
+            import Cryptodome  # noqa: F401
+        except ImportError:
+            stub_root = types.ModuleType('Cryptodome')
+            stub_cipher = types.ModuleType('Cryptodome.Cipher')
+            stub_aes = types.ModuleType('Cryptodome.Cipher.AES')
+            class _FakeAes:
+                MODE_ECB = 1
+                MODE_CBC = 2
+                @staticmethod
+                def new(*a, **k):
+                    return _FakeAes()
+                def decrypt(self, d):
+                    return d
+                def encrypt(self, d):
+                    return d
+            stub_cipher.AES = _FakeAes
+            stub_hash = types.ModuleType('Cryptodome.Hash')
+            stub_hash.SHA = object()
+            stub_util = types.ModuleType('Cryptodome.Util')
+            stub_strxor = types.ModuleType('Cryptodome.Util.strxor')
+            stub_strxor.strxor = lambda a, b: bytes(x ^ y for x, y in zip(a, b))
+            for name, mod in (
+                ('Cryptodome', stub_root), ('Cryptodome.Cipher', stub_cipher),
+                ('Cryptodome.Cipher.AES', stub_aes), ('Cryptodome.Hash', stub_hash),
+                ('Cryptodome.Util', stub_util), ('Cryptodome.Util.strxor', stub_strxor),
+            ):
+                sys.modules[name] = mod
+                injected.append(name)
+    try:
+        from fwtool.sony import fdat
+        bc = fdat.BlockCrypter(1024)
+        bc.isLastBlock = True
+        with pytest.raises(fdat.BlockCryptException, match='block size'):
+            bc.unpackBlock(b'\x00' * 100)
+        # Valid checksum but payload size = 1021 > encryptBlockSize (1020) must raise BlockCryptException.
+        body = struct.pack('<H', 0x8000 | 1021) + b'\x00' * 1020
+        bad_size = struct.pack('<H', bc._calcSum(body)) + body
+        with pytest.raises(fdat.BlockCryptException, match='payload size'):
+            bc.unpackBlock(bad_size)
+        # Truncated encrypted stream raises BlockCryptException before decryptBlock is called.
+        stream = bc.decrypt(io.BytesIO(b'\x00' * 100))
+        with pytest.raises(fdat.BlockCryptException, match='block size'):
+            stream.read()
+        # AesCbcCrypter rejects short (< 0x110) and non-block-aligned files with BlockCryptException.
+        cbc = fdat.AesCbcCrypter(b'\x00' * 16, b'\x00' * 16)
+        with pytest.raises(fdat.BlockCryptException, match='Invalid FDAT size'):
+            cbc.decrypt(io.BytesIO(b'short'))
+        with pytest.raises(fdat.BlockCryptException, match='Invalid FDAT size'):
+            cbc.decrypt(io.BytesIO(b'\x00' * (0x110 + 512)))
+    finally:
+        for name in injected:
+            sys.modules.pop(name, None)
+        if injected:
+            sys.modules.pop('fwtool.sony.fdat', None)
+
+
+def test_devicelock_backupstore_and_imagebank_hardening(tmp_path, monkeypatch):
+    from looktool import backupstore, devicelock
+    from verticaltool import imagebank
+
+    # 1. DeviceLock closes stream even if unlock raises OSError.
+    lock_path = tmp_path / 'dev.lock'
+    lock = devicelock.DeviceLock(lock_path)
+    lock.__enter__()
+    stream = lock.stream
+    if os.name != 'nt':
+        import fcntl
+        orig_flock = fcntl.flock
+        def fail_unlock(fd, op):
+            if op == fcntl.LOCK_UN:
+                raise OSError('unlock failed')
+            return orig_flock(fd, op)
+        monkeypatch.setattr(fcntl, 'flock', fail_unlock)
+        with pytest.raises(OSError, match='unlock failed'):
+            lock.__exit__(None, None, None)
+        monkeypatch.setattr(fcntl, 'flock', orig_flock)
+    else:
+        lock.__exit__(None, None, None)
+    assert stream.closed
+
+    # 2. backupstore.write_json and Store._put clean up temporary .new files on error.
+    with pytest.raises(TypeError):
+        backupstore.write_json(tmp_path / 'bad.json', {'x': object()})
+    assert not list(tmp_path.glob('*.new'))
+
+    store = backupstore.Store(tmp_path / 'store', 'a' * 64)
+    monkeypatch.setattr(os, 'replace', lambda a, b: (_ for _ in ()).throw(PermissionError('busy')))
+    with pytest.raises(PermissionError):
+        store._put(b'hello-store')
+    assert not list((tmp_path / 'store').rglob('*.new'))
+
+    # 3. imagebank.inspect raises ValueError (never struct.error) on truncated/corrupt headers & records.
+    for bad in (
+        b'uxd\x07',                                                        # truncated header
+        struct.pack('<8sHHI', imagebank.MAGIC, 8, 0, 4 | (4 << 12)),       # truncated index table
+        struct.pack('<8sHHI', imagebank.MAGIC, 8, 0, 1 | (2 << 12)) + struct.pack('<HH', 50, 0),  # OOB record
+    ):
+        with pytest.raises(ValueError):
+            imagebank.inspect(bad, 0)
+
+    # imagebank.apply rejects mismatched window lengths or out-of-bounds offsets.
+    with pytest.raises(ValueError, match='range outside bank'):
+        imagebank.apply(b'abcd', {
+            'source_bytes': 4, 'target_bytes': 4, 'append_hex': '',
+            'windows': [{'offset': 0, 'before_hex': '61', 'after_hex': '6162'}],
+        })
+
+
+
 

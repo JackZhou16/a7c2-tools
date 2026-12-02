@@ -116,11 +116,22 @@ class BlockCrypter(Crypter):
  def _calcSum(self, data):
   return sum(parse16leArr(data)) & 0xffff
 
+ def decrypt(self, file):
+  def decryptChecked(data):
+   if len(data) != self._decryptBlockSize:
+    raise BlockCryptException('Wrong block size')
+   return self.unpackBlock(self.decryptBlock(data))
+  return self._crypt(file, self._decryptBlockSize, decryptChecked)
+
  def unpackBlock(self, data):
+  if len(data) != self._decryptBlockSize:
+   raise BlockCryptException('Wrong block size')
   checksum = parse16le(data[:2])
   sizeAndEndFlag = parse16le(data[2:4])
   size = sizeAndEndFlag & 0x7fff
   endFlag = (sizeAndEndFlag & 0x8000) != 0
+  if size > self._encryptBlockSize:
+   raise BlockCryptException('Wrong block payload size')
   if self._calcSum(data[2:]) != checksum:
    raise BlockCryptException('Wrong checksum')
   if endFlag != self.isLastBlock:
@@ -202,9 +213,15 @@ class AesCbcCrypter(AesCrypter):
    return self._cipher2.decrypt(data)
 
  def decrypt(self, file):
-  file.seek(-0x110, 2)
-  size = file.tell()
+  file.seek(0, io.SEEK_END)
+  total = file.tell()
+  if total < 0x110 + self._decryptBlockSize or (total - 0x110) % self._decryptBlockSize != 0:
+   raise BlockCryptException('Invalid FDAT size')
+  size = total - 0x110
+  file.seek(size)
   self._iv = file.read(0x10)
+  if len(self._iv) != 0x10:
+   raise BlockCryptException('Truncated FDAT IV')
   file = FilePart(file, 0, size)
   return super(AesCbcCrypter, self).decrypt(file)
 
@@ -325,7 +342,7 @@ def writeFdat(fdat, outFile):
  shutil.copyfileobj(fdat.firmware, outFile)
  endOffset = outFile.tell()
 
- version = re.match('^(\d)\.(\d{2})$', fdat.version)
+ version = re.match(r'^(\d)\.(\d{2})$', fdat.version)
  if not version:
   raise Exception('Cannot parse version string')
 
