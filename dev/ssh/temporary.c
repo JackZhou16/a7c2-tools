@@ -110,7 +110,9 @@ static i64 launch(void) {
         if(nullfd!=0&&(status=sc(24,nullfd,0,0,0,0,0))<0)goto failed;
         if(logfd!=1&&(status=sc(24,logfd,1,0,0,0,0))<0)goto failed;
         if(logfd!=2&&(status=sc(24,logfd,2,0,0,0,0))<0)goto failed;
-        for(int fd=3;fd<65536;fd++)if(fd!=pipes[1])closefd(fd);
+        u64 limit[2]={65536,65536};sc(163,7,(i64)limit,0,0,0,0);
+        if(limit[0]>65536)limit[0]=65536;
+        for(u64 fd=3;fd<limit[0];fd++)if((int)fd!=pipes[1])closefd((i64)fd);
         char *argv[]={"/bin/sh",(char*)script_path,(char*)session_path,"start",(char*)bind_ip,0};
         char *env[]={"PATH=/sbin:/bin:/usr/sbin:/usr/bin","HOME=/","LANG=C",0};
         status=sc(221,(i64)"/bin/sh",(i64)argv,(i64)env,0,0,0);
@@ -172,7 +174,7 @@ __attribute__((visibility("default"))) void _init(void) {
     for(u32 i=0;i<8;i++)result.magic[i]="A7SSR001"[i];result.version=1;
     result.status=sc(35,-100,(i64)SSH_MAILBOX "/libJit.so",0,0,0,0);
     if(!result.status)result.status=work();closefd(dirfd);
-    i64 out=openat(-100,SSH_MAILBOX "/a7c2.runtime.result",0x241,0600);
+    i64 out=openat(-100,SSH_MAILBOX "/a7c2.runtime.result",0x80241,0600);
     if(out>=0){exact(out,&result,sizeof(result),0,1);
         if(req.mode==6&&!result.status){exact(out,proc_lengths,sizeof(proc_lengths),sizeof(result),1);exact(out,proc_data,proc_total,sizeof(result)+sizeof(proc_lengths),1);}
         sc(82,out,0,0,0,0,0);closefd(out);}

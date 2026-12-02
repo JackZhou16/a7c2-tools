@@ -112,7 +112,7 @@ int main(int argc, char **argv) {
 }
 ''', encoding='ascii')
     binary = work / 'wifi-harness'
-    done = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror',
+    done = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function', '-Werror',
                            '-I', str(ROOT / 'src/camera_api'), str(source), '-o', str(binary)],
                           capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
@@ -203,3 +203,68 @@ def test_stop_service_cleans_up_tmp_wbshd_session_files(tmp_path):
     res = subprocess.run([str(binary)], capture_output=True, timeout=5)
     assert res.returncode == 0
     assert not session.exists()
+
+
+def test_reap_child_cleans_up_tmp_wbshd_on_unexpected_exit(tmp_path):
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    state_root = tmp_path / 'tmp_wbshd'
+    session = state_root / 'a7c2-ssh-boot'
+    session.mkdir(parents=True)
+    for name in ('dropbear', 'hostkey', 'password.hash', 'authorized_keys', 'dropbear.pid'):
+        (session / name).write_bytes(b'fixture')
+    source = tmp_path / 'reap_harness.c'
+    source.write_text(
+        '#define WIFI_SSH_TEST 1\n'
+        f'#define STATE_ROOT "{state_root.as_posix()}"\n'
+        '#include "wifi_ssh.c"\n'
+        'int main(void) {\n'
+        '    pid_t child = fork();\n'
+        '    if (child < 0) return 3;\n'
+        '    if (!child) _exit(1);\n'
+        '    struct timespec brief = {0, 30000000L};\n'
+        '    nanosleep(&brief, NULL);\n'
+        '    int reaped = reap_child(&child);\n'
+        '    return (reaped == 1 && child == 0) ? 0 : 4;\n'
+        '}\n',
+        encoding='ascii',
+    )
+    binary = tmp_path / 'reap-harness'
+    done = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function', '-Werror',
+                           '-I', str(ROOT / 'src/camera_api'), str(source), '-o', str(binary)],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    res = subprocess.run([str(binary)], capture_output=True, timeout=5)
+    assert res.returncode == 0
+    assert not session.exists()
+
+
+def test_detach_daemon_closes_inherited_fds_and_chdirs_root(tmp_path):
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    source = tmp_path / 'detach_harness.c'
+    source.write_text(
+        '#define WIFI_SSH_TEST 1\n'
+        '#include "wifi_ssh.c"\n'
+        'int main(void) {\n'
+        '    int p[2];\n'
+        '    if (pipe(p) != 0) return 3;\n'
+        '    int extra = p[0] > 2 ? p[0] : p[1];\n'
+        '    detach_daemon();\n'
+        '    char cwd[128] = {0};\n'
+        '    if (!getcwd(cwd, sizeof(cwd)) || strcmp(cwd, "/") != 0) return 4;\n'
+        '    errno = 0;\n'
+        '    if (fcntl(extra, F_GETFD) != -1 || errno != EBADF) return 5;\n'
+        '    return 0;\n'
+        '}\n',
+        encoding='ascii',
+    )
+    binary = tmp_path / 'detach-harness'
+    done = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function', '-Werror',
+                           '-I', str(ROOT / 'src/camera_api'), str(source), '-o', str(binary)],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    res = subprocess.run([str(binary)], cwd=str(tmp_path), capture_output=True, timeout=5)
+    assert res.returncode == 0

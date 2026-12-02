@@ -21,7 +21,8 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 8. `ef1f5b7` — Harden image parsers, USB temp guards, AArch64 workers, DCP tone and UI scroll *(Pass 3)*
 9. `df1195b` — Deepen on-camera API durability, signal/FD/close hygiene, daemon kill fallback, and SSH/API client resilience *(Pass 4)*
 10. `6e80209` — Harden audio codec, macOS icons/auth, backup ZIPs, FDAT/FilePart and store cleanup *(Pass 5)*
-11. *(Pass 6 & 7)* — Harden `BODYDATA.DAT` composition/ext2/FAT/SquashFS/signing, boot scripts, `wifi-ssh` tmpfs cleanup, `a7c2-api` process-group/FD/gamma isolation, FL23 `photofull`/`fixedbank` gamma refresh, cross-namespace `api`/`trust` protection, checkpoints, and `fwtool` WBI/CramFS/LZPT bounds
+11. `460da16` — Harden `BODYDATA.DAT` composition/ext2/FAT/SquashFS/signing, boot scripts, `wifi-ssh` tmpfs cleanup, `a7c2-api` process-group/FD/gamma isolation, FL23 `photofull`/`fixedbank` gamma refresh, cross-namespace `api`/`trust` protection, checkpoints, and `fwtool` WBI/CramFS/LZPT bounds *(Pass 6 & 7)*
+12. *(Pass 8)* — Deep anti-freeze hardening from `chocotan/a7c2-qemu` hardware/boot cross-audit (`wifi_ssh.c` daemon detach & unexpected-exit tmpfs cleanup, `usb_command.c` `SIGCHLD`/`SIGPIPE` `rt_sigaction` reset & VFAT `fsync`, `command.c` pre-RO directory sync & `O_NOFOLLOW`/bounds/line-truncation guards, freestanding AArch64 `/proc/self/mem` `EINTR`/short-read & `O_CLOEXEC`/`O_NOFOLLOW` hardening, `-mno-outline-atomics`, `startup.py` zero-fork short-circuit, `sshupdates.py` fail-fast disconnect & temp cleanup, and non-`assert` invariants)
 
 ---
 
@@ -173,27 +174,53 @@ Fetched and audited all 89 upstream issues + 173 comments on 2026-12-01. Key sta
   - `firmwarearchive.replace_members()` and `firmwarewbi.invalidate_packaged_wbi()` unlink newly created outputs if write/readback fails; `cameraapi.call()` validates JSON object on fallback `execute()`; `iconprotocol.pack()` rejects empty downscaled masks upfront; `official.py` guards `current.json` path traversal and verifies extracted byte counts; `macos_media.py` resolves paths and enforces a 30s `diskutil` timeout; `wbi.py` fixes 100% CPU infinite loops on `sectorSize == 0` or EOF; `dat.py` guards 32-bit chunk sizes; `cramfs.py` and `lzpt.py` add truncation/bounds/cycle/zero-progress guards.
 - **Tests (Pass 7)**: `py_compile` passed across all modified Python files; combined 35-file offline regression suite (including host-compiled C harnesses with `-std=c11 -Wall -Wextra -Werror` and all 12 freestanding AArch64 worker builds via `clang --target=aarch64-none-elf -ffreestanding -Werror`) passed **357 passed, 2 skipped, 0 failed**.
 
+### 3.9 Pass 8 Deep Hardening — Cross-Audit Against `chocotan/a7c2-qemu` Hardware/Boot Model & Anti-Freeze Isolation
+Cross-audited `a7c2-tools` against `chocotan/a7c2-qemu`'s documented A7C II hardware, CP/AP boot, MMU, WDT, BK4, DMM, APO1, and `/sbin/init2` runtime model:
+- **AP Resident Daemon Isolation & `WBSHD` Tmpfs Protection (`src/camera_api/wifi_ssh.c`)**:
+  - Added `detach_daemon()` called on startup of `main()` (`setsid()`, `chdir("/")`, closing inherited FDs `3..min(RLIMIT_NOFILE, 1024)`) so `wifi-ssh` launched by `/sbin/init2` cannot inherit init descriptors, lock mountpoints, or share `/sbin/init2`'s session.
+  - Added `reap_child(pid_t *child)` helper that immediately calls `cleanup_session_dir()` when Dropbear/`boot.sh` exits unexpectedly (protecting `/tmp_wbshd` tmpfs RAM shared with Sony's `WBSHD=/tmp_wbshd/shared.XXXXXX` loader, while intentionally keeping `active` unchanged to avoid a restart fork-bomb).
+- **USB API Detached Monitor Signal & VFAT Durability (`src/camera_api/usb_command.c`)**:
+  - Added `set_signal()` (`rt_sigaction` syscall 134, `sigsetsize=8`) inside the detached `monitor` to explicitly reset `SIGCHLD` (`17`) to `SIG_DFL` and ignore `SIGPIPE` (`13`). Fixes a latent lockup/false-failure mode where inheriting `SIGCHLD=SIG_IGN` or `SA_NOCLDWAIT` from Sony's multi-threaded `appFw.so`/`im.elf` caused `wait4(api)` to fail with `-ECHILD` (`-10`) even after `a7c2-api` succeeded!
+  - Restores `SIGHUP`/`SIGINT`/`SIGPIPE`/`SIGTERM` to `SIG_DFL` in the `api` child before `execve`; `fsync`s `a7c2.api.stdout` and `a7c2.api.stderr` on VFAT `/tmp/jiritsu` (`/dev/nflasha6`) via `sync_file()` before publishing `a7c2.api.result`; updates temp file flags to AArch64 `0x88241` (`O_CLOEXEC|O_NOFOLLOW|O_WRONLY|O_CREAT|O_TRUNC`).
+- **On-Camera API Mount & Config Hardening (`src/camera_api/command.c`)**:
+  - Added `sync_dir_path()` called inside `restore_mounts()` to `fsync` remounted mountpoints (plus `/usr/share/app` for `/usr`) before `MS_REMOUNT|MS_RDONLY`.
+  - Hardened `boot_id()`, `read_state()`, and `audio_config()` to open with `O_RDONLY|O_NOFOLLOW|O_CLOEXEC` + `fdopen`, verify `S_ISREG` and bounded sizes (`<= 256` bytes for `.task`, `<= 16384` bytes for `custom.txt`), and reject truncated/overlong (`> 511` byte) lines in `custom.txt` instead of splitting mid-line.
+  - Silenced `-Wunused-parameter` in `install_look()` across all feature-flag builds so `command.c` compiles cleanly under `-Wall -Wextra -Werror`.
+- **Freestanding AArch64 Workers & Compiler ABI (`look_bindings.c`, `sound_probe.c`, `buffer_probe.c`, `resource_files.c`, `sound_files.c`, `names.c`, `portrait_frames.c`, `dev/ssh/temporary.c`, `nativebuild.py`)**:
+  - Added `EINTR` (`-4`) + short-read loops to `/proc/self/mem` `pread` helpers (critical when injected into signal-active multi-threaded `appFw.so`), added `O_CLOEXEC` (`0x80000`) / `O_NOFOLLOW` (`0x88241`/`0x880c1`/`0x181002`) across `/proc/self/mem`, `/dev/mem`, and result/lease files, and replaced `dev/ssh/temporary.c`'s unconditional 65536-FD close loop with `getrlimit(RLIMIT_NOFILE)` clamped to `65536`.
+  - Added `-mno-outline-atomics` to `src/looks/looktool/nativebuild.py:compile_worker()` matching `a7c2-qemu`'s Sony glibc 2.25 / freestanding AArch64 ABI guidance.
+- **Boot Hook, SSH Client & Non-`assert` Invariants (`startup.py`, `sshupdates.py`, `fixedlayout.py`, `fixedlookscode.py`, `r5fit/gamma_admissibility.py`)**:
+  - `startup.LOG_HOOK` now checks `[ -r /log/a7c2-start.sh ]` *before* `[ "$(cat /proc/udm/upm_bootmode 2>/dev/null)" = NORM ]` so normal boots without `/log/a7c2-start.sh` perform zero extra subshell forks and zero procfs reads before launching `/usr/bin/bootin.elf &`.
+  - `sshupdates.py`: `_password_command()` fails fast on premature `channel.closed` during stdin send or exit-status wait instead of hanging up to 120s; `verify_reload()` and `sound_baseline()` clean up temporary staging dirs on any `BaseException` (with unique staging dir in `sound_baseline()`).
+  - Replaced remaining non-test, non-vendor runtime `assert` statements in `src/` (`fixedlayout.py`, `fixedlookscode.py`, `r5fit/gamma_admissibility.py`) with explicit `ValueError`.
+- **Tests (Pass 8)**: `py_compile` passed; all **17 freestanding AArch64 worker configs** compiled cleanly with `clang --target=aarch64-none-elf -ffreestanding -fno-builtin -mno-outline-atomics -Wall -Wextra -Werror`; `dev/desktop/test_wifi_ssh.py` + `dev/desktop/test_camera_api_stability.py` **56 passed, 0 failed**; 47-file offline regression suite **394 passed, 19 skipped, 0 failed** (core 35 files: 327 passed, 1 skipped; 12 additional offline files: 67 passed, 18 skipped).
+
 
 ---
 
 ## 4. High-Priority Next Steps for the Next AI / Maintainer
 
-> **Important environment note**: This MacBook Air currently has `/Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12` (with `pytest 8.3.4`) and Apple `cc`/`clang`, but does **NOT** have `keystone`, `unicorn`, `capstone`, `pyusb`, `PySide6`, `pycryptodomex`, `zig`, `aarch64-linux-gnu-gcc`, or `qemu-aarch64` installed. Therefore, **DO NOT modify ARM32/AArch64 assembly or cross-compiled binaries until a full toolchain environment is available**, and never claim physical acceptance from offline tests.
+> **Important environment note**: This MacBook Air currently has `/Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12` (with `pytest 8.3.4`) and Apple `cc`/`clang`, but does **NOT** have `keystone`, `unicorn`, `capstone`, `pyusb`, `PySide6`, `pycryptodomex`, `zig`, `aarch64-linux-gnu-gcc`, or `qemu-aarch64` / `qemu-system-aarch64` installed. Therefore, **DO NOT modify ARM32/AArch64 assembly or cross-compiled binaries until a full toolchain environment is available**, and never claim physical acceptance from offline tests.
 
-### 4.1 CP Firmware Assembly Audit Targets (Potential Camera Freeze / Data Abort)
-These were identified by static audit of `src/looks/looktool/fixedbankcode.py` and require a `keystone` + `unicorn` + real 2.01 CP fixture environment to assemble, test, and version cleanly:
-1. **`fixedbankcode.py` `grid_checker` (lines 71–80) — unchecked `[r8, #12]` pointer dereference**:
-   - Line 77 loads `ldr.w r0, [r8, #12]` and immediately writes `strb.w r1, [r0, #0x54]` when the grid pointer changes and `fp <= 2`.
-   - In `sixbuild.py`, the `helper` path for `[sl, #1] == 1` or `[sb+4][6] == 1` reaches `grid_checker` **without** verifying `[r8, #12] != 0`.
-   - Adding `cmp r0, #0; beq current` (4 bytes) eliminates any possibility of a CP NULL-pointer Data Abort if `[r8, #12]` is ever NULL during mode transitions.
-   - **Compatibility constraint**: `grid_checker` sits *after* `matrix`, so adding 4 bytes does NOT change `READER_ENTRY` or `VENEER_ENTRY`, **but** `fixedbankcode.inspect()` compares exact generated code bytes at `SOURCE_CODE_START`, so `inspect()` MUST accept both the previous and hardened `grid_checker` code revisions so existing 3.11 cameras remain recognizable!
-2. **`fixedbankcode.py` `profile_changed` (lines 106–129) — verify `fp` non-null invariant**:
-   - Line 110 executes `ldr r0, [fp]`. Confirm in Unicorn / C2 disassembly that `fp` is strictly non-null on all paths reaching `0x23FFD4`, or add `cmp fp, #0; beq finish` under the same dual-revision `inspect()` support.
-3. **`fixedbankcode.py` `wrapper` (`matrix`/`primary_chroma`/`secondary_chroma`) — verify return register & overflow wrapping**:
-   - Confirm whether Sony's native `0x751092`, `0x7512E8`, `0x751640` return `void` (so clobbering `r0` in the post-call loop is safe) and whether 16-bit signed wrap (`ldrh + ldrsh -> strh`) can ever saturate/wrap unexpectedly when combining extreme user Contrast/Saturation adjustments with custom deltas.
-4. **Cross-check `fixedregion.py` cold-boot under NOR/XIP vs RAM boot & Cortex-A9 I-cache coherency**:
-   - Confirm in 4-core QEMU Cortex-A9 whether `0x02700000–0x02B00000` survives full WBI suspend/resume cycles (normal switch OFF → switch ON without battery pull), or if any CP sleep/wake path loses the `A7_FIXED` MMU entries or RAM contents! **This is a prime suspect if camera lockups occur specifically after standby/wake rather than fresh cold boot.**
-   - Also check `fixedregion.py:107-113`: `copier` copies executable code to `CODE_START` (`0x02700000`) and executes `dsb sy; isb sy` without D-cache clean / I-cache invalidate (`DCCMVAC`/`ICIALLU`). Verify from C2 CP disassembly at `0x1083A0` whether L1 I-cache/D-cache are strictly off at that boot point (on both cold boot and NOR/XIP boot).
+### 4.1 CP & AP Firmware Assembly Audit Targets (Updated With `chocotan/a7c2-qemu` Hardware Findings)
+Cross-auditing against `chocotan/a7c2-qemu` revealed critical hardware facts and 6 high-priority CP/AP assembly/emulation checks that require `keystone` + `unicorn` + `qemu-system-aarch64` (`chocotan/a7c2-qemu`) + real 2.01 CP/AP fixtures:
+1. **Hardware architecture correction — CP is 4-core Cortex-A53 running AArch32 (`aarch64=off`), NOT Cortex-A9**:
+   - Per `a7c2-qemu` (`run-native-cp.py:260`, `official_loader_page_tables.py`), Sony's EL3 AArch64 NOR loader (`0xFE049000`) hands off EL3 A64 → A32 SVC at `0x108000` (with `0x03E42000` identity-mapped, matching `fixedregion.py:110`). All CP emulation, cache-coherency analysis, and SMP barrier reasoning must target **4-core Cortex-A53 AArch32**!
+2. **`fixedregion.py` (`0x1083A0 → 0x108974`) — missing `DCCMVAU`/`ICIALLUIS` before `SEV` releases secondary cores 1–3**:
+   - `a7c2-qemu/report/cp-central-startup-origin.md` confirms CP Core 0 runs `0x1083A0 → 0x108974` (where `fixedregion.py` copies Thumb-2 code to `0x02700000` and data to `0x02A80000` with only `dsb sy; isb sy`, **no D-cache clean or Inner-Shareable I-cache invalidate**), maps segments (`0x108520 → 0x108768`), zeroes BSS `[0x120a418, 0x1b85f5c)`, and then executes `SEV` at `0x60d370` to wake secondary cores 1–3 (`0x614808`).
+   - On 4-core Cortex-A53 (especially warm-boot / WBI resume or if caches are enabled by the EL3 loader), missing `DCCMVAU` over `[0x02700000, 0x02700000+len)` + `DSB ISH` + `ICIALLUIS` + `DSB ISH` + `ISB` risks secondary cores fetching stale instructions from `0x02700000`. Verify cache state at `0x1083A0` and across WBI suspend/resume in `a7c2-qemu`!
+3. **`A7_FIXED` (`0x02700000–0x02B00000`) vs `SOLID` / `SOLID_HEAP` upper bound**:
+   - `fixedregion.py` registers `A7_FIXED` as a type-3 view inside `SOLID` (`0x128000..0x2B00000`) without shrinking `SOLID` or `SOLID_HEAP`. Verify in CP SOLID heap initialization (and under heavy burst/4K60 load) that `SOLID_HEAP` strictly stops below `0x02700000` and can never grow into `A7_FIXED`.
+4. **`fixedbankcode.py` NULL-pointer Data Abort → sticky CXD90057 Watchdog reset / AP UIPC hang**:
+   - `a7c2-qemu/sony_cxd_wdt.c` shows CP runs a sticky reset-mode CXD90057 watchdog; any CP Data Abort enters `0x128190 → 0x1282f0 → 0x631724`, halting/resetting CP while AP UIPC callers (`90030001`, `9061003c`, `92840747`) wait forever → hard camera lockup requiring battery removal.
+   - **`grid_checker` (lines 71–80)**: Line 77 loads `ldr.w r0, [r8, #12]` and immediately writes `strb.w r1, [r0, #0x54]` without checking `r0 != 0` (`sixbuild.py` reaches it without guarding `[r8, #12]`). Adding `cmp r0, #0; beq current` (4 bytes) eliminates this Data Abort vector (must maintain dual-revision recognition in `fixedbankcode.inspect()` so existing 3.11 cameras stay recognizable).
+   - **`profile_changed` (lines 106–129)**: Line 110 executes `ldr r0, [fp]`; verify `fp != 0` on all paths reaching `0x23FFD4` or add `cmp fp, #0; beq finish` under dual-revision `inspect()`.
+   - **`wrapper` (`matrix`/`primary_chroma`/`secondary_chroma`)**: Confirm Sony's `0x751092`/`0x7512E8`/`0x751640` return `void` and check 16-bit signed wrap behavior (`ldrh + ldrsh -> strh`) under extreme Contrast/Saturation deltas.
+5. **`uploadpending.py` (`0x42ce92..0x42cec6`) — 4-core Cortex-A53 SMP race on dual-frame dirty bit**:
+   - Disassembly shows the unlock hook performs non-atomic `ldrb`/`orrs`/`strb` on **both** native parameter frames (`0x2003da8` and `+0x19fc`) while holding only the uploader lock (`0x6073c4`), not the producer lock. Verify on 4-core Cortex-A53 whether a concurrent producer clearing bit 7 on the back frame can race with this non-atomic RMW (and whether `LDREXB`/`STREXB` or lock alignment is needed).
+6. **AP Sound / DMM / APO1 Shutdown Contract (`targeted_sound.py:SHARE_AFTER` & `boot_sound.py:SHUTDOWN`)**:
+   - `SHARE_AFTER` (`0x275a2b0`) checks CP handle bit 15 (`tbz w12, #15`, matching `a7c2-qemu`'s `0x8000 | (gen << 10) | idx` ABI) and calls `dmm_open` (`0x34d3628`, `op 0x21`) for shared mechanical descriptors.
+   - However, `a7c2-qemu/runtime/analysis/dmm-service.c:94-97` shows `op 0x23` (`dmm_free`, `0x34d36e8`) immediately sets `slot->allocated = 0` and returns `raw = 3` if `open_count > 0`, and `-1` on subsequent frees. Verify in `a7c2-qemu` (`MENU_AUDIO_BOOT_CONFIG=1` + APO1 shutdown) that `boot_sound.py:SHUTDOWN` (`0x33db834`) with 8 shared mechanical descriptors does not assert or stall on `raw = 3` / `-1`.
 
 ### 4.2 Prebuilt-Binary & Toolchain-Dependent Fixes (Require `zig` + `unicorn` + Linux/WSL)
 1. **`src/vertical/native/aliases.c` (lines 31 & 39) + prebuilt `src/vertical/assets/aliases*.so` + `dev/vertical/test_aliases.py` (lines 48 & 53)**:
@@ -201,12 +228,14 @@ These were identified by static audit of `src/looks/looktool/fixedbankcode.py` a
    - **Deliberately left untouched** because `src/vertical/assets/aliases.so` and `aliases_recovery.so` are checked-in prebuilt AArch64 binaries (and `dev/vertical/test_aliases.py:48,53` currently asserts the old x86 values against those `.so` files). Once `zig` + `unicorn` are available, fix `aliases.c`, rebuild `aliases.so` and `aliases_recovery.so`, and update `dev/vertical/test_aliases.py` assertions together so source and binaries stay in sync.
 2. **`src/fl23/native/installer.c:69` (`mount_state()`) + prebuilt `src/{fl23,camera_runtime}/assets/installer.so`**:
    - Uses a single `read()` (syscall 63) on `/proc/mounts` without an `EINTR`/EOF loop (on Linux `seq_file`, a read can stop at 4096 bytes before `/usr` appears). Tracked here so `installer.c` and both prebuilt `installer.so` assets can be updated and verified together once `zig` + `unicorn` are available.
-2. Run `dev/ssh/test_wifi_events_linux.py` under `unshare --net` with AArch64 `wifi-ssh` + real Dropbear to verify:
-   - zero idle CPU ticks with the new `poll()` + self-pipe loop and bounded netlink drain,
-   - rapid Wi-Fi IP toggles without `ETXTBSY`,
+3. **`src/fl23/native/wbi.c` (`/dev/kmsg` `-EPIPE` handling) + prebuilt `src/{fl23,camera_runtime}/assets/wbi.so`**:
+   - Tracked alongside `installer.c` for rebuilding with `-mno-outline-atomics` and handling `/dev/kmsg` `-EPIPE` / `EINTR` cleanly when `zig` + `unicorn` are available.
+4. Run `dev/ssh/test_wifi_events_linux.py` under `unshare --net` with AArch64 `wifi-ssh` + real Dropbear to verify:
+   - zero idle CPU ticks with the new `poll()` + self-pipe loop, `detach_daemon()`, `reap_child()`, and bounded netlink drain,
+   - rapid Wi-Fi IP toggles without `ETXTBSY` or `/tmp_wbshd` tmpfs leaks,
    - `SIGTERM` teardown while an SSH child ignores `SIGTERM`.
-3. Run `dev/ssh/test_camera_command_linux.py`, `dev/ssh/test_resource_transport_linux.py`, `dev/desktop/test_resource_files_native.py`, `dev/desktop/test_names_native.py`, `dev/desktop/test_names_forward_native.py`, `dev/desktop/test_names_purge_native.py`, `dev/shutter_sound/tests/test_overwrite_native.py`, and `dev/vertical/test_portrait_native.py` with `zig` + `unicorn` + `qemu-aarch64`.
-4. Build a signed test firmware (`firmwarelocal.build` with official 2.01 `BODYDATA.DAT` — note: keep `BODYDATA.DAT` outside git!) and run `dev/firmware/verify_native.py --body-loader`.
+5. Run `dev/ssh/test_camera_command_linux.py`, `dev/ssh/test_resource_transport_linux.py`, `dev/desktop/test_resource_files_native.py`, `dev/desktop/test_names_native.py`, `dev/desktop/test_names_forward_native.py`, `dev/desktop/test_names_purge_native.py`, `dev/shutter_sound/tests/test_overwrite_native.py`, and `dev/vertical/test_portrait_native.py` with `zig` + `unicorn` + `qemu-aarch64`.
+6. Build a signed test firmware (`firmwarelocal.build` with official 2.01 `BODYDATA.DAT` — note: keep `BODYDATA.DAT` outside git!) and run `dev/firmware/verify_native.py --body-loader` plus full CP+AP boot/WBI/APO1 testing in `chocotan/a7c2-qemu`.
 
 ### 4.3 Secondary Upstream Issues Worth Tracking Separately
 - **#80 (macOS packaging part)**: Provision `r5fit/data/inputs.npz`, `r5fit/data/context.npz`, and `src/looks/assets/cube-dcp-base.dcp` in macOS CI / build machine (not checked into Git) + add a CI parity check against Windows (`dcpexport._tone()` monochrome/high-contrast fallback is already fixed in Pass 3).

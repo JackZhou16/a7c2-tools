@@ -380,6 +380,6 @@ __attribute__((visibility("default"))) void _init(void) {
  }
  if(mounted_rw){r.readonly=remount(1);if(!r.status)r.status=r.readonly;}
  else r.readonly=mount_state(1);
- i64 out=op(NAMES_RESULT,0x241,0644);
+ i64 out=op(NAMES_RESULT,0x88241,0644);
  if(out>=0){write_exact(out,(const u8*)&r,sizeof(r));sc(82,out,0,0,0,0,0);cl(&out);}
 }

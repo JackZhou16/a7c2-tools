@@ -93,12 +93,21 @@ class Connection:
                         sent+=n
                     else:
                         time.sleep(.01)
+                if sent<len(view) and not channel.exit_status_ready():
+                    drain()
+                    if not channel.exit_status_ready():
+                        raise RuntimeError('SSH connection closed while sending command input')
             channel.shutdown_write()
             while True:
                 progressed=drain()
                 if channel.exit_status_ready():
                     drain()
                     if not channel.recv_ready() and not channel.recv_stderr_ready():break
+                elif channel.closed:
+                    drain()
+                    if not channel.exit_status_ready():
+                        raise RuntimeError('SSH connection closed before camera command exited')
+                    break
                 if time.monotonic()>=deadline:raise TimeoutError('SSH command timed out waiting for camera response')
                 if not progressed:time.sleep(.01)
             code=channel.recv_exit_status()
@@ -335,16 +344,20 @@ def verify_reload(folder,connection):
     old=Path(state['source_baseline']);next_baseline=folder/'next-baseline'
     if not next_baseline.exists():
         staging=folder/('next-baseline-'+uuid.uuid4().hex[:8]+'.new')
-        shutil.copytree(old,staging)
-        for row in state['rows']:
-            from .iconresources import NAMES
-            name=('cpapp-b.bin' if row['path']=='/cp/cpapp-b.bin' else
-                  'images/'+Path(row['path']).name if Path(row['path']).name in NAMES else
-                  'resources/'+Path(row['path']).name if row['path'].startswith('/usr/share/app/') else
-                  'audio/'+Path(row['path']).name)
-            path=staging/name;path.parent.mkdir(parents=True,exist_ok=True)
-            path.write_bytes((folder/row['after']).read_bytes())
-        staging.rename(next_baseline)
+        try:
+            shutil.copytree(old,staging)
+            for row in state['rows']:
+                from .iconresources import NAMES
+                name=('cpapp-b.bin' if row['path']=='/cp/cpapp-b.bin' else
+                      'images/'+Path(row['path']).name if Path(row['path']).name in NAMES else
+                      'resources/'+Path(row['path']).name if row['path'].startswith('/usr/share/app/') else
+                      'audio/'+Path(row['path']).name)
+                path=staging/name;path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes((folder/row['after']).read_bytes())
+            staging.rename(next_baseline)
+        except BaseException:
+            if staging.exists():shutil.rmtree(staging,ignore_errors=True)
+            raise
     state.update(phase='LOADED',verified_boot_id=boot,next_baseline=str(next_baseline),
                  runtime_verified=False,physical_photo_verified=False,
                  message='重开后的文件读回一致；请在相机中确认颜色、名称和图标。文件核对不代表运行数据已核验。')
@@ -411,13 +424,17 @@ def run_sound(action,args,job):
 def sound_baseline(source,output,connection):
     """Advance host sound references after reload; retain look/resource references."""
     target=Path(output)/'next-baseline'
-    staging=Path(output)/'next-baseline.pending'
-    shutil.copytree(source,staging)
-    (staging/'cpapp-b.bin').write_bytes(connection.read('/cp/cpapp-b.bin'))
-    audio=staging/'audio';audio.mkdir(exist_ok=True)
-    for name in ('custom.txt','custom-shutter.bin','custom-shutter-a.bin','custom-shutter-b.bin'):
-        raw=connection.read('/usr/share/avsystemsound/'+name,missing=True)
-        if raw:(audio/name).write_bytes(raw)
-        else:(audio/name).unlink(missing_ok=True)
-    staging.rename(target)
+    staging=Path(output)/('next-baseline-'+uuid.uuid4().hex[:8]+'.pending')
+    try:
+        shutil.copytree(source,staging)
+        (staging/'cpapp-b.bin').write_bytes(connection.read('/cp/cpapp-b.bin'))
+        audio=staging/'audio';audio.mkdir(exist_ok=True)
+        for name in ('custom.txt','custom-shutter.bin','custom-shutter-a.bin','custom-shutter-b.bin'):
+            raw=connection.read('/usr/share/avsystemsound/'+name,missing=True)
+            if raw:(audio/name).write_bytes(raw)
+            else:(audio/name).unlink(missing_ok=True)
+        staging.rename(target)
+    except BaseException:
+        if staging.exists():shutil.rmtree(staging,ignore_errors=True)
+        raise
     return str(target)

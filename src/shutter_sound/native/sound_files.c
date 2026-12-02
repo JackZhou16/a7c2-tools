@@ -206,6 +206,6 @@ __attribute__((visibility("default"))) void _init(void) {
     if(rw_attempted)out.readonly=remount(1);else out.readonly=mount_state(1);
     if(out.readonly&&!out.status)out.status=out.readonly;
     if(!out.status)out.phase=9;
-    i64 fd=op("/tmp/jiritsu/shutter.probe.result",0x241);
+    i64 fd=op("/tmp/jiritsu/shutter.probe.result",0x88241);
     if(fd>=0) {write_all(fd,&out,sizeof(out));sc(82,fd,0,0,0,0,0);close_file(&fd);}
 }

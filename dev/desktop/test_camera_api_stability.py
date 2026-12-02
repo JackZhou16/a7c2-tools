@@ -644,6 +644,29 @@ static const u8 zero_hash[32] = {0};
 static const struct File files[] = {{"start.sh", 16, zero_hash, 0700}};
 static const u32 file_count = 1;
 ''', encoding='ascii')
+    (tmp_path / 'lb.h').write_text('''
+struct Guard { u64 offset; u32 length; const u8 *code; };
+struct Target { u32 index, value; };
+static const u8 lb_code[4] = {0};
+static const struct Guard guards[] = {{0, 4, lb_code}};
+static const u32 guard_count = 1;
+static const struct Target targets[] = {{10, 0}};
+static const u32 target_count = 1;
+''', encoding='ascii')
+    (tmp_path / 'sp.h').write_text('''
+static const u8 audio_getter[20] = {0};
+static const u8 table_getter[20] = {0};
+''', encoding='ascii')
+    (tmp_path / 'bp.h').write_text('''
+#define REGISTER_WIRE_FORMAT 0
+static const u8 alloc_code[4] = {0};
+static const u8 release_code[4] = {0};
+static const u8 transfer_code[4] = {0};
+static const u8 register_code[4] = {0};
+static const u8 table_code[4] = {0};
+static const u8 payload[64] = {0};
+static const u8 lease_token[16] = {0};
+''', encoding='ascii')
 
     cases = [
         ('resource_voice', ROOT / 'src/looks/native/resource_files.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="res.h"']),
@@ -658,10 +681,15 @@ static const u32 file_count = 1;
         ('usb_command', ROOT / 'src/camera_api/usb_command.c', ['-I', str(tmp_path), '-DPATCH_MANIFEST="uc.h"']),
         ('trust_partition', ROOT / 'src/camera_api/trust_partition.c', ['-I', str(tmp_path), '-DPATCH_MANIFEST="trust_cfg.h"']),
         ('ssh_temporary', ROOT / 'dev/ssh/temporary.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="ssh_tmp.h"']),
+        ('look_bindings', ROOT / 'src/looks/native/look_bindings.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="lb.h"']),
+        ('sound_probe', ROOT / 'src/shutter_sound/native/sound_probe.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="sp.h"']),
+        ('buffer_probe_base', ROOT / 'src/shutter_sound/native/buffer_probe.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="bp.h"']),
+        ('buffer_probe_transfer', ROOT / 'src/shutter_sound/native/buffer_probe.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="bp.h"', '-DBUFFER_TRANSFER']),
+        ('buffer_probe_register', ROOT / 'src/shutter_sound/native/buffer_probe.c', ['-I', str(ROOT / 'src/fl23/native'), '-I', str(tmp_path), '-DPATCH_MANIFEST="bp.h"', '-DBUFFER_TRANSFER', '-DBUFFER_REGISTER']),
     ]
     for label, src, flags in cases:
         done = subprocess.run([
-            clang, '--target=aarch64-none-elf', '-ffreestanding', '-fno-builtin',
+            clang, '--target=aarch64-none-elf', '-ffreestanding', '-fno-builtin', '-mno-outline-atomics',
             '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-unused-const-variable', '-Wno-unused-parameter', '-Werror',
             '-c', str(src), '-o', str(tmp_path / f'{label}.o'), *flags
         ], capture_output=True, text=True, timeout=30)
@@ -2038,6 +2066,244 @@ def test_pass7_runtime_core_archive_wbi_cramfs_lzpt_and_helpers(tmp_path, monkey
     empty_uxc = bytearray(b'uxc\x07\0\0\0\0' + struct.pack('<HHI', 8, 5, 2860 | (2860 << 12)) + b'\xff\xff' * 2860 + b'\0\0\0\0')
     with pytest.raises(ValueError, match='lacks native entries'):
         resources.before_custom(bytes(empty_uxc))
+
+
+def test_pass8_startup_short_circuit_and_ssh_disconnect_and_api_hardening(tmp_path, monkeypatch):
+    import sys
+    import types
+    from desktopapp import startup, sshupdates
+    from looktool import fixedlayout, nativebuild
+
+    # 1. startup.LOG_HOOK checks -r /log/a7c2-start.sh BEFORE reading /proc/udm/upm_bootmode.
+    assert startup.LOG_HOOK.index(b'[ -r /log/a7c2-start.sh ]') < startup.LOG_HOOK.index(b'/proc/udm/upm_bootmode')
+    shell = shutil.which('sh')
+    if os.name == 'posix' and shell:
+        marker = tmp_path / 'bootmode.called'
+        missing = tmp_path / 'absent-start.sh'
+        original = b'#!/bin/sh\n    /usr/bin/bootin.elf &\n'
+        script = (
+            startup.patch_log_hook(original).decode()
+            .replace('/log/a7c2-start.sh', missing.as_posix())
+            .replace('cat /proc/udm/upm_bootmode', f'touch {marker.as_posix()}; printf NORM')
+            .replace('/usr/bin/bootin.elf &', 'echo BOOT_OK')
+        )
+        run = subprocess.run([shell, '-c', script], capture_output=True, text=True, timeout=10)
+        assert run.returncode == 0 and 'BOOT_OK' in run.stdout
+        assert not marker.exists(), 'normal boot must not fork/read upm_bootmode when start script is absent'
+
+    # 2. sshupdates._password_command fails fast when channel closes without exit status.
+    class DroppedChannel:
+        def __init__(self, *, fail_during_send=False):
+            self.closed = fail_during_send
+            self._fail_during_send = fail_during_send
+        def settimeout(self, _t): pass
+        def recv_ready(self): return False
+        def recv_stderr_ready(self): return False
+        def exit_status_ready(self): return False
+        def send_ready(self): return True
+        def send(self, _chunk):
+            self.closed = True
+            return 0
+        def shutdown_write(self):
+            self.closed = True
+
+    class FakeClient:
+        def __init__(self, channel):
+            self._channel = channel
+        def get_host_keys(self):
+            return types.SimpleNamespace(add=lambda *a, **k: None)
+        def load_host_keys(self, _p): pass
+        def set_missing_host_key_policy(self, _p): pass
+        def connect(self, *a, **k): pass
+        def exec_command(self, _cmd, timeout=120):
+            return None, types.SimpleNamespace(channel=self._channel), None
+        def close(self): pass
+
+    fake_paramiko = types.SimpleNamespace(
+        SSHClient=lambda: FakeClient(DroppedChannel(fail_during_send=False)),
+        AutoAddPolicy=lambda: object(),
+    )
+    monkeypatch.setitem(sys.modules, 'paramiko', fake_paramiko)
+    conn = sshupdates.Connection('10.0.0.1', None, None, tmp_path / 'ssh-ws', password='pw')
+    with pytest.raises(RuntimeError, match='closed before camera command exited'):
+        conn._password_command('echo hi')
+
+    fake_paramiko_send = types.SimpleNamespace(
+        SSHClient=lambda: FakeClient(DroppedChannel(fail_during_send=True)),
+        AutoAddPolicy=lambda: object(),
+    )
+    monkeypatch.setitem(sys.modules, 'paramiko', fake_paramiko_send)
+    with pytest.raises(RuntimeError, match='closed while sending command input'):
+        conn._password_command('cat', data=b'payload')
+    monkeypatch.undo()
+
+    # 3. sshupdates.sound_baseline removes temporary staging directory on error.
+    src_base = tmp_path / 'src-base'
+    src_base.mkdir()
+    (src_base / 'marker.txt').write_text('ok', encoding='ascii')
+    out_base = tmp_path / 'out-base'
+    out_base.mkdir()
+    class FailingConn:
+        def read(self, _path, missing=False):
+            raise RuntimeError('link dropped')
+    with pytest.raises(RuntimeError, match='link dropped'):
+        sshupdates.sound_baseline(src_base, out_base, FailingConn())
+    assert list(out_base.iterdir()) == []
+
+    # 4. nativebuild.compile_worker passes -mno-outline-atomics for Sony glibc 2.25 ABI safety.
+    seen_cmd = []
+    def fake_run(cmd, **kwargs):
+        seen_cmd.extend(cmd)
+        return types.SimpleNamespace(returncode=1, stderr='stop')
+    monkeypatch.setattr(nativebuild, 'zig_command', lambda explicit=None: ['zig'])
+    monkeypatch.setattr(nativebuild.subprocess, 'run', fake_run)
+    hdr = tmp_path / 'm.h'; hdr.write_text('\n', encoding='ascii')
+    src_c = tmp_path / 'w.c'; src_c.write_text('\n', encoding='ascii')
+    with pytest.raises(ValueError, match='Native compilation failed'):
+        nativebuild.compile_worker(src_c, hdr, tmp_path / 'w.so')
+    assert '-mno-outline-atomics' in seen_cmd
+    monkeypatch.undo()
+
+    # 5. fixedlayout validates layout invariants without assert.
+    assert fixedlayout.DATA_START + fixedlayout.DATA_BYTES == fixedlayout.REGION_END
+
+    # 6. command.c rejects symlink task/custom.txt/boot_id and overlong custom.txt lines.
+    cc = shutil.which('cc')
+    if os.name == 'posix' and cc:
+        cmd_dir = tmp_path / 'p8-cmd'
+        cmd_dir.mkdir()
+        (cmd_dir / 'p8_cfg.h').write_text(r'''
+#ifdef __APPLE__
+#define st_mtim st_mtimespec
+#ifndef MS_REMOUNT
+#define MS_REMOUNT 32
+#endif
+#ifndef MS_RDONLY
+#define MS_RDONLY 1
+#endif
+#ifndef MS_NOSUID
+#define MS_NOSUID 2
+#endif
+#ifndef MS_NODEV
+#define MS_NODEV 4
+#endif
+#ifndef MS_NOEXEC
+#define MS_NOEXEC 8
+#endif
+#ifndef MS_SYNCHRONOUS
+#define MS_SYNCHRONOUS 16
+#endif
+#ifndef MS_MANDLOCK
+#define MS_MANDLOCK 64
+#endif
+#ifndef MS_NOATIME
+#define MS_NOATIME 1024
+#endif
+#ifndef MS_NODIRATIME
+#define MS_NODIRATIME 2048
+#endif
+#ifndef MS_RELATIME
+#define MS_RELATIME (1UL << 21)
+#endif
+#ifndef ST_NODEV
+#define ST_NODEV 4
+#endif
+#ifndef ST_NOEXEC
+#define ST_NOEXEC 8
+#endif
+#ifndef ST_SYNCHRONOUS
+#define ST_SYNCHRONOUS 16
+#endif
+#ifndef ST_MANDLOCK
+#define ST_MANDLOCK 64
+#endif
+#ifndef ST_NOATIME
+#define ST_NOATIME 1024
+#endif
+#ifndef ST_NODIRATIME
+#define ST_NODIRATIME 2048
+#endif
+#ifndef ST_RELATIME
+#define ST_RELATIME (1UL << 21)
+#endif
+#define mount(s, t, fs, f, d) ((void)(s), (void)(t), (void)(fs), (void)(f), (void)(d), 0)
+#endif
+#define API_FULL_NATIVE 0
+#define API_FIXED_BANK 0
+#define API_MENU_ICONS 0
+static const unsigned slot_mask = 63, photo_available = 0, sound_available = 1, custom_audio_available = 1;
+static const unsigned cp_file_size = 1024U, ap_file_size = 1024U;
+static const struct api_guard look_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard look_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard sound_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard sound_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard custom_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+struct sound_ap_edit {unsigned offset, size; const unsigned char *before, *after, *previous;};
+static const struct sound_ap_edit sound_lifecycle_edits[] = {{0, 1, (const unsigned char[]){0}, (const unsigned char[]){0}, 0}};
+static const unsigned sound_variant_offset = 0;
+static const unsigned char sound_variant_before[] = {0,0,0,0};
+static const unsigned char sound_variant_after[] = {0,0,0,0};
+static const unsigned char sound_front_before[] = {0,0};
+static const unsigned char sound_mechanical_before[] = {0,0};
+static const unsigned table_offset = 0, table_magic = 0, table_layout = 0;
+static const unsigned photo_mask_offset = 0, photo_params_offset = 0;
+static const unsigned label_ids[] = {0x0200ab2d, 0x0200ab2c, 0x0200ab2e, 0x0200ab2f, 0x0200ab30, 0x0200ab31};
+static const char *name_files[] = {"string_english_horizontal.uxc"};
+static const unsigned name_count = 1;
+#define SOUND_GATE_SIZE 20
+static const unsigned sound_table_offset = 0, sound_gate_offset = 0, sound_front_offset = 0, sound_mechanical_offset = 0;
+static const unsigned char sound_tables[][5] = {{0},{0},{0},{0},{0}};
+static const unsigned char sound_gates[][SOUND_GATE_SIZE] = {{0},{0},{0},{0},{0}};
+static const unsigned sound_flags[] = {0, 1, 2, 3, 4};
+static const unsigned sound_states = 5;
+static const unsigned char sound_front[] = {0,0};
+static const unsigned char sound_mechanical[] = {0,0};
+''', encoding='ascii')
+        binary = cmd_dir / 'a7c2-api-p8'
+        done = subprocess.run([
+            cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-const-variable', '-Wno-unused-function', '-Werror',
+            '-I', str(cmd_dir), '-I', str(ROOT / 'src/camera_api'),
+            '-DCAMERA_CONFIG="p8_cfg.h"', '-DCAMERA_API_TEST=1',
+            str(ROOT / 'src/camera_api/command.c'), '-o', str(binary)
+        ], capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, done.stderr
+        root = tmp_path / 'p8-root'
+        for sub in ('proc/sys/kernel/random', 'setting', 'cp', 'usr/lib', 'usr/share/app', 'usr/share/avsystemsound', 'tmp_wbshd'):
+            (root / sub).mkdir(parents=True, exist_ok=True)
+        boot_id_file = root / 'proc/sys/kernel/random/boot_id'
+        boot_id_file.write_text('11111111-2222-3333-4444-555555555555\n', encoding='ascii')
+        (root / 'cp/cpapp-b.bin').write_bytes(bytes(1024))
+        (root / 'usr/lib/appFw.so').write_bytes(bytes(1024))
+        env = dict(os.environ, A7C2_TEST_ROOT=str(root))
+        # Symlink task file must fail cleanly (task-read), not follow symlink.
+        target = tmp_path / 'outside-task'
+        target.write_text('idle 11111111-2222-3333-4444-555555555555 look\n', encoding='ascii')
+        (root / 'setting/a7c2-api.task').symlink_to(target)
+        res = subprocess.run([str(binary), 'task'], env=env, capture_output=True, text=True, timeout=10)
+        assert res.returncode == 1 and '"task-read"' in res.stdout, (res.stdout, res.stderr)
+        (root / 'setting/a7c2-api.task').unlink()
+        # Overlong line in custom.txt must fail audio-config instead of splitting mid-line.
+        custom_txt = root / 'usr/share/avsystemsound/custom.txt'
+        custom_txt.write_text('#' + 'A' * 600 + '\n', encoding='ascii')
+        res2 = subprocess.run([str(binary), 'sound', 'electronic', 'custom'], input=bytes(64), env=env, capture_output=True, timeout=10)
+        assert res2.returncode == 1 and b'"audio-config"' in res2.stdout, (res2.stdout, res2.stderr)
+        # Symlink custom.txt must also fail audio-config.
+        custom_txt.unlink()
+        custom_target = tmp_path / 'outside-custom.txt'
+        custom_target.write_text('', encoding='ascii')
+        custom_txt.symlink_to(custom_target)
+        res3 = subprocess.run([str(binary), 'sound', 'electronic', 'custom'], input=bytes(64), env=env, capture_output=True, timeout=10)
+        assert res3.returncode == 1 and b'"audio-config"' in res3.stdout, (res3.stdout, res3.stderr)
+        custom_txt.unlink()
+        # Symlink boot_id must fail boot-id when task state references it.
+        (root / 'setting/a7c2-api.task').write_text('idle 11111111-2222-3333-4444-555555555555 look\n', encoding='ascii')
+        boot_id_file.unlink()
+        boot_target = tmp_path / 'outside-boot-id'
+        boot_target.write_text('11111111-2222-3333-4444-555555555555\n', encoding='ascii')
+        boot_id_file.symlink_to(boot_target)
+        res4 = subprocess.run([str(binary), 'task'], env=env, capture_output=True, text=True, timeout=10)
+        assert res4.returncode == 1 and '"boot-id"' in res4.stdout, (res4.stdout, res4.stderr)
+
 
 
 

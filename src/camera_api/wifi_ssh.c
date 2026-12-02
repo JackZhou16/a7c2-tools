@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -90,6 +91,23 @@ static void cleanup_session_dir(void) {
     unlink(STATE_ROOT "/a7c2-ssh-boot/dropbear.pid");
     rmdir(STATE_ROOT "/a7c2-ssh-boot");
 }
+static int reap_child(pid_t *child) {
+    if(*child<=0)return 0;
+    pid_t w=waitpid(*child,NULL,WNOHANG);
+    if(w==*child||(w<0&&errno==ECHILD)){
+        *child=0;
+        cleanup_session_dir();
+        return 1;
+    }
+    return 0;
+}
+static void detach_daemon(void) {
+    (void)setsid();
+    if(chdir("/")){/* best-effort root cwd */}
+    struct rlimit rl={.rlim_cur=1024,.rlim_max=1024};
+    if(getrlimit(RLIMIT_NOFILE,&rl)||rl.rlim_cur>1024)rl.rlim_cur=1024;
+    for(rlim_t fd=3;fd<rl.rlim_cur;fd++)close((int)fd);
+}
 static void stop_service(pid_t *child) {
     if(*child<=0)return;
     pid_t pid=*child;
@@ -103,6 +121,7 @@ static void stop_service(pid_t *child) {
 }
 #ifndef WIFI_SSH_TEST
 int main(void) {
+    detach_daemon();
     int lock=open(STATE_ROOT "/a7c2-wifi-ssh.lock",O_CREAT|O_RDWR|O_NOFOLLOW|O_CLOEXEC,0600);
     if(lock<0||flock(lock,LOCK_EX|LOCK_NB)){if(lock>=0)close(lock);return 1;}
     if(open_wake_pipe()){close(lock);return 2;}
@@ -118,7 +137,7 @@ int main(void) {
     signal(SIGPIPE,SIG_IGN);
     pid_t child=0;char active[INET_ADDRSTRLEN]={0};
     while(!quitting) {
-        if(child_changed){child_changed=0;drain_wake();if(child>0){pid_t w=waitpid(child,NULL,WNOHANG);if(w==child||(w<0&&errno==ECHILD))child=0;}}
+        if(child_changed){child_changed=0;drain_wake();reap_child(&child);}
         char ready[INET_ADDRSTRLEN];wifi_address(ready,sizeof(ready));
         if(strcmp(ready,active)) {
             stop_service(&child);snprintf(active,sizeof(active),"%s",ready);
@@ -141,7 +160,7 @@ int main(void) {
             }
         }
         if(quitting)break;
-        if(child>0){pid_t w=waitpid(child,NULL,WNOHANG);if(w==child||(w<0&&errno==ECHILD))child=0;}
+        reap_child(&child);
         struct pollfd fds[2]={{.fd=fd,.events=POLLIN},{.fd=wake_pipe[0],.events=POLLIN}};
         int pr=poll(fds,2,-1);
         if(pr<0){if(errno==EINTR)continue;break;}

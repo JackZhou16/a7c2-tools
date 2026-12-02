@@ -160,6 +160,6 @@ __attribute__((visibility("default"))) void _init(void) {
  }
  else if(!result.status){i64 state=pf_mount();result.readonly=state==0?0:state==1?-16:state;}
  for(u32 i=0;i<pf_count;i++)cl(handles[i]);
- i64 out=op("/tmp/jiritsu/portrait.result",0x241);
+ i64 out=op("/tmp/jiritsu/portrait.result",0x88241);
  if(out>=0){write_all(out,&result,sizeof(result));sc(82,out,0,0,0,0,0);cl(out);}
 }

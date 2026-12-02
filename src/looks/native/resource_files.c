@@ -56,18 +56,26 @@ static i64 mount_state(int ro) {
     return count==1?0:-22;
 }
 static i64 remount(int ro) {i64 v=sc(40,0,(i64)"/usr",0,0xc30UL+(ro?1:0),0,0);return v?v:mount_state(ro);}
+static i64 pread_exact(i64 fd,void *data,u32 size,u64 offset) {
+    u32 done=0,retries=0;
+    while(done<size) {
+        i64 n=sc(67,fd,(i64)((u8*)data+done),size-done,offset+done,0,0);
+        if(n==-4&&retries++<3)continue;
+        if(n<=0||(u64)n>size-done)return n<0?n:-5;
+        done+=(u32)n;
+    }
+    return 0;
+}
 static i64 check_guards(void) {
-    i64 fd=op("/proc/self/mem",0);if(fd<0)return fd;i64 v=0;
+    i64 fd=op("/proc/self/mem",0x80000);if(fd<0)return fd;i64 v=0;
     for(u32 i=0;i<guard_count&&!v;i++) {
         if(guards[i].size>sizeof(buffer)){v=-22;break;}
-        i64 n=sc(67,fd,(i64)buffer,guards[i].size,report.base+guards[i].offset,0,0);
-        if(n!=(i64)guards[i].size||!equal(buffer,guards[i].bytes,guards[i].size))v=-84;
+        if(pread_exact(fd,buffer,guards[i].size,report.base+guards[i].offset)||!equal(buffer,guards[i].bytes,guards[i].size))v=-84;
     }
 #ifdef RESOURCE_PORTRAIT
     if(!v&&req.mode) {
         u32 value=0;
-        i64 n=sc(67,fd,(i64)&value,4,report.base+0x7e732b8,0,0);
-        if(n!=4||value!=1)v=-84;
+        if(pread_exact(fd,&value,4,report.base+0x7e732b8)||value!=1)v=-84;
     }
 #endif
     close_fd(&fd);return v;
@@ -149,6 +157,6 @@ __attribute__((visibility("default"))) void _init(void) {
         }
     }
     out.readonly=rw?remount(1):mount_state(1);if(out.readonly&&!out.status)out.status=out.readonly;
-    i64 fd=op("/tmp/jiritsu/a7c2.runtime.result",0x241);
+    i64 fd=op("/tmp/jiritsu/a7c2.runtime.result",0x88241);
     if(fd>=0){write_all(fd,&out,sizeof(out));sc(82,fd,0,0,0,0,0);cl(fd);}
 }

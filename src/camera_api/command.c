@@ -75,15 +75,31 @@ static int writable(int index) {
         if(mount(NULL,p,NULL,MS_REMOUNT|flags,NULL))return bad("mount-rw");remounted[index]=1;
     }return 0;
 }
+static int sync_dir_path(const char *suffix) {
+    char p[640];path(p,sizeof(p),suffix);
+    int fd=open(p,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if(fd<0)return -1;
+    int ok=fsync(fd);
+    if(close(fd))ok=-1;
+    return ok;
+}
 static int restore_mounts(void) {
-    int result=0;for(int i=2;i>=0;i--)if(remounted[i]){char p[640];path(p,sizeof(p),mounts[i]);if(mount(NULL,p,NULL,MS_REMOUNT|MS_RDONLY|mount_flags[i],NULL))result=bad("mount-ro");else remounted[i]=0;}return result;
+    int result=0;for(int i=2;i>=0;i--)if(remounted[i]){
+        char p[640];path(p,sizeof(p),mounts[i]);
+        (void)sync_dir_path(mounts[i]);
+        if(i==2)(void)sync_dir_path("/usr/share/app");
+        if(mount(NULL,p,NULL,MS_REMOUNT|MS_RDONLY|mount_flags[i],NULL))result=bad("mount-ro");
+        else remounted[i]=0;
+    }return result;
 }
 static int input(unsigned char *out,size_t capacity,size_t *size) {
     *size=0;while(*size<capacity){ssize_t n=read(0,out+*size,capacity-*size);if(n<0&&errno==EINTR)continue;if(n<0)return bad("input");if(!n)return 0;*size+=n;}
     unsigned char extra;ssize_t n;do{n=read(0,&extra,1);}while(n<0&&errno==EINTR);return n?bad("input-size"):0;
 }
 static int boot_id(char *id) {
-    char p[640];path(p,sizeof(p),"/proc/sys/kernel/random/boot_id");FILE *f=fopen(p,"r");if(!f)return bad("boot-id");
+    char p[640];path(p,sizeof(p),"/proc/sys/kernel/random/boot_id");
+    int fd=open(p,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return bad("boot-id");
+    FILE *f=fdopen(fd,"r");if(!f){close(fd);return bad("boot-id");}
     int ok=fgets(id,40,f)!=NULL;fclose(f);if(!ok)return bad("boot-id");
     id[strcspn(id,"\r\n")]=0;size_t len=strlen(id);
     if(len<8||strcspn(id," \t")!=len)return bad("boot-id");
@@ -101,7 +117,12 @@ static int save_state(const char *state,const char *operation) {
     return sync_setting_dir("task-directory","task-sync");
 }
 static int read_state(char *state,char *id,char *operation) {
-    char p[640];path(p,sizeof(p),"/setting/a7c2-api.task");FILE *f=fopen(p,"r");if(!f){if(errno==ENOENT)return 0;return bad("task-read");}
+    char p[640];path(p,sizeof(p),"/setting/a7c2-api.task");
+    int fd=open(p,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0){if(errno==ENOENT)return 0;return bad("task-read");}
+    struct stat st;
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<0||st.st_size>256){close(fd);return bad("task-read");}
+    FILE *f=fdopen(fd,"r");if(!f){close(fd);return bad("task-read");}
     int n=fscanf(f,"%31s %39s %31s",state,id,operation);fclose(f);return n==3?1:bad("task-read");
 }
 static int state_snapshot(char *state,char *op,int *restarted) {
@@ -181,6 +202,7 @@ static int space_for(int index,unsigned bytes,unsigned blocks,unsigned files) {
     if(s.f_bavail<needed||(s.f_files&&s.f_favail<files))return bad("no-space");return 0;
 }
 static int install_look(int slot,const char *name,const unsigned char *data,size_t input_size) {
+    (void)data;(void)input_size;
 #if API_FIXED_BANK
     if(writable(1)||writable(2)||fixed_install(slot))return -1;
     for(unsigned i=0;i<name_count;i++)if(name_file(name_files[i],slot,name,1))return -1;
@@ -259,8 +281,14 @@ static void mechanical_variants(struct audio_row *rows){
     for(unsigned kind=10;kind<=15;kind++)rows[kind-1]=rows[kind<=12?1:0];
 }
 static int audio_config(struct audio_row *rows) {
-    char p[640],line[512];path(p,sizeof(p),"/usr/share/avsystemsound/custom.txt");FILE *f=fopen(p,"r");if(!f)return errno==ENOENT?0:bad("audio-config");
+    char p[640],line[512];path(p,sizeof(p),"/usr/share/avsystemsound/custom.txt");
+    int fd=open(p,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0)return errno==ENOENT?0:bad("audio-config");
+    struct stat st;
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<0||st.st_size>16384){close(fd);return bad("audio-config");}
+    FILE *f=fdopen(fd,"r");if(!f){close(fd);return bad("audio-config");}
     while(fgets(line,sizeof(line),f)) {
+        if(!strchr(line,'\n')&&!feof(f)){fclose(f);return bad("audio-config");}
         if(strncmp(line,"CUSTOM,",7))continue;unsigned kind,size,offset;char name[64];
         if(sscanf(line,"CUSTOM,0x%X,APP,%63[^,],0x%X,0x%X,",&kind,name,&size,&offset)!=4||!audio_kind(kind)||!size||size>51200||offset>51200-size||size%64||offset%64){fclose(f);return bad("audio-config");}
         unsigned file;for(file=0;file<3;file++)if(!strcmp(name,audio_names[file]))break;
