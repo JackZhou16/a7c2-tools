@@ -54,7 +54,9 @@ static int fixed_prepare(int slot,const unsigned char *data,size_t input_size){
     if(fd<0)return bad("cp-open");
     if(fstat(fd,&fixed_source)||!S_ISREG(fixed_source.st_mode)||fixed_source.st_nlink!=1||
        fixed_source.st_size!=cp_file_size){bad("fixed-source-file");goto done;}
-    if(fixed_read(fd,&fixed_before)||full_entry(fd,fixed_before+X_BASIS,data,input_size,&entry,&kind,&length))goto done;
+    if(fixed_read(fd,&fixed_before))goto done;
+    if(slot<1||(unsigned)slot>get32(fixed_before+4)){bad("fixed-slot");goto done;}
+    if(full_entry(fd,fixed_before+X_BASIS,data,input_size,&entry,&kind,&length))goto done;
     fixed_after=malloc(FIXED_BYTES);if(!fixed_after){bad("memory");goto done;}
     memcpy(fixed_after,fixed_before,FIXED_BYTES);
     unsigned at=X_SLOTS+((unsigned)slot-1)*X_STRIDE,rec=at+X_RECORD;

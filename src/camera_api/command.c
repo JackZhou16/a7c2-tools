@@ -33,6 +33,9 @@ static int remounted[3];
 static unsigned long mount_flags[3];
 static int bad(const char *why){error=why;return -1;}
 static int protect_transaction(void){
+    /* Detach from Dropbear's process group so a Wi-Fi drop cannot SIGKILL an
+       active /cp or /usr write transaction via kill(-dropbear_pid, SIGKILL). */
+    (void)setpgid(0,0);
     struct sigaction action={.sa_handler=SIG_IGN};sigemptyset(&action.sa_mask);
     if(sigaction(SIGHUP,&action,NULL)||sigaction(SIGINT,&action,NULL)||
        sigaction(SIGTERM,&action,NULL)||sigaction(SIGPIPE,&action,NULL))
@@ -130,7 +133,7 @@ static int name_file(const char *filename,int slot,const char *name,int writing)
     if(fd<0)return bad("name-open");int result=-1;unsigned char header[16],pointer[2],tag[4];struct stat s;
     if(transfer(fd,header,16,0,0)||fstat(fd,&s))goto done;
     unsigned count=get32(header+12)&0x1fff;off_t base=(16+count*2+3)&~3;
-    if(memcmp(header,"uxc\7\0\0\0\0",8)||header[8]!=8||header[9]||header[10]!=5||header[11]||count!=2866||s.st_size%4||s.st_size<base){bad("name-layout");goto done;}
+    if(memcmp(header,"uxc\7\0\0\0\0",8)||header[8]!=8||header[9]||header[10]!=5||header[11]||count!=2866||!S_ISREG(s.st_mode)||s.st_size%4||s.st_size<base){bad("name-layout");goto done;}
     unsigned rid=label_ids[slot-1];off_t index=16+2*((rid&0xffffff)-0xa000);
     if(transfer(fd,pointer,2,index,0))goto done;
     unsigned ptr=pointer[0]|((unsigned)pointer[1]<<8);
@@ -144,7 +147,8 @@ static int name_file(const char *filename,int slot,const char *name,int writing)
     if(available&&transfer(fd,existing,available,text,0))goto done;
     unsigned char *end=memchr(existing,0,available);
     if(end&&(size_t)(end-existing)==strlen(name)&&!memcmp(existing,name,strlen(name))){result=0;goto done;}
-    unsigned next=(s.st_size-base)/4;if(next>=65535){bad("name-space");goto done;}
+    uint64_t next64=(uint64_t)(s.st_size-base)/4;if(next64>=65535){bad("name-space");goto done;}
+    unsigned next=(unsigned)next64;
     if(writing){
         unsigned char record[72]={0};put32(record,0x1e000000|(rid&0xffffff));memcpy(record+4,name,strlen(name));size_t size=(4+strlen(name)+1+3)&~3;
         pointer[0]=next&255;pointer[1]=next>>8;
@@ -161,7 +165,7 @@ static int cp_open(void){char p[640];path(p,sizeof(p),"/cp/cpapp-b.bin");return 
 static int check_file(const char *suffix,unsigned expected,const struct api_guard *guards,size_t count) {
     char p[640];path(p,sizeof(p),suffix);int fd=open(p,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return bad("layout-open");
     struct stat s;unsigned char data[256];int result=-1;
-    if(fstat(fd,&s)||s.st_size!=expected){bad("layout-size");goto done;}
+    if(fstat(fd,&s)||!S_ISREG(s.st_mode)||s.st_size!=expected){bad("layout-size");goto done;}
     for(size_t i=0;i<count;i++)for(unsigned at=0;at<guards[i].size;){
         unsigned n=guards[i].size-at;if(n>sizeof(data))n=sizeof(data);
         if(transfer(fd,data,n,guards[i].offset+at,0))goto done;
@@ -297,6 +301,7 @@ static int install_audio(int selection,unsigned char *audio,size_t length,struct
     return publish_audio_config(rows);
 }
 static int reset_audio(int selection,struct audio_row *rows){
+    (void)rows;
     if(selection!=3)return bad("arguments");
     if(writable(2)||publish_audio_config((struct audio_row[AUDIO_ROWS]){{0}})||writable(1))return -1;
     int fd=cp_open();if(fd<0)return bad("cp-open");
@@ -374,7 +379,7 @@ int main(int argc,char **argv) {
 #define CHECK_FILE(file,bytes,rows) check_file(file,bytes,rows,sizeof(rows)/sizeof(rows[0]))
     int checked=is_look?(CHECK_FILE("/cp/cpapp-b.bin",cp_file_size,look_cp_guards)||CHECK_FILE("/usr/lib/appFw.so",ap_file_size,look_ap_guards)):
         (CHECK_FILE("/cp/cpapp-b.bin",cp_file_size,sound_cp_guards)||CHECK_FILE("/usr/lib/appFw.so",ap_file_size,sound_ap_guards));
-    if(!checked&&!is_look){char cp[640];path(cp,sizeof(cp),"/cp/cpapp-b.bin");int fd=open(cp,O_RDONLY);
+    if(!checked&&!is_look){char cp[640];path(cp,sizeof(cp),"/cp/cpapp-b.bin");int fd=open(cp,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
         if(fd<0)checked=bad("cp-open");else{checked=sound_current(fd)<0;close(fd);}}
     if(!checked&&custom)checked=CHECK_FILE("/usr/lib/appFw.so",ap_file_size,custom_ap_guards);
     if(!checked&&!is_look&&custom_audio_available)checked=sound_shutdown_fix(0);
@@ -387,6 +392,8 @@ int main(int argc,char **argv) {
     unsigned journal_bytes=icon_masks?200000:(custom||reset_sound)?110000:1024;
 #if API_FIXED_BANK
     if(is_look)journal_bytes+=FIXED_BYTES+32768;
+#elif API_FULL_NATIVE
+    if(is_look)journal_bytes+=F_CAPACITY+8192;
 #endif
     if(checked||(is_look&&icons_prepare((unsigned)slot))||
         space_for(0,journal_bytes,2,(icon_masks||(API_FIXED_BANK&&is_look))?2:1)||
@@ -427,9 +434,8 @@ operation_done:
             error=rollback?"rollback-incomplete":saved;
         }
     }
-    if(!result&&!undo_active)rmdir(p);
 cleanup: {
-    int release=(undo_active&&(!result||undo_rolled_back))||pre_write;
+    int release=(!result||(undo_active&&undo_rolled_back))||pre_write;
     undo_close();undo_closed=1;
 #if API_FIXED_BANK
     fixed_close();

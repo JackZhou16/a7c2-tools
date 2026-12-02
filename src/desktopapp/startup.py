@@ -4,7 +4,7 @@ from pathlib import Path
 LOG_SCRIPT='/log/a7c2-start.sh'
 VENDOR_BOOT=b'    /usr/bin/bootin.elf &\n'
 LOG_HOOK=b'''    if [ "$(cat /proc/udm/upm_bootmode 2>/dev/null)" = NORM ] && [ -r /log/a7c2-start.sh ]; then
-        /bin/busybox sh /log/a7c2-start.sh || :
+        </dev/null /bin/busybox sh /log/a7c2-start.sh || :
     fi
 '''
 

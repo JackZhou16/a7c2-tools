@@ -98,8 +98,9 @@ class SonySenserDevice(PmcaSenserDevice):
                 raise SenserProtocolError('Wrong senser sequence or function: expected_sequence=%d actual_sequence=%d '
                     'expected_pfunc=%#x actual_pfunc=%#x declared_bytes=%d'%(
                     self._sequence,header.sequence,pFunc,header.pFunc,header.size))
-            outData.write(d[self.SenserPacketHeader.size:])
-            done=l
+            first_payload=d[self.SenserPacketHeader.size:]
+            outData.write(first_payload)
+            done=len(first_payload)
             dataLen=min(header.size,self.SenserMaxSize)
             chunkLen=self.SenserChunkSize-minSize
             while done<dataLen:
@@ -400,8 +401,10 @@ class Session:
             print('认证后相机未进入服务模式（期间出现的 Sony USB 身份：%s）。'%('、'.join(seen) or '无'),flush=True)
             if attempt==SERVICE_ATTEMPTS:
                 raise RuntimeError('服務身份未出現；若是第一次，請依文件安裝0336驅動（已嘗試 %d 次）'%attempt)
-            if _wait_for(0x0e8a,60,seen) is None:
+            returned=_wait_for(0x0e8a,60,seen)
+            if returned is None:
                 raise RuntimeError('服務身份未出現，相機也未回到普通 USB；請在相機選擇「影像傳輸（MSC）」後重新連接')
+            usb.util.dispose_resources(returned)
             _service_exit=time.monotonic()
             print('相机已回到普通 USB，冷却后自动重试（第 %d/%d 次）。'%(attempt+1,SERVICE_ATTEMPTS),flush=True)
         time.sleep(2)

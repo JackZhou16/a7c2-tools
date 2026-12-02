@@ -20,7 +20,8 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 7. `d39c1b9` — Harden AArch64 native workers, atomic audio readback, API guards and sound reset interop *(Pass 2)*
 8. `ef1f5b7` — Harden image parsers, USB temp guards, AArch64 workers, DCP tone and UI scroll *(Pass 3)*
 9. `df1195b` — Deepen on-camera API durability, signal/FD/close hygiene, daemon kill fallback, and SSH/API client resilience *(Pass 4)*
-10. *(Pass 5 commit)* — Harden audio codec, macOS icon/auth/backup flows, FDAT/FilePart bounds, lock/store cleanup, and imagebank parsing
+10. `6e80209` — Harden audio codec, macOS icons/auth, backup ZIPs, FDAT/FilePart and store cleanup *(Pass 5)*
+11. *(Pass 6 & 7)* — Harden `BODYDATA.DAT` composition/ext2/FAT/SquashFS/signing, boot scripts, `wifi-ssh` tmpfs cleanup, `a7c2-api` process-group/FD/gamma isolation, FL23 `photofull`/`fixedbank` gamma refresh, cross-namespace `api`/`trust` protection, checkpoints, and `fwtool` WBI/CramFS/LZPT bounds
 
 ---
 
@@ -135,6 +136,44 @@ Fetched and audited all 89 upstream issues + 173 comments on 2026-12-01. Key sta
   - `imagebank.py`: Added full bounds validation in `inspect()` (raising `ValueError` instead of raw `struct.error`), guarded empty `records` in `add()`, and validated window lengths and bounds in `apply()`.
 - **Tests (Pass 5)**: `dev/desktop/test_camera_api_stability.py` expanded to **39/39 passed**, `dev/desktop/test_macadmin.py` **23/23 passed**, `dev/desktop/test_wifi_ssh.py` **6/6 passed**, and full offline regression suite **160 passed, 0 failed**.
 
+### 3.7 Pass 6 Deep Hardening — `BODYDATA.DAT` Modification Pipeline, Ext2/FAT/SquashFS Integrity & Daemon/API Isolation
+- **Ext2 image editing & readback integrity (`dev/firmware/edit_ext2.py`, `src/desktopapp/imageedit.py`)**:
+  - `edit_ext2.py`: Catches silent exit-0 `debugfs` stderr errors (ignoring only the version banner), handles Windows `cd` failures cleanly using `PurePosixPath`, sets explicit `0755`/`0:0` on newly created directories (`/lib/a7c2-tools`, `/lib/a7c2-tools/ssh`, `/share/avsystemsound`), and verifies post-edit `stat` kind/size/mode/uid/gid for every created directory and modified/added file.
+  - `imageedit.py`: Records original `(mode, uid, gid)` before editing ext2 images and verifies exact preserved/requested permissions, ownership, and created directories during independent `ext2.readExt2` readback; bounds `total_sectors * sector <= image_size` in `fat_cp()`.
+- **`BODYDATA.DAT` composition, signing & recovery (`src/desktopapp/firmwarelocal.py`, `firmwaresign.py`, `firmwarefactory.py`, `firmwarespace.py`, `dev/firmware/build.py`)**:
+  - `firmwarelocal.py`: Extracts horizontal icon banks (`image_0{0,1,2}_32_IPSX.uxc`) whenever `features['custom_looks']` is enabled (fixing missing horizontal icon baselines on 6-neutral-slot custom-look builds); validates required official files upfront; bounds & re-parses BK4 checksums in `patch_defaults()`; computes streamed equal-length sizes in `rewrite_sum()`; validates exact FDAT prefix/firmware EOF bounds, `fsync`s `candidate.FDAT.UNSIGNED.bin`, and reads back unchanged FDAT header + embedded updater filesystem bytes against the decoded official source.
+  - `firmwaresign.py`: Calls `dat.readDat()` upfront to reject corrupt `DATV`/`PROV`/`UDID` before encrypting, verifies streamed encrypted byte count matches `encrypted_size` and `plaintext_size`, and `fsync`s the signed output.
+  - `firmwarefactory.py`: `fsync`s output, validates `fdat.readFdat()`, and verifies offset-0 byte equality against the official 2.01 FDAT.
+  - `firmwarespace.py`: Rejects ext2 superblocks with `reserved > blocks`, `free_blocks > blocks`, or `free_inodes > inodes`.
+  - `dev/firmware/build.py`: Updated stale `--update-version` default from `'3.01'` to `desktopapp.VERSION` (`'3.11'`).
+- **On-camera transaction/daemon isolation & boot scripts (`src/camera_api/command.c`, `look_undo.h`, `look_readback.h`, `wifi_ssh.c`, `trust_partition.c`, `src/desktopapp/sshboot.py`, `startup.py`)**:
+  - `command.c:protect_transaction()` calls `(void)setpgid(0, 0)` so a Wi-Fi disconnect causing `wifi-ssh` to `kill(-dropbear_pid, SIGKILL)` can **never** kill an active `/cp` or `/usr` write transaction mid-commit; removed premature `rmdir(p)` before `restore_mounts()`; added `O_NOFOLLOW|O_CLOEXEC` uniformly across `command.c`, `look_undo.h`, and `look_readback.h`; guarded `name_file()` 64-bit index arithmetic; deduplicated duplicated FDs per file in `look_undo.h:undo_record()` (cutting peak open FDs during a 68-file+4-icon update from 153 to ≤73).
+  - `wifi_ssh.c:stop_service()` (and `main()` exit) cleans up `/tmp_wbshd/a7c2-ssh-boot/*` and removes the session dir so stopping Wi-Fi doesn't leak Dropbear + keys in `/tmp_wbshd` RAM tmpfs.
+  - `sshboot.py`: Unlinks stale `$session/hostkey` and `$session/password.hash` before copying and applies `chmod 600 "$session/authorized_keys"`.
+  - `startup.py`: Redirects stdin from `</dev/null` for `/log/a7c2-start.sh`.
+  - `trust_partition.c`: Uses Linux AArch64 `O_CLOEXEC` (`0x80000`) on `TRUST_DEVICE`/`mountinfo` and `O_NOFOLLOW|O_CLOEXEC` (`0x88241`) on `TRUST_CHUNK`/`TRUST_RESULT`.
+- **Updater partition (`/dev/nflasha1`) & non-`assert` safety (`dev/firmware/embed_updater.py`, `src/desktopapp/updaterimage.py`, `dev/firmware/trust_image.py`, `src/looks/looktool/photofull.py`)**:
+  - Hardened FAT12 bounds, `0xff7` bad-cluster checks, directory/regular-file attribute checks, `0x00` end-of-dir sentinel handling, EOC termination checks, and SquashFS `fragment_map` bounds/cycle checks; replaced `assert` safety invariants with explicit `ValueError` so `python -O` cannot strip them.
+- **Resolved pre-existing test drift (`dev/desktop/test_firmware_boot.py`, `dev/desktop/test_ssh_updates.py`)**: Updated stale assertions to match current `startup.patch_log_hook` composition and `VERSION = '3.11'`.
+- **Tests (Pass 6)**: `py_compile` passed across all modified Python files; combined offline regression suite (31 test files including host-compiled C harnesses with `-std=c11 -Wall -Wextra -Werror` and all 12 freestanding AArch64 worker builds via `clang --target=aarch64-none-elf -ffreestanding -Werror`) passed **281 passed, 4 skipped, 0 failed**.
+
+### 3.8 Pass 7 Deep Hardening — Dense Edit Gamma Endpoints, FL23 Gamma Sync, Cross-Namespace Isolation, Checkpoints & `fwtool` Infinite-Loop Fixes
+- **Dense Edit Gamma zero-endpoint black-preview/JPEG guard (`src/camera_api/full_look.h`, `src/looks/looktool/editrecipe.py`, `photobasis.py`)**:
+  - `editrecipe.parameters()` and `full_look.h` (`full_edit_valid()` + `full_curve()`) now reject all-zero dense Edit Gamma curves (`gamma_7806_y[-1] == 0`), closing a gap where `endpoint = max(native_top, 0)` stayed positive while all 128 curve ordinates became `0`. Replaced `assert` invariants in `editrecipe.py` and `photobasis.py` with explicit `ValueError`.
+- **On-camera `a7c2-api` bounds & `/setting` space budget (`src/camera_api/command.c`, `fixed_look.h`, `look_icons.h`)**:
+  - Added `F_CAPACITY + 8192` to `journal_bytes` when `API_FULL_NATIVE && !API_FIXED_BANK` so `/setting` preflight accounts for full-native ~94 KiB undo journals; added `S_ISREG` checks in `name_file()`/`check_file()`, `slot` upper-bound check in `fixed_prepare()`, and `slot` 1..6 guard in `i_one()`.
+- **FL23 Gamma table sync & runtime USB/core resilience (`src/camera_runtime/compat.py`, `core.py`, `transport.py`)**:
+  - `compat.plan()` now refreshes `photofull` and `fixedbank` Gamma tables alongside `photoio` so FL23 updates never desync native Gamma rows on full-native or fixed-bank CP images.
+  - `core.backup_records()` skips `b'BK4\0'` at offset `< 12` (fixing negative slice wrap); `core.save_json()` unlinks `.tmp` on failure.
+  - `transport.py` disposes the temporary `0x0e8a` USB handle returned on retry and tracks exact `len(first_payload)` in `SonySenserDevice._exchange()`.
+- **Cross-namespace `/tmp/jiritsu/` protection & atomic checkpoints (`src/looks/looktool/requestcleanup.py`, `src/shutter_sound/replacement.py`, `src/looks/looktool/checkpoint.py`, `resources.py`)**:
+  - Excluded `a7c2.trust.*` from auto-deletion and made both `requestcleanup.supersede_temporary()` and `replacement.prepare_current()` refuse to run when unresolved `a7c2.api.*` or `a7c2.trust.*` files exist; `replacement.prepare_current()` also checks `/etc/ld.so.preload`.
+  - `checkpoint.py` rejects duplicate ZIP entries, cleans up `.new` on failed `write()`, and uses atomic verified `fsync` temp copy in `copy()`. `resources.before_custom()` guards empty native tables and out-of-range extents.
+- **Offline packaging cleanup, API/helper checks & `fwtool` parser bounds (`firmwarearchive.py`, `firmwarewbi.py`, `cameraapi.py`, `iconprotocol.py`, `official.py`, `macos_media.py`, `fwtool/sony/{wbi.py,dat.py}`, `fwtool/archive/{cramfs.py,lzpt.py}`)**:
+  - `firmwarearchive.replace_members()` and `firmwarewbi.invalidate_packaged_wbi()` unlink newly created outputs if write/readback fails; `cameraapi.call()` validates JSON object on fallback `execute()`; `iconprotocol.pack()` rejects empty downscaled masks upfront; `official.py` guards `current.json` path traversal and verifies extracted byte counts; `macos_media.py` resolves paths and enforces a 30s `diskutil` timeout; `wbi.py` fixes 100% CPU infinite loops on `sectorSize == 0` or EOF; `dat.py` guards 32-bit chunk sizes; `cramfs.py` and `lzpt.py` add truncation/bounds/cycle/zero-progress guards.
+- **Tests (Pass 7)**: `py_compile` passed across all modified Python files; combined 35-file offline regression suite (including host-compiled C harnesses with `-std=c11 -Wall -Wextra -Werror` and all 12 freestanding AArch64 worker builds via `clang --target=aarch64-none-elf -ffreestanding -Werror`) passed **357 passed, 2 skipped, 0 failed**.
+
+
 ---
 
 ## 4. High-Priority Next Steps for the Next AI / Maintainer
@@ -173,9 +212,6 @@ These were identified by static audit of `src/looks/looktool/fixedbankcode.py` a
 - **#80 (macOS packaging part)**: Provision `r5fit/data/inputs.npz`, `r5fit/data/context.npz`, and `src/looks/assets/cube-dcp-base.dcp` in macOS CI / build machine (not checked into Git) + add a CI parity check against Windows (`dcpexport._tone()` monochrome/high-contrast fallback is already fixed in Pass 3).
 - **#63**: Investigate fast-shutter (< 1/8s) electronic shutter sound fallback in CP sound routing.
 - **#83 (UI smoke confirmation)**: Verify the Pass 3 `SetMinimumSize` + scroll `pageBody` geometry refresh fix in a live PySide6 / macOS run (`dev/desktop/install_guide_smoke.py` + adding 4–6 custom looks).
-- **Pre-existing upstream test mismatches**:
-  - `dev/desktop/test_firmware_boot.py:83` (`test_ssh_only_adds_async_dispatch_after_vendor_boot`) fails because `sshboot.patch_startup` also invokes `startup.patch_log_hook` (while `test_log_startup.py` passes).
-  - `dev/desktop/test_ssh_updates.py:79` (`test_version_restore_requires_exact_native_version_file_and_is_explicit`) hardcodes `b'\x01\x03'` (`3.01`) while `desktopapp.VERSION` is `3.11` (`b'\x11\x03'`).
 
 ---
 

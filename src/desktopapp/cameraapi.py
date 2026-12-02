@@ -83,6 +83,7 @@ def call(connection,operation,*arguments,payload=None):
     command=' '.join(shlex.quote(str(v)) for v in (COMMAND,operation,*arguments))
     response=(connection.execute_api(command,payload) if hasattr(connection,'execute_api') else
               json.loads(connection.execute(command,payload).decode('utf-8')))
+    if not isinstance(response,dict):raise RuntimeError('Camera command did not return a JSON object')
     if (operation=='look' or operation=='task' and response.get('operation')=='look'):
         if response.get('state')=='pending_reload':
             response.update(reload_required=True,restart_method='battery_removal',

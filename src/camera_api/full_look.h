@@ -29,7 +29,7 @@ static int full_edit_valid(const unsigned char *wire){
     if(memcmp(base,fit,24)||memcmp(base+216,fit+216,60))return bad("full-edit-common");
     for(int k=0;k<2;k++){
         const unsigned char *q=k?fit:base;const unsigned char *gamma=q+292;
-        if(get32(gamma))return bad("full-edit-gamma");
+        if(get32(gamma)||!get32(gamma+127*4))return bad("full-edit-gamma");
         for(int i=0;i<128;i++){uint32_t y=get32(gamma+i*4);if(y>0x3ffffU||(i&&y<get32(gamma+(i-1)*4)))return bad("full-edit-gamma");if(k&&(y&1))return bad("full-edit-gamma-precision");}
     }
     for(int i=4;i<8;i++){int v=get16(fit+276+i*2);if(v<0||v>2046||(v&1))return bad("full-edit-cc1-precision");}
@@ -70,7 +70,7 @@ static int full_curve(unsigned char *record,const unsigned char *edit,const int 
     if(edit){
         const unsigned char *axis=edit+80,*y=edit+1688;
         for(int i=0;i<128;i++){uint32_t x=(i==127?nodes[128]:nodes[i])*32U;if(get32(axis+i*4)!=x)return bad("full-native-axis");put32(record+i*4,get32(y+i*4)/2U);}
-        uint32_t last=get32(record+127*4);if(last>top)top=last;put32(record+128*4,top);
+        uint32_t last=get32(record+127*4);if(!last)return bad("full-native-endpoint");if(last>top)top=last;put32(record+128*4,top);
     }else if(tone){
         for(int i=0;i<129;i++){
             int64_t y=get32(record+i*4),x=(y<<12)/old_top,v=4096-x;

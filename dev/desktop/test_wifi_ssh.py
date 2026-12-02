@@ -156,6 +156,50 @@ def test_exited_child_wakes_poll_and_is_reaped_immediately(wifi_harness):
 def test_boot_script_unlinks_stale_dropbear_and_authorized_keys():
     lines = sshboot.BOOT.splitlines()
     rm_idx = next(i for i, line in enumerate(lines)
-                  if 'rm -f' in line and '"$session/dropbear"' in line and '"$session/authorized_keys"' in line)
+                  if 'rm -f' in line
+                  and '"$session/dropbear"' in line
+                  and '"$session/hostkey"' in line
+                  and '"$session/password.hash"' in line
+                  and '"$session/authorized_keys"' in line)
     cp_idx = next(i for i, line in enumerate(lines) if 'cp "$source/dropbear"' in line)
     assert rm_idx < cp_idx
+    assert any('chmod 600 "$session/authorized_keys"' in line for line in lines)
+
+
+def test_stop_service_cleans_up_tmp_wbshd_session_files(tmp_path):
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    state_root = tmp_path / 'tmp_wbshd'
+    session = state_root / 'a7c2-ssh-boot'
+    session.mkdir(parents=True)
+    for name in ('dropbear', 'hostkey', 'password.hash', 'authorized_keys', 'dropbear.pid'):
+        (session / name).write_bytes(b'fixture')
+    source = tmp_path / 'cleanup_harness.c'
+    source.write_text(
+        '#define WIFI_SSH_TEST 1\n'
+        f'#define STATE_ROOT "{state_root.as_posix()}"\n'
+        '#define STOP_TERM_STEPS 4\n'
+        '#define STOP_KILL_STEPS 4\n'
+        '#define STOP_STEP_MS 10\n'
+        '#include "wifi_ssh.c"\n'
+        'int main(void) {\n'
+        '    pid_t child = fork();\n'
+        '    if (child < 0) return 3;\n'
+        '    if (!child) { setpgid(0, 0); for (;;) pause(); }\n'
+        '    setpgid(child, child);\n'
+        '    struct timespec brief = {0, 20000000L};\n'
+        '    nanosleep(&brief, NULL);\n'
+        '    stop_service(&child);\n'
+        '    return child == 0 ? 0 : 4;\n'
+        '}\n',
+        encoding='ascii',
+    )
+    binary = tmp_path / 'cleanup-harness'
+    done = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function', '-Werror',
+                           '-I', str(ROOT / 'src/camera_api'), str(source), '-o', str(binary)],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    res = subprocess.run([str(binary)], capture_output=True, timeout=5)
+    assert res.returncode == 0
+    assert not session.exists()

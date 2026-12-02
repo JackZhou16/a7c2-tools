@@ -187,7 +187,7 @@ int main(int argc, char **argv) {
         icon_banks[0].after = malloc(16);
         icons_close();
         icons_close();
-        undo_rows[0] = (struct undo_row){-1, -1, 0, 0, malloc(8), 0};
+        undo_rows[0] = (struct undo_row){-1, -1, 0, 0, malloc(8), 0, 0};
         undo_count = 1;
         undo_close();
         undo_close();
@@ -1481,6 +1481,565 @@ def test_devicelock_backupstore_and_imagebank_hardening(tmp_path, monkeypatch):
             'source_bytes': 4, 'target_bytes': 4, 'append_hex': '',
             'windows': [{'offset': 0, 'before_hex': '61', 'after_hex': '6162'}],
         })
+
+
+def test_edit_ext2_catches_silent_debugfs_errors_and_verifies_metadata(tmp_path):
+    import importlib.util
+    import json
+    import sys
+
+    spec = importlib.util.spec_from_file_location('test_edit_ext2_mod', ROOT / 'dev/firmware/edit_ext2.py')
+    edit_ext2 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(edit_ext2)
+
+    img = tmp_path / 'usr.img'
+    img.write_bytes(b'stub-ext2')
+    src = tmp_path / 'wifi-ssh'
+    src.write_bytes(b'ELF-payload')
+    plan = tmp_path / 'plan.json'
+    plan.write_text(json.dumps({
+        'image': str(img),
+        'files': {'/lib/a7c2-tools/ssh/wifi-ssh': {'source': str(src), 'mode': 0o755}},
+    }), encoding='utf-8')
+
+    # Fake debugfs that silently returns exit code 0 while reporting an error on stderr.
+    bad_debugfs = tmp_path / 'fake_debugfs_err.sh'
+    bad_debugfs.write_text(
+        '#!/bin/sh\n'
+        'echo "debugfs 1.47.0 (5-Feb-2023)" >&2\n'
+        'case "$*" in\n'
+        '  *"stat "*) exit 0 ;;\n'
+        '  *) echo "mkdir: No space left on device" >&2; exit 0 ;;\n'
+        'esac\n',
+        encoding='ascii',
+    )
+    bad_debugfs.chmod(0o755)
+    ok_fsck = tmp_path / 'fake_e2fsck.sh'
+    ok_fsck.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
+    ok_fsck.chmod(0o755)
+
+    with pytest.raises(ValueError, match='No space left'):
+        edit_ext2.main(plan, debugfs=bad_debugfs, e2fsck=ok_fsck)
+
+    # Fake debugfs that creates entries and applies set_inode_field, then verifies dir=0755/0/0 and file=0755/0/0.
+    state_file = tmp_path / 'fs_state.json'
+    state_file.write_text('{}', encoding='utf-8')
+    good_debugfs = tmp_path / 'fake_debugfs_ok.py'
+    good_debugfs.write_text(
+        f'#!{sys.executable}\n'
+        'import json, re, sys\n'
+        f'STATE = {str(state_file)!r}\n'
+        'args = sys.argv[1:]\n'
+        'cmd = args[args.index("-R") + 1]\n'
+        'sys.stderr.write("debugfs 1.47.0 (5-Feb-2023)\\n")\n'
+        'db = json.loads(open(STATE).read())\n'
+        'if cmd.startswith("stat "):\n'
+        '    p = cmd.split(\'"\')[1]\n'
+        '    if p in db:\n'
+        '        e = db[p]\n'
+        '        print(f"Inode: 10   Type: {e[\'kind\']}    Mode:  {e[\'mode\']:04o}   Flags: 0x0")\n'
+        '        print(f"User:     {e[\'uid\']}   Group:     {e[\'gid\']}   Size: {e[\'size\']}")\n'
+        'elif cmd.startswith("mkdir "):\n'
+        '    p = cmd.split(\'"\')[1]\n'
+        '    db[p] = {"kind": "directory", "mode": 0o700, "uid": 501, "gid": 20, "size": 1024}\n'
+        'elif cmd.startswith("write "):\n'
+        '    parts = cmd.split(\'"\')\n'
+        '    src_path, dst_path = parts[1], parts[3]\n'
+        '    db[dst_path] = {"kind": "regular", "mode": 0o600, "uid": 501, "gid": 20, "size": len(open(src_path, "rb").read())}\n'
+        'elif cmd.startswith("set_inode_field "):\n'
+        '    p = cmd.split(\'"\')[1]\n'
+        '    tail = cmd.split(\'"\')[2].strip().split()\n'
+        '    field, val = tail[0], int(tail[1])\n'
+        '    if field == "mode": db[p]["mode"] = val & 0o7777\n'
+        '    elif field == "uid": db[p]["uid"] = val\n'
+        '    elif field == "gid": db[p]["gid"] = val\n'
+        'open(STATE, "w").write(json.dumps(db))\n',
+        encoding='utf-8',
+    )
+    good_debugfs.chmod(0o755)
+
+    edit_ext2.main(plan, debugfs=good_debugfs, e2fsck=ok_fsck)
+    db = json.loads(state_file.read_text(encoding='utf-8'))
+    assert db['/lib'] == {'kind': 'directory', 'mode': 0o755, 'uid': 0, 'gid': 0, 'size': 1024}
+    assert db['/lib/a7c2-tools'] == {'kind': 'directory', 'mode': 0o755, 'uid': 0, 'gid': 0, 'size': 1024}
+    assert db['/lib/a7c2-tools/ssh'] == {'kind': 'directory', 'mode': 0o755, 'uid': 0, 'gid': 0, 'size': 1024}
+    assert db['/lib/a7c2-tools/ssh/wifi-ssh'] == {'kind': 'regular', 'mode': 0o755, 'uid': 0, 'gid': 0, 'size': len(b'ELF-payload')}
+
+
+def test_command_protect_transaction_detaches_pgrp_and_undo_deduplicates_fds(tmp_path):
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    cam = tmp_path / 'cam'
+    for sub in ('setting', 'cp', 'usr/lib', 'usr/share/app', 'usr/share/avsystemsound', 'tmp_wbshd', 'proc/sys/kernel/random'):
+        (cam / sub).mkdir(parents=True, exist_ok=True)
+    (cam / 'cp/cpapp-b.bin').write_bytes(b'0123456789ABCDEF' * 4)
+
+    cfg = tmp_path / 'p6.h'
+    cfg.write_text(
+        'static const char *name_files[] = {"a.uxc"};\n'
+        'static const unsigned name_count = 1;\n',
+        encoding='ascii',
+    )
+    harness = tmp_path / 'p6_harness.c'
+    harness.write_text(
+        '#define _GNU_SOURCE\n'
+        '#include <errno.h>\n'
+        '#include <fcntl.h>\n'
+        '#include <signal.h>\n'
+        '#include <stdint.h>\n'
+        '#include <stdio.h>\n'
+        '#include <stdlib.h>\n'
+        '#include <string.h>\n'
+        '#include <sys/stat.h>\n'
+        '#include <sys/wait.h>\n'
+        '#include <time.h>\n'
+        '#include <unistd.h>\n'
+        '#ifdef __APPLE__\n'
+        '#include <sys/param.h>\n'
+        'static ssize_t test_readlink(const char *p, char *buf, size_t sz) {\n'
+        '    if (!strncmp(p, "/proc/self/fd/", 14)) {\n'
+        '        int qfd = atoi(p + 14);\n'
+        '        char full[MAXPATHLEN];\n'
+        '        if (fcntl(qfd, F_GETPATH, full) < 0) return -1;\n'
+        '        size_t len = strlen(full);\n'
+        '        if (len >= sz) len = sz - 1;\n'
+        '        memcpy(buf, full, len);\n'
+        '        return (ssize_t)len;\n'
+        '    }\n'
+        '    return readlink(p, buf, sz);\n'
+        '}\n'
+        '#define readlink test_readlink\n'
+        '#endif\n'
+        '#include "p6.h"\n'
+        'static const char *root = "", *error = "io";\n'
+        'static int bad(const char *why) { error = why; return -1; }\n'
+        'static void path(char *out, size_t size, const char *suffix) { snprintf(out, size, "%s%s", root, suffix); }\n'
+        'static int transfer(int fd, void *data, size_t size, off_t at, int writing) {\n'
+        '    unsigned char *p = data;\n'
+        '    while (size) {\n'
+        '        ssize_t n = writing ? pwrite(fd, p, size, at) : pread(fd, p, size, at);\n'
+        '        if (n < 0 && errno == EINTR) continue;\n'
+        '        if (n <= 0) return bad(writing ? "write" : "read");\n'
+        '        p += n; size -= n; at += n;\n'
+        '    }\n'
+        '    return 0;\n'
+        '}\n'
+        '#include "look_undo.h"\n'
+        'static int test_undo_dedup(const char *test_root) {\n'
+        '    root = test_root;\n'
+        '    if (undo_begin(0)) return 10;\n'
+        '    char cp[640]; path(cp, sizeof cp, "/cp/cpapp-b.bin");\n'
+        '    int fd = open(cp, O_RDWR | O_NOFOLLOW | O_CLOEXEC);\n'
+        '    if (fd < 0) return 11;\n'
+        '    for (int i = 0; i < 8; i++) {\n'
+        '        if (undo_record(fd, i * 4, 4)) { close(fd); return 12; }\n'
+        '        unsigned char patch[4] = {0xAA, 0xBB, 0xCC, (unsigned char)i};\n'
+        '        if (transfer(fd, patch, 4, i * 4, 1)) { close(fd); return 13; }\n'
+        '    }\n'
+        '    int owned = 0;\n'
+        '    for (unsigned i = 0; i < undo_count; i++) if (undo_rows[i].owns_fd) owned++;\n'
+        '    if (undo_count != 8 || owned != 1) { close(fd); return 14; }\n'
+        '    int shared_fd = undo_rows[0].fd;\n'
+        '    for (unsigned i = 1; i < undo_count; i++) if (undo_rows[i].fd != shared_fd) { close(fd); return 15; }\n'
+        '    if (undo_abort()) { close(fd); return 16; }\n'
+        '    undo_close();\n'
+        '    unsigned char buf[32];\n'
+        '    if (transfer(fd, buf, 32, 0, 0)) { close(fd); return 17; }\n'
+        '    close(fd);\n'
+        '    if (memcmp(buf, "0123456789ABCDEF0123456789ABCDEF", 32) != 0) return 18;\n'
+        '    /* Verify shared_fd was closed cleanly by undo_close(). */\n'
+        '    if (fcntl(shared_fd, F_GETFD) != -1 || errno != EBADF) return 19;\n'
+        '    return 0;\n'
+        '}\n'
+        'int main(int argc, char **argv) {\n'
+        '    if (argc < 2) return 2;\n'
+        '    if (test_undo_dedup(argv[1])) return 20;\n'
+        '    /* Verify setpgid(0, 0) detaches a child from a Dropbear-style process group kill. */\n'
+        '    pid_t dropbear = fork();\n'
+        '    if (dropbear < 0) return 21;\n'
+        '    if (!dropbear) {\n'
+        '        setpgid(0, 0);\n'
+        '        pid_t api = fork();\n'
+        '        if (api < 0) _exit(30);\n'
+        '        if (!api) {\n'
+        '            (void)setpgid(0, 0);\n'
+        '            struct timespec ts = {0, 150000000L};\n'
+        '            nanosleep(&ts, NULL);\n'
+        '            char marker[640]; snprintf(marker, sizeof marker, "%s/api-survived", argv[1]);\n'
+        '            int mfd = open(marker, O_WRONLY | O_CREAT | O_TRUNC, 0600);\n'
+        '            if (mfd >= 0) { ssize_t w = write(mfd, "OK", 2); (void)w; close(mfd); }\n'
+        '            _exit(0);\n'
+        '        }\n'
+        '        for (;;) pause();\n'
+        '    }\n'
+        '    setpgid(dropbear, dropbear);\n'
+        '    struct timespec wait_detach = {0, 50000000L};\n'
+        '    nanosleep(&wait_detach, NULL);\n'
+        '    kill(-dropbear, SIGKILL);\n'
+        '    int st = 0; waitpid(dropbear, &st, 0);\n'
+        '    struct timespec wait_api = {0, 200000000L};\n'
+        '    nanosleep(&wait_api, NULL);\n'
+        '    char marker[640]; snprintf(marker, sizeof marker, "%s/api-survived", argv[1]);\n'
+        '    return access(marker, F_OK) == 0 ? 0 : 22;\n'
+        '}\n',
+        encoding='ascii',
+    )
+    binary = tmp_path / 'p6-harness'
+    done = subprocess.run(
+        [cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function', '-Werror',
+         '-I', str(tmp_path), '-I', str(ROOT / 'src/camera_api'),
+         str(harness), '-o', str(binary)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+    res = subprocess.run([str(binary), str(cam.resolve())], capture_output=True, timeout=10)
+    assert res.returncode == 0, f'exit={res.returncode} stderr={res.stderr.decode(errors="replace")}'
+
+
+def test_firmware_updater_and_space_and_cli_hardening(tmp_path):
+    from desktopapp import VERSION, firmwarespace, imageedit, startup, updaterimage
+    from desktopapp.updaterimage import module as fw_module
+
+    # 1. startup.LOG_HOOK redirects stdin from /dev/null so an external script cannot block on console input.
+    assert b'</dev/null /bin/busybox sh /log/a7c2-start.sh || :' in startup.LOG_HOOK
+
+    # 2. firmwarespace.inspect rejects corrupt ext2 superblocks with free_blocks > blocks or free_inodes > inodes.
+    bad_ext2 = tmp_path / 'bad.img'
+    raw = bytearray(4096)
+    struct.pack_into('<7I', raw, 1024, 100, 100, 5, 101, 40, 1, 0)
+    raw[1080:1082] = b'\x53\xef'
+    bad_ext2.write_bytes(raw)
+    with pytest.raises(ValueError, match='Invalid ext2'):
+        firmwarespace.inspect(bad_ext2)
+    struct.pack_into('<7I', raw, 1024, 100, 100, 5, 50, 101, 1, 0)
+    bad_ext2.write_bytes(raw)
+    with pytest.raises(ValueError, match='Invalid ext2'):
+        firmwarespace.inspect(bad_ext2)
+
+    # 3. imageedit.fat_cp rejects total_sectors exceeding image_size.
+    fat_img = tmp_path / 'cp.img'
+    fat = bytearray(4096)
+    struct.pack_into('<H', fat, 11, 512)
+    fat[13] = 1
+    struct.pack_into('<H', fat, 14, 1)
+    fat[16] = 1
+    struct.pack_into('<H', fat, 17, 16)
+    struct.pack_into('<H', fat, 19, 999)  # exceeds 8 sectors in 4096 bytes
+    struct.pack_into('<H', fat, 22, 1)
+    fat[54:59] = b'FAT12'
+    fat_img.write_bytes(fat)
+    rep = tmp_path / 'cpapp.bin'
+    rep.write_bytes(b'x')
+    with pytest.raises(ValueError, match='exceeds image bounds'):
+        imageedit.fat_cp(fat_img, rep)
+
+    # 4. updaterimage.checksum_sectors stops at 0x00 sentinel and rejects unterminated FAT chain.
+    raw_up = bytearray(25100288)
+    struct.pack_into('<H', raw_up, 11, 512)
+    raw_up[13] = 32
+    struct.pack_into('<H', raw_up, 14, 1)
+    raw_up[16] = 2
+    struct.pack_into('<H', raw_up, 17, 512)
+    struct.pack_into('<H', raw_up, 19, 38864)
+    struct.pack_into('<H', raw_up, 22, 32)
+    root_at = 65 * 512
+    # Put 0x00 sentinel at entry 0 and stale P1CHKSUM at entry 1 -> must NOT find it.
+    raw_up[root_at] = 0
+    raw_up[root_at + 32:root_at + 43] = b'P1CHKSUM   '
+    struct.pack_into('<H', raw_up, root_at + 32 + 26, 2)
+    struct.pack_into('<I', raw_up, root_at + 32 + 28, 32)
+    with pytest.raises(ValueError, match='not found'):
+        updaterimage.checksum_sectors(bytes(raw_up))
+    # Now put active P1CHKSUM at entry 0 with non-EOC FAT cluster (cluster 2 -> 3, but size fits in 1 cluster).
+    raw_up[root_at:root_at + 11] = b'P1CHKSUM   '
+    struct.pack_into('<H', raw_up, root_at + 26, 2)
+    struct.pack_into('<I', raw_up, root_at + 28, 32)
+    raw_up[512 + 3:512 + 5] = (3).to_bytes(2, 'little')
+    with pytest.raises(ValueError, match='terminate cleanly'):
+        updaterimage.checksum_sectors(bytes(raw_up))
+
+    # 5. embed_updater rejects truncated FAT allocation where file size exceeds cluster chain length.
+    embed_mod = fw_module('embed_updater')
+    from test_embed_updater import fixture as updater_fixture
+    valid_img, _, initrd, _, _ = updater_fixture()
+    bad_size = bytearray(valid_img)
+    # Increase initrd directory size beyond its 16 KiB single cluster.
+    data_start = 97 * 512
+    struct.pack_into('<I', bad_size, data_start + 28, 32768)
+    with pytest.raises(ValueError, match='shorter than its file size'):
+        embed_mod.embed(bytes(bad_size), b'N' * 32768)
+
+    # 6. dev/firmware/build.py defaults --update-version to desktopapp.VERSION (3.11), not stale 3.01.
+    build_src = (ROOT / 'dev/firmware/build.py').read_text(encoding='utf-8')
+    assert "default='3.01'" not in build_src and 'default=VERSION' in build_src
+    assert VERSION == '3.11'
+
+
+def test_pass7_zero_endpoint_edit_gamma_rejected_in_python_and_c(tmp_path):
+    from looktool import editrecipe, photoformat
+
+    # 1. Python editrecipe.validate rejects all-zero dense Edit gamma curves (would yield black preview/JPEG).
+    axis = [0] + [i * 32 * 512 for i in range(1, 127)] + [65535 * 32]
+    zero_param = dict(matrix_780f_hex=bytes(276).hex(), cc1_direct_raw=[0] * 8, gamma_7806_y=[0] * 128)
+    valid_param = dict(matrix_780f_hex=bytes(276).hex(), cc1_direct_raw=[0] * 8, gamma_7806_y=[i * 2000 for i in range(128)])
+    bad_doc = dict(
+        schema=editrecipe.SCHEMA,
+        reference_sha256='0' * 64,
+        gamma_7805_x=axis,
+        baseline=valid_param,
+        fitted=zero_param,
+        gamma_endpoint_policy='native-point128-at-least-point127',
+    )
+    with pytest.raises(ValueError, match='positive'):
+        editrecipe.validate(bad_doc)
+    good_doc = dict(bad_doc, fitted=valid_param)
+    editrecipe.validate(good_doc)
+
+    # 2. Compiled C full_look.h rejects zero-endpoint wire packet in full_edit_valid() and full_curve().
+    cc = shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
+    if not cc:
+        pytest.skip('No host C compiler available')
+    # Build valid wire packet and a zero-endpoint fitted wire packet.
+    good_wire = editrecipe.wire_pack(good_doc, validated=True)
+    bad_wire = bytearray(good_wire)
+    # fitted gamma starts at header(12) + ref(32) + axis(512) + base(804) + fit_matrix(276) + fit_cc1(16) = 1652
+    bad_wire[1652:1652 + 512] = bytes(512)
+    # Native 576-byte gamma template with valid shifts covering 0..65535 (sum of 2^shift == 128).
+    tpl = bytearray(576)
+    tpl[0x204:0x210] = bytes([0, 0, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5])
+    nodes = photoformat.gamma_coordinates(bytes(tpl))
+    for i in range(129):
+        struct.pack_into('<I', tpl, i * 4, i * 2000)
+    struct.pack_into('<I', tpl, 0x220, 128 * 2000)
+    # Align good_wire axis to template coordinates so full_curve matches exactly.
+    aligned_axis = [v * 32 for v in (*nodes[:127], nodes[-1])]
+    good_doc_aligned = dict(good_doc, gamma_7805_x=aligned_axis)
+    good_wire_aligned = editrecipe.wire_pack(good_doc_aligned, validated=True)
+    bad_wire_aligned = bytearray(good_wire_aligned)
+    bad_wire_aligned[1652:1652 + 512] = bytes(512)
+
+    harness = tmp_path / 'full_gamma_harness.c'
+    harness.write_text(f"""
+#define API_FULL_NATIVE 1
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <sys/types.h>
+static const char *error = "none";
+static unsigned cp_file_size = 0x2000000;
+static int bad(const char *why) {{ error = why; return -1; }}
+static uint32_t get32(const unsigned char *p) {{ return p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24); }}
+static int get16(const unsigned char *p) {{ return (int16_t)(p[0]|(p[1]<<8)); }}
+static void put32(unsigned char *p, uint32_t v) {{ for (int i = 0; i < 4; i++) p[i] = (unsigned char)(v >> (8 * i)); }}
+static int transfer(int fd, void *d, size_t n, off_t at, int w) {{ (void)fd; (void)d; (void)n; (void)at; (void)w; return -1; }}
+#include "{(ROOT / 'src/camera_api/full_look.h').as_posix()}"
+
+static const unsigned char GOOD_WIRE[] = {{{','.join(str(b) for b in good_wire_aligned)}}};
+static const unsigned char BAD_WIRE[] = {{{','.join(str(b) for b in bad_wire_aligned)}}};
+static const unsigned char TPL[] = {{{','.join(str(b) for b in tpl)}}};
+
+int main(void) {{
+    if (full_edit_valid(BAD_WIRE) == 0 || strcmp(error, "full-edit-gamma") != 0) {{
+        fprintf(stderr, "expected full-edit-gamma, got %s\\n", error);
+        return 1;
+    }}
+    if (full_edit_valid(GOOD_WIRE) != 0) {{
+        fprintf(stderr, "good wire failed: %s\\n", error);
+        return 2;
+    }}
+    unsigned char rec[576];
+    memcpy(rec, TPL, sizeof rec);
+    if (full_curve(rec, full_decoded, NULL) != 0) {{
+        fprintf(stderr, "good full_curve failed: %s\\n", error);
+        return 3;
+    }}
+    /* Even if full_decoded were bypassed directly with all-zero fitted gamma, full_curve must reject it. */
+    memset(full_decoded + 1688, 0, 512);
+    memcpy(rec, TPL, sizeof rec);
+    if (full_curve(rec, full_decoded, NULL) == 0 || strcmp(error, "full-native-endpoint") != 0) {{
+        fprintf(stderr, "expected full-native-endpoint, got %s\\n", error);
+        return 4;
+    }}
+    return 0;
+}}
+""", encoding='utf-8')
+    exe = tmp_path / 'full_gamma_harness'
+    res = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                          str(harness), '-o', str(exe)], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
+    assert run.returncode == 0, run.stderr
+
+
+def test_pass7_cross_namespace_foreign_protection_and_preload_guard(tmp_path):
+    import sys
+    from unittest.mock import Mock
+    shutter_dir = str(ROOT / 'src/shutter_sound')
+    if shutter_dir not in sys.path:
+        sys.path.insert(0, shutter_dir)
+    import replacement
+    from looktool import requestcleanup
+
+    def fake_cam(files):
+        cam = Mock()
+        cam.read.side_effect = lambda path, missing=False: files.get(path)
+        cam.temp_read.side_effect = lambda name, missing=False: files.get('/tmp/jiritsu/' + name)
+        cam.temp_remove.side_effect = lambda name: files.pop('/tmp/jiritsu/' + name, None)
+        return cam
+
+    # 1. Both requestcleanup.supersede_temporary and replacement.prepare_current preserve a7c2.api.* and a7c2.trust.* untouched.
+    for foreign in ('a7c2.api.request', 'a7c2.api.result', 'a7c2.trust.staged.so', 'a7c2.trust.result'):
+        files = {'/tmp/jiritsu/' + foreign: b'active-foreign', '/tmp/jiritsu/lut-names-staged.so': b'old'}
+        cam = fake_cam(dict(files))
+        with pytest.raises(ValueError, match=foreign):
+            requestcleanup.supersede_temporary(cam, tmp_path / ('rc-' + foreign), lambda *a, **k: None)
+        cam.temp_remove.assert_not_called()
+
+        cam2 = fake_cam(dict(files))
+        with pytest.raises(RuntimeError, match=foreign):
+            replacement.prepare_current(cam2, tmp_path / ('rp-' + foreign), 'install')
+        cam2.temp_remove.assert_not_called()
+
+    # 2. replacement.prepare_current refuses to run when /etc/ld.so.preload is present.
+    cam3 = fake_cam({'/etc/ld.so.preload': b'/lib/other.so', '/tmp/jiritsu/shutter.staged.so': b'old'})
+    with pytest.raises(RuntimeError, match='preload'):
+        replacement.prepare_current(cam3, tmp_path / 'rp-preload', 'install')
+    cam3.temp_remove.assert_not_called()
+
+
+def test_pass7_checkpoint_atomic_copy_and_duplicate_zip_guard(tmp_path, monkeypatch):
+    from zipfile import ZipFile, ZIP_DEFLATED
+    from looktool import checkpoint
+
+    # 1. Duplicate ZIP entry is rejected by checkpoint.read.
+    dup = tmp_path / 'dup.zip'
+    with ZipFile(dup, 'w', compression=ZIP_DEFLATED) as zf:
+        zf.writestr('manifest.json', '{}')
+        zf.writestr('manifest.json', '{}')
+    with pytest.raises(ValueError, match='duplicate'):
+        checkpoint.read(dup)
+
+    # 2. checkpoint.write cleans up its .new temp file on error so retry succeeds cleanly.
+    vals = {name: b'data' for name in checkpoint.inventory()}
+    identity = {'model': 'ILCE-7CM2', 'serial_sha256': 'a' * 64}
+    target = tmp_path / 'cp.zip'
+    orig_read = checkpoint.read
+    monkeypatch.setattr(checkpoint, 'read', lambda _p: ({}, {}))  # mismatch readback
+    with pytest.raises(ValueError, match='readback differs'):
+        checkpoint.write(target, vals, identity, provenance={'type': 'test'})
+    assert not target.exists() and not target.with_name(target.name + '.new').exists()
+    monkeypatch.setattr(checkpoint, 'read', orig_read)
+    checkpoint.write(target, vals, identity, provenance={'type': 'test'})
+    assert target.is_file()
+
+    # 3. checkpoint.copy removes temp and leaves no corrupt destination on invalid source.
+    bad_dst = tmp_path / 'bad-copy.zip'
+    with pytest.raises(ValueError, match='duplicate'):
+        checkpoint.copy(dup, bad_dst)
+    assert not bad_dst.exists() and not bad_dst.with_name(bad_dst.name + '.new').exists()
+
+
+def test_pass7_runtime_core_archive_wbi_cramfs_lzpt_and_helpers(tmp_path, monkeypatch):
+    import io
+    import json
+    import sys
+    import tarfile
+    from desktopapp import cameraapi, firmwarearchive, firmwarewbi, iconprotocol, official
+    from desktopapp.vendor.fwtool.archive import cramfs, lzpt
+    from desktopapp.vendor.fwtool.sony import wbi
+    from looktool import resources
+    cam_runtime = str(ROOT / 'src/camera_runtime')
+    if cam_runtime not in sys.path:
+        sys.path.insert(0, cam_runtime)
+    import core
+
+    # 1. core.backup_records skips BK4 magic at offset < 12 instead of slicing from end of buffer.
+    with pytest.raises(ValueError, match='BK4'):
+        core.backup_records(b'BK4\0' + bytes(64))
+
+    # 2. core.save_json removes .tmp on serialization error.
+    bad_json = tmp_path / 'bad.json'
+    with pytest.raises(TypeError):
+        core.save_json(bad_json, {'x': object()})
+    assert not bad_json.exists() and not bad_json.with_suffix('.json.tmp').exists()
+
+    # 3. firmwarearchive & firmwarewbi clean up destination on write/readback failure.
+    tar_buf = io.BytesIO()
+    with tarfile.open(fileobj=tar_buf, mode='w') as tf:
+        info = tarfile.TarInfo('a')
+        info.size = 4
+        tf.addfile(info, io.BytesIO(b'1234'))
+    rep = tmp_path / 'rep.bin'
+    rep.write_bytes(b'ABCD')
+    out_tar = tmp_path / 'out.tar'
+    monkeypatch.setattr(firmwarearchive.os, 'fsync', lambda _fd: (_ for _ in ()).throw(OSError('io fail')))
+    with pytest.raises(OSError, match='io fail'):
+        firmwarearchive.replace_members(io.BytesIO(tar_buf.getvalue()), {'a': rep}, out_tar)
+    assert not out_tar.exists()
+
+    src_wbi = tmp_path / 'src.wbi'
+    src_wbi.write_bytes(b'WBI2' + bytes(508))
+    out_wbi = tmp_path / 'out.wbi'
+    monkeypatch.setattr(firmwarewbi.os, 'fsync', lambda _fd: (_ for _ in ()).throw(OSError('disk full')))
+    with pytest.raises(OSError, match='disk full'):
+        firmwarewbi.invalidate_packaged_wbi(src_wbi, out_wbi)
+    assert not out_wbi.exists()
+    monkeypatch.undo()
+
+    # 4. wbi.readWbi terminates cleanly (no infinite loop) on sectorSize==0 and all-zero EOF.
+    hdr_zero_sec = wbi.WbiHeader.pack(
+        magic=wbi.wbiHeaderMagic, numSections=1, flag=wbi.wbiFlagCompressed,
+        resumeVector=0, version=wbi.wbiHeaderVersion, sectorSize=0,
+        dataSize=0, kernelStart=0, kernelSize=0, kernelChecksum=0, oDataSize=0,
+    )
+    with pytest.raises(ValueError, match='sector size'):
+        list(wbi.readWbi(io.BytesIO(hdr_zero_sec)))
+    hdr_eof = wbi.WbiHeader.pack(
+        magic=wbi.wbiHeaderMagic, numSections=1, flag=wbi.wbiFlagCompressed,
+        resumeVector=0, version=wbi.wbiHeaderVersion, sectorSize=512,
+        dataSize=0, kernelStart=0, kernelSize=0, kernelChecksum=0, oDataSize=0,
+    )
+    with pytest.raises(ValueError, match='Truncated WBI'):
+        list(wbi.readWbi(io.BytesIO(hdr_eof + bytes(1024))))
+
+    # 5. cramfs & lzpt reject truncated/oversized headers cleanly.
+    with pytest.raises(ValueError, match='Truncated cramfs'):
+        list(cramfs.readCramfs(io.BytesIO(b'short')))
+    bad_lzpt = lzpt.LzptHeader.pack(magic=lzpt.lzptHeaderMagic, blockSize=30, tocOffset=16, tocSize=8)
+    with pytest.raises(ValueError, match='LZPT header bounds'):
+        list(lzpt.readLzpt(io.BytesIO(bad_lzpt + bytes(16))))
+
+    # 6. cameraapi.call rejects non-dict JSON on fallback execute().
+    class ListConn:
+        def execute(self, cmd, payload=None):
+            return b'[1, 2, 3]'
+    with pytest.raises(RuntimeError, match='JSON object'):
+        cameraapi.call(ListConn(), 'info')
+
+    # 7. official._reference_folder rejects directory traversal in current.json.
+    cache_dir = tmp_path / 'cache'
+    cache_dir.mkdir()
+    for bad_gen in ('../escape', '/etc', '..', ''):
+        (cache_dir / 'current.json').write_text(json.dumps({'generation': bad_gen}), encoding='utf-8')
+        with pytest.raises(ValueError, match='cache pointer'):
+            official._reference_folder(cache_dir)
+
+    # 8. iconprotocol.pack rejects empty downscaled masks upfront.
+    from looktool import iconfile
+    monkeypatch.setattr(iconfile, 'mask', lambda _icon: bytes(494))
+    with pytest.raises(ValueError, match='empty'):
+        iconprotocol.pack(bytes(1324), {'dummy': True})
+    monkeypatch.undo()
+
+    # 9. resources.before_custom rejects UXC with zero native entries cleanly.
+    empty_uxc = bytearray(b'uxc\x07\0\0\0\0' + struct.pack('<HHI', 8, 5, 2860 | (2860 << 12)) + b'\xff\xff' * 2860 + b'\0\0\0\0')
+    with pytest.raises(ValueError, match='lacks native entries'):
+        resources.before_custom(bytes(empty_uxc))
+
+
 
 
 

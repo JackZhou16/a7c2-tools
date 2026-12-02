@@ -1,7 +1,8 @@
 """Edit copies of firmware filesystem images; never opens block devices."""
 import os
-from pathlib import Path
+from pathlib import Path,PurePosixPath
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -44,13 +45,16 @@ def fat_cp(image,replacement):
         if len(head)<512 or head[54:59]!=b'FAT12':raise ValueError('Expected original FAT12 CP image')
         sector=struct.unpack_from('<H',head,11)[0];per_cluster=head[13];fats=head[16]
         reserved=struct.unpack_from('<H',head,14)[0];fat_sectors=struct.unpack_from('<H',head,22)[0]
-        if not (sector and per_cluster and fats and fat_sectors):raise ValueError('Invalid FAT12 CP geometry')
+        total_sectors=struct.unpack_from('<H',head,19)[0] or struct.unpack_from('<I',head,32)[0]
+        if not (sector and per_cluster and fats and fat_sectors and reserved and total_sectors):
+            raise ValueError('Invalid FAT12 CP geometry')
+        if total_sectors*sector>image_size:raise ValueError('FAT12 CP sector count exceeds image bounds')
         cluster_bytes=sector*per_cluster
         fat_at=sector*reserved
         fat_size=sector*fat_sectors
         root_at=fat_at+fats*fat_size;root_size=32*struct.unpack_from('<H',head,17)[0]
         data_at=root_at+((root_size+sector-1)//sector)*sector
-        if fat_at+fat_size>image_size or root_at+root_size>image_size or data_at>image_size:
+        if fat_at+fats*fat_size>image_size or root_at+root_size>image_size or data_at>image_size:
             raise ValueError('FAT12 CP layout exceeds image bounds')
         stream.seek(fat_at);table=stream.read(fat_size)
         stream.seek(root_at);directory=stream.read(root_size);entry=None
@@ -90,6 +94,21 @@ def edit_images(originals,files,output):
         source=Path(originals)/(role+'.img');dest=output/(role+'.img')
         if not rows:result[role]=source;continue
         shutil.copyfile(source,dest);result[role]=dest
+        original_meta={}
+        created_dirs=set()
+        if role!='cp':
+            from .firmwarelocal import tools
+            _,_,ext2,_=tools()
+            with source.open('rb') as image:
+                for entry in ext2.readExt2(image):
+                    original_meta[entry.path]=(entry.mode,entry.uid,entry.gid)
+            for target_path,row in rows.items():
+                if row.get('delete'):continue
+                parent=PurePosixPath(target_path).parent
+                current=''
+                for part in parent.parts[1:]:
+                    current+='/'+part
+                    if current not in original_meta:created_dirs.add(current)
         if role=='cp':
             if set(rows)!={'/cpapp-b.bin'}:raise ValueError('Unexpected CP image file')
             fat_cp(dest,rows['/cpapp-b.bin']['source'])
@@ -119,18 +138,32 @@ def edit_images(originals,files,output):
                 stdout,stderr=decode_output(done.stdout),decode_output(done.stderr)
                 logfile.write_text(stdout+'\n'+stderr,encoding='utf-8')
                 if done.returncode:raise ValueError('离线镜像编辑失败：'+(stderr or stdout)[-2000:])
-        # Independent reader must find every requested file with exact bytes.
+        # Independent reader must find every requested file with exact bytes and metadata.
         from .firmwarelocal import tools,stream_bytes
         _,_,ext2,fat=tools()
-        found=set()
+        found=set();found_dirs=set()
         with dest.open('rb') as image:
             for entry in (fat.readFat if role=='cp' else ext2.readExt2)(image):
+                if role!='cp' and entry.path in created_dirs:
+                    if not stat.S_ISDIR(entry.mode) or (stat.S_IMODE(entry.mode),entry.uid,entry.gid)!=(0o755,0,0):
+                        raise ValueError('Edited image created directory metadata differs: '+entry.path)
+                    found_dirs.add(entry.path)
                 if entry.path in rows:
                     if rows[entry.path].get('delete'):raise ValueError('Deleted resource remains in edited image: '+entry.path)
+                    if not stat.S_ISREG(entry.mode):raise ValueError('Edited image target is not a regular file: '+entry.path)
+                    if role!='cp':
+                        if entry.path in original_meta:
+                            orig_mode,orig_uid,orig_gid=original_meta[entry.path]
+                            expected_meta=(stat.S_IMODE(orig_mode),orig_uid,orig_gid)
+                        else:
+                            expected_meta=(int(rows[entry.path]['mode'])&0o7777,0,0)
+                        if (stat.S_IMODE(entry.mode),entry.uid,entry.gid)!=expected_meta:
+                            raise ValueError('Edited image file permissions or ownership differ: '+entry.path)
                     try:actual=stream_bytes(entry.contents)
                     except Exception as exc:raise ValueError('Edited image readback failed: '+entry.path) from exc
                     if actual!=Path(rows[entry.path]['source']).read_bytes():
                         raise ValueError('Edited image readback differs: '+entry.path)
                     found.add(entry.path)
         if found!={name for name,row in rows.items() if not row.get('delete')}:raise ValueError('Edited image is missing requested files')
+        if role!='cp' and found_dirs!=created_dirs:raise ValueError('Edited image is missing created directories')
     return result

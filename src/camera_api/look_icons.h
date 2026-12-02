@@ -94,6 +94,7 @@ static void i_paint(unsigned char *raw,int compact,int selected) {
 }
 
 static int i_one(unsigned bank,unsigned slot) {
+    if(slot<1||slot>6)return bad("icon-slot");
     struct icon_bank *v=&icon_banks[bank];unsigned group=bank&1;
     char p[640];snprintf(p,sizeof p,"%s/usr/share/app/%s",root,icon_names[bank]);
     int fd=open(p,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);struct stat st;

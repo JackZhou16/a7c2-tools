@@ -21,7 +21,11 @@ FILES = ('appFw.so', 'cpapp-b.bin', 'CX89700_ALLLANG.bin')
 def _reference_folder(folder):
     pointer = folder / 'current.json'
     if pointer.is_file():
-        return folder / json.loads(pointer.read_text(encoding='utf-8'))['generation']
+        generation = json.loads(pointer.read_text(encoding='utf-8')).get('generation')
+        if (not isinstance(generation, str) or not generation
+                or Path(generation).name != generation or generation in ('.', '..')):
+            raise ValueError('Invalid original firmware cache pointer')
+        return folder / generation
     return folder
 
 
@@ -177,8 +181,10 @@ def _extract_reference(source, folder):
                 continue
             base = member.name.rsplit('/', 1)[-1]
             if base in FILES:
-                with (folder / base).open('wb') as out:
-                    shutil.copyfileobj(archive.extractfile(member), out)
+                with archive.extractfile(member) as src, (folder / base).open('wb') as out:
+                    shutil.copyfileobj(src, out)
+                if (folder / base).stat().st_size != member.size:
+                    raise ValueError('Incomplete original firmware cache: truncated member ' + base)
                 sizes[base] = member.size
             elif member.name.startswith('0700_part_image/') and member.size:
                 image = archive.extractfile(member)
@@ -190,6 +196,8 @@ def _extract_reference(source, folder):
                             with (folder / name).open('wb') as out:
                                 entry.contents.seek(0)
                                 shutil.copyfileobj(entry.contents, out)
+                            if (folder / name).stat().st_size != entry.size:
+                                raise ValueError('Incomplete original firmware cache: truncated image file ' + name)
                             sizes[name] = entry.size
             if len(sizes) == len(FILES):
                 return cipher, sizes

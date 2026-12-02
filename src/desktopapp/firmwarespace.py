@@ -10,7 +10,8 @@ def inspect(image):
         if len(head)>=1082 and head[1080:1082]==b'\x53\xef':
             sb=head[1024:]
             inodes,blocks,reserved,free_blocks,free_inodes,first,shift=struct.unpack_from('<7I',sb)
-            if shift>16 or not blocks:raise ValueError('Invalid ext2 filesystem geometry: '+image.name)
+            if shift>16 or not blocks or reserved>blocks or free_blocks>blocks or free_inodes>inodes:
+                raise ValueError('Invalid ext2 filesystem geometry: '+image.name)
             block=1024<<shift
             return dict(filesystem='ext2',image_bytes=image.stat().st_size,block_bytes=block,
                 total_bytes=blocks*block,free_bytes=free_blocks*block,

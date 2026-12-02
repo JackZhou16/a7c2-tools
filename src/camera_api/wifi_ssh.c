@@ -82,6 +82,14 @@ static int wait_child_bounded(pid_t pid,int steps) {
     pid_t r=waitpid(pid,NULL,WNOHANG);
     return r==pid||(r<0&&errno==ECHILD);
 }
+static void cleanup_session_dir(void) {
+    unlink(STATE_ROOT "/a7c2-ssh-boot/dropbear");
+    unlink(STATE_ROOT "/a7c2-ssh-boot/hostkey");
+    unlink(STATE_ROOT "/a7c2-ssh-boot/password.hash");
+    unlink(STATE_ROOT "/a7c2-ssh-boot/authorized_keys");
+    unlink(STATE_ROOT "/a7c2-ssh-boot/dropbear.pid");
+    rmdir(STATE_ROOT "/a7c2-ssh-boot");
+}
 static void stop_service(pid_t *child) {
     if(*child<=0)return;
     pid_t pid=*child;
@@ -91,6 +99,7 @@ static void stop_service(pid_t *child) {
         wait_child_bounded(pid,STOP_KILL_STEPS);
     }
     *child=0;
+    cleanup_session_dir();
 }
 #ifndef WIFI_SSH_TEST
 int main(void) {
@@ -151,6 +160,6 @@ int main(void) {
             if(fatal)break;
         }
     }
-    stop_service(&child);close(fd);close(wake_pipe[0]);close(wake_pipe[1]);close(lock);return 0;
+    stop_service(&child);cleanup_session_dir();close(fd);close(wake_pipe[0]);close(wake_pipe[1]);close(lock);return 0;
 }
 #endif

@@ -111,9 +111,12 @@ def writeChunks(chunks, file):
   file.write(b'\0' * DatChunkHeader.size)
   contents.seek(0)
   shutil.copyfileobj(contents, file)
+  size = contents.tell()
+  if size > 0xffffffff:
+   raise ValueError('DAT chunk exceeds 32-bit length: %r' % type)
   file.seek(offset)
-  file.write(DatChunkHeader.pack(type=type, size=contents.tell()))
-  offset += DatChunkHeader.size + contents.tell()
+  file.write(DatChunkHeader.pack(type=type, size=size))
+  offset += DatChunkHeader.size + size
 
  return offset
 
