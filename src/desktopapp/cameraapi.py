@@ -156,11 +156,12 @@ def configuration(current):
         guards('look_cp_guards',cp,look_cp),guards('look_ap_guards',ap,[(0x35287f0,132)]),
         guards('sound_cp_guards',cp,sound_cp),guards('sound_ap_guards',ap,sound_ap),
         guards('custom_ap_guards',ap,custom_ap),
-        'struct sound_ap_edit {unsigned offset,size;const unsigned char *before,*after,*previous;};',
+        'struct sound_ap_edit {unsigned offset,size;const unsigned char *before,*after,*previous,*previous2;};',
         'static const struct sound_ap_edit sound_lifecycle_edits[]={'+','.join(
             '{'+f'{at},{len(old)},(const unsigned char[])'+cbytes(old)+', (const unsigned char[])'+cbytes(new)+','+
-            ('(const unsigned char[])'+cbytes(targeted_sound.SHARE_PREVIOUS[at-targeted_sound.SHARE_HELPER:at-targeted_sound.SHARE_HELPER+len(new)])
-             if at in (targeted_sound.SHARE_HELPER,targeted_sound.SHARE_HELPER+64) else '0')+'}'
+            ('(const unsigned char[])'+cbytes(targeted_sound.SHARE_PREVIOUS[at-targeted_sound.SHARE_HELPER:at-targeted_sound.SHARE_HELPER+len(new)])+','+
+             '(const unsigned char[])'+cbytes(targeted_sound.SHARE_V2[at-targeted_sound.SHARE_HELPER:at-targeted_sound.SHARE_HELPER+len(new)])
+             if at in (targeted_sound.SHARE_HELPER,targeted_sound.SHARE_HELPER+64) else '0,0')+'}'
             for at,old,new in ([r for r in boot_sound.expected_windows() if r[0] in boot_sound.UPGRADE_OFFSETS]+
                                targeted_sound.upgrade_windows()))+'};',
         f'static const unsigned sound_variant_offset={candidate.VARIANT_WINDOW[0]};',

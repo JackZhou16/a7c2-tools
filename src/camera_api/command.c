@@ -259,7 +259,7 @@ static int sound_shutdown_fix(int apply) {
         const struct sound_ap_edit *e=&sound_lifecycle_edits[i];
         if(e->size>sizeof code||transfer(fd,code,e->size,e->offset,0))goto done;
         if(!memcmp(code,e->after,e->size))continue;
-        if(memcmp(code,e->before,e->size)&&(!e->previous||memcmp(code,e->previous,e->size))){bad("sound-shutdown-layout");goto done;}
+        if(memcmp(code,e->before,e->size)&&(!e->previous||memcmp(code,e->previous,e->size))&&(!e->previous2||memcmp(code,e->previous2,e->size))){bad("sound-shutdown-layout");goto done;}
         if(apply&&replace_bytes(fd,e->offset,e->after,e->size))goto done;
     }
     result=0;

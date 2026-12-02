@@ -339,8 +339,8 @@ static const struct api_guard look_ap_guards[] = {{0, 1, (const unsigned char[])
 static const struct api_guard sound_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
 static const struct api_guard sound_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
 static const struct api_guard custom_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
-struct sound_ap_edit {unsigned offset, size; const unsigned char *before, *after, *previous;};
-static const struct sound_ap_edit sound_lifecycle_edits[] = {{0, 1, (const unsigned char[]){0}, (const unsigned char[]){0}, 0}};
+struct sound_ap_edit {unsigned offset, size; const unsigned char *before, *after, *previous, *previous2;};
+static const struct sound_ap_edit sound_lifecycle_edits[] = {{0, 1, (const unsigned char[]){0}, (const unsigned char[]){0}, 0, 0}};
 static const unsigned sound_variant_offset = 0;
 static const unsigned char sound_variant_before[] = {0,0,0,0};
 static const unsigned char sound_variant_after[] = {0,0,0,0};
@@ -457,8 +457,8 @@ static const struct api_guard look_ap_guards[] = {{0, 1, (const unsigned char[])
 static const struct api_guard sound_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
 static const struct api_guard sound_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
 static const struct api_guard custom_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
-struct sound_ap_edit {unsigned offset, size; const unsigned char *before, *after, *previous;};
-static const struct sound_ap_edit sound_lifecycle_edits[] = {{0, 1, (const unsigned char[]){0}, (const unsigned char[]){0}, 0}};
+struct sound_ap_edit {unsigned offset, size; const unsigned char *before, *after, *previous, *previous2;};
+static const struct sound_ap_edit sound_lifecycle_edits[] = {{0, 1, (const unsigned char[]){0}, (const unsigned char[]){0}, 0, 0}};
 static const unsigned sound_variant_offset = 0;
 static const unsigned char sound_variant_before[] = {0,0,0,0};
 static const unsigned char sound_variant_after[] = {0,0,0,0};
@@ -1044,8 +1044,8 @@ static const struct api_guard look_ap_guards[] = {{0, 1, (const unsigned char[])
 static const struct api_guard sound_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
 static const struct api_guard sound_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
 static const struct api_guard custom_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
-struct sound_ap_edit {unsigned offset, size; const unsigned char *before, *after, *previous;};
-static const struct sound_ap_edit sound_lifecycle_edits[] = {{0, 1, (const unsigned char[]){0}, (const unsigned char[]){0}, 0}};
+struct sound_ap_edit {unsigned offset, size; const unsigned char *before, *after, *previous, *previous2;};
+static const struct sound_ap_edit sound_lifecycle_edits[] = {{0, 1, (const unsigned char[]){0}, (const unsigned char[]){0}, 0, 0}};
 static const unsigned sound_variant_offset = 0;
 static const unsigned char sound_variant_before[] = {0,0,0,0}, sound_variant_after[] = {0,0,0,0};
 static const unsigned char sound_front_before[] = {0,0}, sound_mechanical_before[] = {0,0};
@@ -2238,8 +2238,8 @@ static const struct api_guard look_ap_guards[] = {{0, 1, (const unsigned char[])
 static const struct api_guard sound_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
 static const struct api_guard sound_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
 static const struct api_guard custom_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
-struct sound_ap_edit {unsigned offset, size; const unsigned char *before, *after, *previous;};
-static const struct sound_ap_edit sound_lifecycle_edits[] = {{0, 1, (const unsigned char[]){0}, (const unsigned char[]){0}, 0}};
+struct sound_ap_edit {unsigned offset, size; const unsigned char *before, *after, *previous, *previous2;};
+static const struct sound_ap_edit sound_lifecycle_edits[] = {{0, 1, (const unsigned char[]){0}, (const unsigned char[]){0}, 0, 0}};
 static const unsigned sound_variant_offset = 0;
 static const unsigned char sound_variant_before[] = {0,0,0,0};
 static const unsigned char sound_variant_after[] = {0,0,0,0};
@@ -2580,6 +2580,186 @@ def test_pass9_drivers_exiftool_identity_jobs_and_fwtool_hardening(tmp_path, mon
         tf.addfile(ti, io.BytesIO(b'hi'))
     entries = list(tar.readTar(io.BytesIO(tbuf.getvalue())))
     assert len(entries) == 1 and entries[0].path == '/hello.txt'
+
+
+def test_pass10_sound_v2_to_v3_upgrade_and_factory_layout_completeness(tmp_path):
+    import json
+    import sys
+    sys.path[:0] = [str(ROOT / 'src/shutter_sound'), str(ROOT / 'src/vertical')]
+    import boot_sound
+    import candidate
+    import targeted_sound
+    from looktool import photofull, uploadgate, uploadpending, voicelock, whitebalance
+    from verticaltool import portraitgauge, portraitlayout
+
+    # 1. Verify factory-layout-2.01.json contains zero raw Sony bytes and covers all project windows.
+    layout = json.loads((ROOT / 'src/looks/assets/factory-layout-2.01.json').read_text(encoding='utf-8'))
+    assert layout['schema'] == 'a7c2-factory-layout/1'
+    assert 'zlib_base64' not in json.dumps(layout)
+    ap_rows = layout['programs']['appFw.so']['regions']
+    cp_rows = layout['programs']['cpapp-b.bin']['regions']
+    covered = lambda rows, at, sz: any(r['offset'] <= at and at + sz <= r['offset'] + r['bytes'] for r in rows)
+
+    for at, old, _ in boot_sound.expected_windows() + list(targeted_sound.EXTRA):
+        assert covered(ap_rows, at, len(old)), f'Missing AP sound window {hex(at)}'
+    for at, old, _ in voicelock.WINDOWS + voicelock.MENU_WINDOWS:
+        assert covered(ap_rows, at, len(old)), f'Missing AP voicelock window {hex(at)}'
+    for portrait, _, delta, _ in portraitlayout.PAIRS:
+        assert covered(ap_rows, portrait + delta, 4), f'Missing AP portraitlayout window {hex(portrait + delta)}'
+    assert covered(ap_rows, portraitgauge.OFFSET, len(portraitgauge.BEFORE))
+    assert covered(ap_rows, portraitgauge.VERTICAL_OFFSET, len(portraitgauge.VERTICAL_BEFORE))
+
+    for at, old, _ in candidate.WINDOWS:
+        assert covered(cp_rows, at, len(old)), f'Missing CP sound window {hex(at)}'
+    for at, old, _ in whitebalance.WINDOWS:
+        assert covered(cp_rows, at, len(old)), f'Missing CP WB window {hex(at)}'
+    for at, raw in uploadpending.factory_windows():
+        assert covered(cp_rows, at, len(raw)), f'Missing CP uploadpending window {hex(at)}'
+    assert covered(cp_rows, photofull.PREFIX_FILE, photofull.PREFIX_END - photofull.PREFIX_FILE)
+    ug = [r for r in cp_rows if r['offset'] <= uploadgate.OFFSET and uploadgate.OFFSET + 4 <= r['offset'] + r['bytes']]
+    assert len(ug) == 1 and ug[0]['offset'] == uploadgate.OFFSET and ug[0]['bytes'] == 4
+
+    # 2. Verify command.c sound_shutdown_fix upgrades stock, v1 (previous), and v2 (previous2) -> v3 in order.
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    cbytes = lambda raw: '{' + ','.join(str(v) for v in raw) + '}'
+    cfg = tmp_path / 'sound_v3_cfg.h'
+    cfg.write_text(f'''
+#ifdef __APPLE__
+#define st_mtim st_mtimespec
+#ifndef MS_REMOUNT
+#define MS_REMOUNT 32
+#endif
+#ifndef MS_RDONLY
+#define MS_RDONLY 1
+#endif
+#ifndef MS_NOSUID
+#define MS_NOSUID 2
+#endif
+#ifndef MS_NODEV
+#define MS_NODEV 4
+#endif
+#ifndef MS_NOEXEC
+#define MS_NOEXEC 8
+#endif
+#ifndef MS_SYNCHRONOUS
+#define MS_SYNCHRONOUS 16
+#endif
+#ifndef MS_MANDLOCK
+#define MS_MANDLOCK 64
+#endif
+#ifndef MS_NOATIME
+#define MS_NOATIME 1024
+#endif
+#ifndef MS_NODIRATIME
+#define MS_NODIRATIME 2048
+#endif
+#ifndef MS_RELATIME
+#define MS_RELATIME (1UL << 21)
+#endif
+#ifndef ST_NODEV
+#define ST_NODEV 4
+#endif
+#ifndef ST_NOEXEC
+#define ST_NOEXEC 8
+#endif
+#ifndef ST_SYNCHRONOUS
+#define ST_SYNCHRONOUS 16
+#endif
+#ifndef ST_MANDLOCK
+#define ST_MANDLOCK 64
+#endif
+#ifndef ST_NOATIME
+#define ST_NOATIME 1024
+#endif
+#ifndef ST_NODIRATIME
+#define ST_NODIRATIME 2048
+#endif
+#ifndef ST_RELATIME
+#define ST_RELATIME (1UL << 21)
+#endif
+#define mount(s, t, fs, f, d) ((void)(s), (void)(t), (void)(fs), (void)(f), (void)(d), 0)
+static ssize_t a7c2_test_readlink(const char *p, char *buf, size_t sz) {{
+    int fd_num = -1;
+    if (sscanf(p, "/proc/self/fd/%d", &fd_num) == 1 && fd_num >= 0) {{
+        char tmp[1024];
+        if (fcntl(fd_num, F_GETPATH, tmp) == 0) {{
+            size_t n = strlen(tmp);
+            if (n > sz) n = sz;
+            memcpy(buf, tmp, n);
+            return (ssize_t)n;
+        }}
+    }}
+    return readlink(p, buf, sz);
+}}
+#define readlink(p, b, s) a7c2_test_readlink((p), (b), (s))
+#endif
+#define API_FULL_NATIVE 0
+#define API_FIXED_BANK 0
+#define API_MENU_ICONS 0
+static const unsigned slot_mask = 63, photo_available = 0, sound_available = 1, custom_audio_available = 1;
+static const unsigned cp_file_size = 64U, ap_file_size = 256U;
+static const struct api_guard look_cp_guards[] = {{{{0, 1, (const unsigned char[]){{0}}}}}};
+static const struct api_guard look_ap_guards[] = {{{{0, 1, (const unsigned char[]){{0}}}}}};
+static const struct api_guard sound_cp_guards[] = {{{{0, 1, (const unsigned char[]){{0}}}}}};
+static const struct api_guard sound_ap_guards[] = {{{{0, 1, (const unsigned char[]){{0}}}}}};
+static const struct api_guard custom_ap_guards[] = {{{{0, 1, (const unsigned char[]){{0}}}}}};
+struct sound_ap_edit {{unsigned offset, size; const unsigned char *before, *after, *previous, *previous2;}};
+static const struct sound_ap_edit sound_lifecycle_edits[] = {{
+    {{16, 36, (const unsigned char[]){cbytes(targeted_sound.SHARE_OPEN_BEFORE)}, (const unsigned char[]){cbytes(targeted_sound.SHARE_OPEN_AFTER)}, 0, 0}},
+    {{64, 64, (const unsigned char[]){cbytes(targeted_sound.SHARE_BEFORE[:64])}, (const unsigned char[]){cbytes(targeted_sound.SHARE_AFTER[:64])}, (const unsigned char[]){cbytes(targeted_sound.SHARE_PREVIOUS[:64])}, (const unsigned char[]){cbytes(targeted_sound.SHARE_V2[:64])}}},
+    {{128, 52, (const unsigned char[]){cbytes(targeted_sound.SHARE_BEFORE[64:])}, (const unsigned char[]){cbytes(targeted_sound.SHARE_AFTER[64:])}, (const unsigned char[]){cbytes(targeted_sound.SHARE_PREVIOUS[64:])}, (const unsigned char[]){cbytes(targeted_sound.SHARE_V2[64:])}}}
+}};
+static const unsigned sound_variant_offset = 16;
+static const unsigned char sound_variant_before[] = {{0,0,0,0}};
+static const unsigned char sound_variant_after[] = {{1,0,0,0}};
+static const unsigned char sound_front_before[] = {{0,0}};
+static const unsigned char sound_mechanical_before[] = {{0,0}};
+static const unsigned table_offset = 0, table_magic = 0, table_layout = 0;
+static const unsigned photo_mask_offset = 0, photo_params_offset = 0;
+static const unsigned label_ids[] = {{0x0200ab2d,0x0200ab2c,0x0200ab2e,0x0200ab2f,0x0200ab30,0x0200ab31}};
+static const char *name_files[] = {{"string_english_horizontal.uxc"}};
+static const unsigned name_count = 1;
+#define SOUND_GATE_SIZE 4
+static const unsigned sound_table_offset = 24, sound_gate_offset = 32, sound_front_offset = 40, sound_mechanical_offset = 44;
+static const unsigned char sound_tables[][5] = {{{{0,0,0,0,0}},{{1,0,0,0,0}},{{2,0,0,0,0}},{{3,0,0,0,0}}}};
+static const unsigned char sound_gates[][SOUND_GATE_SIZE] = {{{{0,0,0,0}},{{1,0,0,0}},{{2,0,0,0}},{{3,0,0,0}}}};
+static const unsigned sound_flags[] = {{0, 1, 2, 3}};
+static const unsigned sound_states = 4;
+static const unsigned char sound_front[] = {{0,0}};
+static const unsigned char sound_mechanical[] = {{0,0}};
+''', encoding='ascii')
+    binary = tmp_path / 'a7c2-api-sound-v3'
+    done = subprocess.run([
+        cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-const-variable', '-Wno-unused-function',
+        '-I', str(tmp_path), '-I', str(ROOT / 'src/camera_api'),
+        '-DCAMERA_CONFIG="sound_v3_cfg.h"', '-DCAMERA_API_TEST=1',
+        str(ROOT / 'src/camera_api/command.c'), '-o', str(binary)
+    ], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+
+    for variant_name, open_bytes, share_bytes in (
+        ('stock', targeted_sound.SHARE_OPEN_BEFORE, targeted_sound.SHARE_BEFORE),
+        ('v1', targeted_sound.SHARE_OPEN_BEFORE, targeted_sound.SHARE_PREVIOUS),
+        ('v2', targeted_sound.SHARE_OPEN_BEFORE, targeted_sound.SHARE_V2),
+    ):
+        cam = tmp_path / f'cam-{variant_name}'
+        for d in ('cp', 'usr/lib', 'usr/share/avsystemsound', 'setting', 'tmp_wbshd', 'proc/sys/kernel/random'):
+            (cam / d).mkdir(parents=True)
+        (cam / 'cp/cpapp-b.bin').write_bytes(bytes(64))
+        ap = bytearray(256)
+        ap[16:52] = open_bytes
+        ap[64:180] = share_bytes
+        (cam / 'usr/lib/appFw.so').write_bytes(bytes(ap))
+        (cam / 'proc/sys/kernel/random/boot_id').write_text('00000000-0000-0000-0000-000000000002\n', encoding='ascii')
+        env = dict(os.environ, A7C2_TEST_ROOT=str(cam.resolve()))
+        res = subprocess.run([str(binary), 'sound', 'electronic', 'on'], env=env, capture_output=True, text=True, timeout=5)
+        assert res.returncode == 0, f'{variant_name}: {res.stdout} {res.stderr}'
+        updated = (cam / 'usr/lib/appFw.so').read_bytes()
+        assert updated[16:52] == targeted_sound.SHARE_OPEN_AFTER, variant_name
+        assert updated[64:180] == targeted_sound.SHARE_AFTER, variant_name
+
 
 
 
