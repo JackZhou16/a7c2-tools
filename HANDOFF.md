@@ -1,6 +1,6 @@
 # AI Handoff — A7C II Firmware Stability & Anti-Freeze Work
 
-> **Last updated**: 2026-12-02
+> **Last updated**: 2026-12-03
 > **Repository**: `https://github.com/JackZhou16/a7c2-tools` (fork of `https://github.com/QAQLeonard/a7c2-tools`)
 > **Active branch**: `fix/firmware-input-bounds` (branched from upstream `main` `af4228d` — 3.11)
 > **Primary goal**: Audit and harden on-camera firmware stability, prioritizing bugs that can cause the camera to freeze/lock up during use (typically only recoverable by removing the battery) or fail during shutdown/look-switching/updates.
@@ -281,12 +281,13 @@ All six CP/AP audit targets raised from `chocotan/a7c2-qemu` were resolved direc
 
 ## 5. How to Run Offline Tests Locally
 
-On this machine (without `pyusb`/`keystone`/`unicorn`/`PySide6`):
+Install the repository's test dependencies in a host virtual environment. Keep
+the root pytest fixture enabled so these tests reject physical USB enumeration.
 
 ```sh
 cd a7c2-tools
 PYTHONPATH=src:src/looks:src/looks/tests:src/shutter_sound:src/vertical:dev/desktop \
-  /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12 -m pytest --noconftest \
+  python -m pytest \
   dev/desktop/test_camera_api_stability.py \
   dev/desktop/test_wifi_ssh.py \
   dev/desktop/test_native_gamma.py \
@@ -295,10 +296,19 @@ PYTHONPATH=src:src/looks:src/looks/tests:src/shutter_sound:src/vertical:dev/desk
   dev/desktop/test_recovery.py \
   dev/desktop/test_camera_command.py \
   dev/desktop/test_log_startup.py \
+  dev/firmware/test_embed_updater.py \
   src/looks/tests/test_photobasis.py \
   src/looks/tests/test_photoformat.py \
   src/looks/tests/test_six.py -v
 ```
+
+On 2026-12-03 the host regression run reported 189 passed and 2 skipped for
+unavailable optional reference fixtures. A separate Unicorn run reported 75
+passed for preview switching, Gamma fallback, fixed-bank migration and sound.
+The outer DAT reader accepted the local official 2.01 container and all 57 AP
+and 51 CP recovery-region digests matched the local stock programs. These checks
+used host code, emulated instructions and local files. The full-system and
+physical checks in §4.2 remain pending.
 
 In a full dev environment (with `desktop-requirements.txt`, `keystone-engine`, `unicorn`, `capstone`, `pycryptodomex`, `pyusb`, `PySide6`):
 

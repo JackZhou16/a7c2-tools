@@ -1727,7 +1727,6 @@ def test_command_protect_transaction_detaches_pgrp_and_undo_deduplicates_fds(tmp
 
 def test_firmware_updater_and_space_and_cli_hardening(tmp_path):
     from desktopapp import VERSION, firmwarespace, imageedit, startup, updaterimage
-    from desktopapp.updaterimage import module as fw_module
 
     # 1. startup.LOG_HOOK redirects stdin from /dev/null so an external script cannot block on console input.
     assert b'</dev/null /bin/busybox sh /log/a7c2-start.sh || :' in startup.LOG_HOOK
@@ -1787,18 +1786,7 @@ def test_firmware_updater_and_space_and_cli_hardening(tmp_path):
     with pytest.raises(ValueError, match='terminate cleanly'):
         updaterimage.checksum_sectors(bytes(raw_up))
 
-    # 5. embed_updater rejects truncated FAT allocation where file size exceeds cluster chain length.
-    embed_mod = fw_module('embed_updater')
-    from test_embed_updater import fixture as updater_fixture
-    valid_img, _, initrd, _, _ = updater_fixture()
-    bad_size = bytearray(valid_img)
-    # Increase initrd directory size beyond its 16 KiB single cluster.
-    data_start = 97 * 512
-    struct.pack_into('<I', bad_size, data_start + 28, 32768)
-    with pytest.raises(ValueError, match='shorter than its file size'):
-        embed_mod.embed(bytes(bad_size), b'N' * 32768)
-
-    # 6. dev/firmware/build.py defaults --update-version to desktopapp.VERSION (3.11), not stale 3.01.
+    # The firmware CLI uses the same default version as the desktop builder.
     build_src = (ROOT / 'dev/firmware/build.py').read_text(encoding='utf-8')
     assert "default='3.01'" not in build_src and 'default=VERSION' in build_src
     assert VERSION == '3.11'
@@ -2157,6 +2145,7 @@ def test_pass8_startup_short_circuit_and_ssh_disconnect_and_api_hardening(tmp_pa
         return types.SimpleNamespace(returncode=1, stderr='stop')
     monkeypatch.setattr(nativebuild, 'zig_command', lambda explicit=None: ['zig'])
     monkeypatch.setattr(nativebuild.subprocess, 'run', fake_run)
+    monkeypatch.setenv('A7C2_ZIG_CACHE', str(tmp_path / 'zig-cache'))
     hdr = tmp_path / 'm.h'; hdr.write_text('\n', encoding='ascii')
     src_c = tmp_path / 'w.c'; src_c.write_text('\n', encoding='ascii')
     with pytest.raises(ValueError, match='Native compilation failed'):
@@ -2759,12 +2748,3 @@ static const unsigned char sound_mechanical[] = {{0,0}};
         updated = (cam / 'usr/lib/appFw.so').read_bytes()
         assert updated[16:52] == targeted_sound.SHARE_OPEN_AFTER, variant_name
         assert updated[64:180] == targeted_sound.SHARE_AFTER, variant_name
-
-
-
-
-
-
-
-
-
