@@ -1,5 +1,9 @@
 # Development guide
 
+## Preserving earlier tasks after rollback (2026-12-03)
+
+An on-camera look write can follow a pending update during the same boot. If byte rollback succeeds, the API restores the earlier `pending_reload` record and returns the current write failure with its rollback result. Sound writes still require a new boot when an earlier update is pending. The desktop retains an unresolved local write record and records the camera's shared task status as an observation. A status check on that workspace leaves the write pending review and sends only a read-only request.
+
 ## Camera API process isolation (2026-12-03)
 
 The camera API starts a write transaction only in a process group of its own. It accepts an existing group led by the command, including a command started as a session leader. If `setpgid` fails and the command is still in the caller's group, the API returns `transaction-process-group` before taking the resource lock, opening an undo journal, or changing mounts. Host fault injection covers look and sound writes, and the sound-enabled 2.01 build cross-compiles for Linux AArch64.

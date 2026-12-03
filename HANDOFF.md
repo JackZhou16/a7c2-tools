@@ -32,6 +32,7 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 19. `6bf68c7` — Keep WBI confirmation reliable during kernel-log overruns and interrupted reads.
 20. `c3f483f` — Correct the bundled portrait alias workers’ AArch64 flags and restrict the recovery variant.
 21. `1e78497` — Revalidate portrait frame files before on-camera writes.
+22. `948552d` — Require process isolation before camera API writes.
 
 ## Verified since Pass 10 (2026-12-03)
 
@@ -46,6 +47,7 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 - The portrait-frame simulator now expects the existing AArch64 result-file flags. The combined portrait, installer and WBI emulation run passed 29 tests. A focused host regression passed 110 tests. Two legacy desktop checks still refer to the absent `desktopapp.vertical_native` module and were outside that run. Current GUI installation selects portrait assets when building firmware and writes the corresponding setting separately.
 - The dynamically compiled portrait-frame worker now verifies device, inode, size, edited windows, and appended data on every writable descriptor before its first write. An early mapping refusal only checks the existing `/usr` mount state. An attempted writable remount always reaches read-only recovery. The combined emulation suite passed 34 tests, including a late replacement, truncation, changed window, changed restore tail, and failed writable-mount confirmation. The focused host regression again passed 110 tests. Physical portrait behavior and camera freezes during shooting still need hardware verification.
 - The on-camera API now verifies process-group isolation before starting a write transaction. With `setpgid` forced to fail and the command still in its caller's group, the old API successfully wrote the synthetic firmware fixture. Both look and sound writes now return `transaction-process-group` before creating the lock or journal. The sound update also passed when invoked as a session leader. The focused host run passed 91 tests and the sound-enabled stock 2.01 configuration cross-compiled for AArch64. Physical Wi-Fi disconnects during writes and shooting-time freezes remain unverified.
+- A verified look rollback now restores any earlier same-boot `pending_reload` task while reporting the current write failure. An injected failure after the first CP write proved that the old code overwrote a pending sound task with `rolled_back look`. The regression checks CP byte and length recovery, preservation of prior sound and look tasks, and refusal of another sound write until the boot ID changes. The desktop stores global task status as an observation for an unresolved write in the same workspace, keeping its original evidence for review. The focused suite passed 116 tests. Linux AArch64 compilation using the sound-enabled 2.01 configuration and the unified desktop smoke check with a synthetic look also passed. No physical shooting or cold restart results are available for this change.
 
 ---
 

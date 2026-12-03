@@ -144,10 +144,14 @@ static int task(void) {
     if(!strcmp(op,"look"))printf(",\"restart_method\":\"battery_removal\",\"runtime_verified\":false,\"restart_observed\":%s",restarted?"true":"false");
     puts("}");return 0;
 }
-static int ready(int look) {
+static int ready(int look,char pending_operation[32]) {
     char state[32],saved[40],op[32],current[40];int n=read_state(state,saved,op);if(n<0)return -1;if(!n)return 0;
     if(!strcmp(state,"running")||!strcmp(state,"failed"))return bad("previous-result-unknown");if(boot_id(current))return -1;
-    if(!look&&!strcmp(state,"pending_reload")&&!strcmp(saved,current))return bad("pending-reload");return 0;
+    if(!strcmp(state,"pending_reload")&&!strcmp(saved,current)){
+        if(!look)return bad("pending-reload");
+        strcpy(pending_operation,op);
+    }
+    return 0;
 }
 static int name_file(const char *filename,int slot,const char *name,int writing) {
     char p[640];snprintf(p,sizeof(p),"%s/usr/share/app/%s",root,filename);int fd=open(p,(writing?O_RDWR:O_RDONLY)|O_NOFOLLOW|O_CLOEXEC);
@@ -404,6 +408,7 @@ int main(int argc,char **argv) {
     if(protect_transaction())goto answer;
     char p[640];path(p,sizeof(p),"/tmp_wbshd/a7c2-resource-update.lock");
     if(mkdir(p,0700)){bad("busy");goto answer;}
+    char pending_operation[32]={0};
 #define CHECK_FILE(file,bytes,rows) check_file(file,bytes,rows,sizeof(rows)/sizeof(rows[0]))
     int checked=is_look?(CHECK_FILE("/cp/cpapp-b.bin",cp_file_size,look_cp_guards)||CHECK_FILE("/usr/lib/appFw.so",ap_file_size,look_ap_guards)):
         (CHECK_FILE("/cp/cpapp-b.bin",cp_file_size,sound_cp_guards)||CHECK_FILE("/usr/lib/appFw.so",ap_file_size,sound_ap_guards));
@@ -412,7 +417,7 @@ int main(int argc,char **argv) {
     if(!checked&&custom)checked=CHECK_FILE("/usr/lib/appFw.so",ap_file_size,custom_ap_guards);
     if(!checked&&!is_look&&custom_audio_available)checked=sound_shutdown_fix(0);
     if(!checked&&(custom||reset_sound))checked=audio_config(rows);
-    if(!checked)checked=ready(is_look);
+    if(!checked)checked=ready(is_look,pending_operation);
 #if API_FIXED_BANK
     if(!checked&&is_look)checked=fixed_prepare(slot,data,size);
 #endif
@@ -457,7 +462,10 @@ operation_done:
 #endif
         {
             const char *saved=error;int rollback=undo_active?undo_abort():0;
-            int state_error=save_state(undo_active&&!rollback?"rolled_back":"failed",operation);
+            int complete=undo_active&&!rollback;
+            /* A clean rollback restores the earlier task's restart obligation. */
+            int state_error=complete&&pending_operation[0]?save_state("pending_reload",pending_operation):
+                save_state(complete?"rolled_back":"failed",operation);
             if(state_error&&undo_active&&!rollback){rollback=1;undo_rolled_back=0;}
             error=rollback?"rollback-incomplete":saved;
         }

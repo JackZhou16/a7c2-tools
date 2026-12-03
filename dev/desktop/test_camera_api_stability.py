@@ -1134,6 +1134,35 @@ def test_cameraoperations_partial_batch_commit_never_reports_rolled_back(tmp_pat
     assert saved2['phase'] == 'ROLLED_BACK' and 'partial_commits' not in saved2
 
 
+@pytest.mark.parametrize('task_state,task_operation', [('pending_reload', 'sound'), ('pending_reload', 'look'), ('idle', '')])
+def test_cameraoperations_preserves_unresolved_write_during_status_checks(tmp_path, task_state, task_operation):
+    import json
+    from desktopapp import cameraoperations
+
+    record = tmp_path / 'command.private.json'
+    previous = dict(schema='a7c2-camera-api-job/1', phase='NEEDS_REVIEW',
+                    pending=dict(operation='look', arguments=[1, 'Previous']))
+    record.write_text(json.dumps(previous), encoding='utf-8')
+    observed = dict(state=task_state, operation=task_operation)
+    calls = []
+
+    class Channel:
+        def execute_api(self, command, data=None):
+            calls.append(command.split()[1:])
+            return dict(observed, api_protocol=2, sound_operations=['on'])
+
+    args = dict(workspace=str(tmp_path))
+    with pytest.raises(RuntimeError, match='上次写入结果仍待核对'):
+        cameraoperations.run('sound_on', args, tmp_path, connection=Channel())
+    result = cameraoperations.run('api_task', args, tmp_path, connection=Channel())
+    with pytest.raises(RuntimeError, match='上次写入结果仍待核对'):
+        cameraoperations.run('sound_on', args, tmp_path, connection=Channel())
+    assert calls == [['task'], ['task'], ['task']]
+    assert result['phase'] == 'NEEDS_REVIEW' and result['pending'] == previous['pending']
+    assert result['observed_task']['state'] == task_state
+    assert json.loads(record.read_text(encoding='utf-8')) == result
+
+
 def test_sshupdates_remounts_ro_on_staging_error_and_rejects_abnormal_api_exit(tmp_path, monkeypatch):
     import json
     from desktopapp import sshupdates
@@ -2765,3 +2794,37 @@ static const unsigned char sound_mechanical[] = {{0,0}};
         updated = (cam / 'usr/lib/appFw.so').read_bytes()
         assert updated[16:52] == targeted_sound.SHARE_OPEN_AFTER, variant_name
         assert updated[64:180] == targeted_sound.SHARE_AFTER, variant_name
+        if variant_name != 'stock':
+            continue
+
+        # An actual sound write created a pending task on this boot. Interrupt
+        # the following look after its first CP write has extended the file.
+        app = cam / 'usr/share/app'
+        app.mkdir()
+        count = 2866
+        uxc = bytearray(b'uxc\x07\0\0\0\0' + struct.pack('<HHI', 8, 5, count | (count << 12)) + b'\xff\xff' * count)
+        struct.pack_into('<H', uxc, 16 + 2 * (0xab2d - 0xa000), 0)
+        uxc.extend(struct.pack('<I4s', 0x1e00ab2d, b'ST\0\0'))
+        name = app / 'string_english_horizontal.uxc'
+        name.write_bytes(uxc)
+        cp = cam / 'cp/cpapp-b.bin'
+        cp_before = cp.read_bytes()
+        task_file = cam / 'setting/a7c2-api.task'
+        prior_sound = task_file.read_bytes()
+        for previous in (prior_sound, prior_sound.replace(b' sound\n', b' look\n')):
+            task_file.write_bytes(previous)
+            look = subprocess.run([str(binary), 'look', '1', 'Test'], input=bytes(1324),
+                                  env=dict(env, A7C2_API_FAIL_WRITE='2'), capture_output=True, timeout=5)
+            assert look.returncode == 1
+            assert json.loads(look.stdout) == dict(state='failed', error='injected-write-failure', rollback_complete=True)
+            assert cp.read_bytes() == cp_before and name.read_bytes() == uxc
+            assert not list((cam / 'tmp_wbshd').iterdir())
+            assert task_file.read_bytes() == previous
+        task_file.write_bytes(prior_sound)
+        task = subprocess.run([str(binary), 'task'], env=env, check=True, capture_output=True, timeout=5)
+        assert json.loads(task.stdout) == dict(state='pending_reload', operation='sound')
+        another_sound = [str(binary), 'sound', 'electronic', 'off']
+        denied = subprocess.run(another_sound, env=env, capture_output=True, timeout=5)
+        assert denied.returncode == 1 and json.loads(denied.stdout) == dict(state='failed', error='pending-reload')
+        (cam / 'proc/sys/kernel/random/boot_id').write_text('00000000-0000-0000-0000-000000000003\n', encoding='ascii')
+        subprocess.run(another_sound, env=env, check=True, capture_output=True, timeout=5)
