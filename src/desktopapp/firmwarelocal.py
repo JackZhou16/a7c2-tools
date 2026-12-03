@@ -352,6 +352,7 @@ def build(args,job):
             report['camera_command_bytes']=(out/'api/a7c2-api').stat().st_size
             files['rootfs'].update(prepare_hook(originals/'rootfs.img',out/'startup'))
         report.update(log_startup_script='/log/a7c2-start.sh',log_startup_errors_ignored=True,
+                      log_startup_dispatch='background_after_vendor_boot',
                       log_script_installed_on_device=False,SD_initialization_verified=False)
         edited=edit_images(originals,files,out/'edited-images')
         from .firmwarespace import report as capacity_report

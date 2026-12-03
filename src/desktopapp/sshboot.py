@@ -45,10 +45,10 @@ def patch_startup(original):
     marker=b'    /usr/bin/bootin.elf &\n'
     if original is None or original.count(marker)!=1 or b'wifi-ssh' in original:
         raise ValueError('Original C2 startup seam differs')
-    from .startup import patch_log_hook
+    from .startup import LOG_HOOK, patch_log_hook
     original=patch_log_hook(original)
     addition=b'    /usr/lib/a7c2-tools/ssh/wifi-ssh </dev/null >/dev/null 2>&1 &\n'
-    return original.replace(marker,marker+addition,1)
+    return original.replace(LOG_HOOK,LOG_HOOK+addition,1)
 
 
 def prepare_boot(args,output,rootfs,current=None):

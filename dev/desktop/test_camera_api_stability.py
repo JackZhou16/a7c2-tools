@@ -1728,8 +1728,8 @@ def test_command_protect_transaction_detaches_pgrp_and_undo_deduplicates_fds(tmp
 def test_firmware_updater_and_space_and_cli_hardening(tmp_path):
     from desktopapp import VERSION, firmwarespace, imageedit, startup, updaterimage
 
-    # 1. startup.LOG_HOOK redirects stdin from /dev/null so an external script cannot block on console input.
-    assert b'</dev/null /bin/busybox sh /log/a7c2-start.sh || :' in startup.LOG_HOOK
+    # The optional hook runs without sharing the init console.
+    assert b') </dev/null >/dev/null 2>&1 &' in startup.LOG_HOOK
 
     # 2. firmwarespace.inspect rejects corrupt ext2 superblocks with free_blocks > blocks or free_inodes > inodes.
     bad_ext2 = tmp_path / 'bad.img'
