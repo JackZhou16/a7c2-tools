@@ -25,6 +25,18 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 12. `4da7311` — Deep anti-freeze hardening from `chocotan/a7c2-qemu` hardware/boot cross-audit (`wifi_ssh.c` daemon detach & unexpected-exit tmpfs cleanup, `usb_command.c` `SIGCHLD`/`SIGPIPE` `rt_sigaction` reset & VFAT `fsync`, `command.c` pre-RO directory sync & `O_NOFOLLOW`/bounds/line-truncation guards, freestanding AArch64 `/proc/self/mem` `EINTR`/short-read & `O_CLOEXEC`/`O_NOFOLLOW` hardening, `-mno-outline-atomics`, `startup.py` zero-fork short-circuit, `sshupdates.py` fail-fast disconnect & temp cleanup, and non-`assert` invariants) *(Pass 8)*
 13. `cd23a00` — Cross-audit against `ArcaneLantern/a7cii-open-gate-test`, `YuuLuo/a7c2-service-preload`, `ma1co/Sony-PMCA-RE`, and `ma1co/fwtool.py` (`fl23/transport.py` length-delimited Senser reader, `camera_runtime/transport.py` empty-read stall/overshoot/handle-leak fixes, `fl23/usbdev.py` `0x0e8a` `auth.stop()` removal, `usbservice.py` macOS/120s re-enumeration, `usb_drivers.py`/`windows_pnp.py`/`exiftool.py`/`identity.py`/`trustinstall.py`/`jobs.py`/`usbrecovery.py`/`usbsettings.py`/`fl23/{core,backup}.py`/`devicejob.py`/`sound_state.py` & `fwtool` `lz77`/`axfs`/`cpio`/`tar`/`mbr` hardening) *(Pass 9)*
 14. *(Pass 10)* — Real-2.01 AP/CP disassembly & dual-CPU Unicorn audit (`targeted_sound.py`/`cameraapi.py`/`command.c` `SHARE_OPEN_HELPER` calling `dmm_open` after `dmm_alloc_share` with stock/v1/v2→v3 compat, `boot_sound.py`/`direct.py` 3-tier power-loss-safe AP+CP hook disarm ordering, complete metadata-only `factory-layout-2.01.json` + `build_factory_reference.py`, and real-2.01 ground-truth closure of §4.1 CP/AP audit items)
+15. `cd182e5` — Make the handoff regression tests reproducible on macOS.
+16. `bb4ce85` — Dispatch the optional startup hook in the background after `bootin.elf`.
+17. `73a8794` — Clean up Wi-Fi SSH sessions when their listener exits.
+
+## Verified since Pass 10 (2026-12-03)
+
+- The optional `/log/a7c2-start.sh` no longer blocks `init2` while waiting for later initialization. Both SSH configurations passed the simulated wait and shell syntax checks against the stock 2.01 `init2`.
+- Wi-Fi SSH observes listener exit while its PID is reserved, then stops the remaining group before reaping. Host tests cover active teardown, unexpected listener exit, and preservation of a detached transaction. The production binary cross-compiles for AArch64.
+- The local `chocotan/a7c2-qemu` checkout at `b3ad9f3` passed 35 host-side shutdown and QMP tests. The full guest boot still requires the documented Linux setup and custom QEMU build. [QEMU project](https://github.com/chocotan/a7c2-qemu/tree/b3ad9f3)
+- Extract the factory fixture from official 2.01 `BODYDATA.DAT` and point `A7C2_FIRMWARE_ROOT` at a directory containing `a7c2-2.01/components` with `appFw.so`, `cpapp-b.bin`, and `CX89700_ALLLANG.bin`. The factory binding test and six additional FL23 tests passed. The last regional-template test still needs its private historical manifest and source snapshot. A separate public-baseline comparison matched all 12 templates for the tested voice and portrait settings.
+- The post-SSH regression run passed 210 tests with one optional historical fixture skipped. Startup, SSH cleanup, and the factory fixture checks are complete at the stated offline coverage. Physical wake, shutdown and shooting lockups remain open.
+- The installer and restore worker now read `/proc/mounts` to EOF within the existing 8 KiB bound, retry interrupted reads, and reject incomplete lines. Corrected the brace syntax in the bundled build manifest and rebuilt both `installer.so` assets with Zig 0.13.0. Compared all 40 embedded windows and both hash tables against the previous binary. Ten AArch64-emulated tests passed, including a late `/usr` entry, a duplicate after the first read, and interruption and truncation cases.
 
 ---
 
@@ -239,7 +251,7 @@ Using lightweight Python research packages (`capstone`, `unicorn`, `pycryptodome
 
 ## 4. High-Priority Next Steps for the Next AI / Maintainer
 
-> **Important environment note**: This MacBook Air has `/Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12`, Apple `cc`/`clang`, and an out-of-repo scratch research venv (`capstone`, `unicorn`, `pycryptodomex`), but still does **NOT** have `keystone`, `pyusb`, `PySide6`, `zig`, `aarch64-linux-gnu-gcc`, or `qemu-aarch64` / `qemu-system-aarch64` installed. Never claim physical camera acceptance from offline/Unicorn tests.
+> **Toolchain checked on 2026-12-03**. Separate temporary Python environments supported native Zig 0.13.0 cross-compilation and the x86_64 Unicorn and Keystone wheels through Rosetta. Recreate them with the pinned project dependencies if the temporary folders expire. Full system QEMU and Linux network namespace tests still need a Linux host.
 
 ### 4.1 CP & AP Firmware Assembly Audit Results (Resolved Against Real 2.01 `appFw.so` + `cpapp-b.bin` in Pass 10)
 All six CP/AP audit targets raised from `chocotan/a7c2-qemu` were resolved directly against real 2.01 disassembly & dual-CPU Unicorn emulation:
@@ -261,10 +273,9 @@ All six CP/AP audit targets raised from `chocotan/a7c2-qemu` were resolved direc
 1. **`src/vertical/native/aliases.c` (lines 31 & 39) + prebuilt `src/vertical/assets/aliases*.so` + `dev/vertical/test_aliases.py` (lines 48 & 53)**:
    - **Confirmed AArch64 flag bug** (same bug fixed in `names.c` & `portrait_frames.c` in Pass 2): `rs_sync()` calls `op("/usr/share/app", 0x10000)` (`O_DIRECT` on AArch64 instead of `O_DIRECTORY=0x4000` / `0x8c000`) and `rs_source()` calls `op(src[i], 0x20000)` (`O_LARGEFILE` instead of `O_NOFOLLOW=0x8000` / `0x88000`).
    - **Deliberately left untouched** because `src/vertical/assets/aliases.so` and `aliases_recovery.so` are checked-in prebuilt AArch64 binaries (and `dev/vertical/test_aliases.py:48,53` currently asserts the old x86 values against those `.so` files). Once `zig` + `unicorn` are available, fix `aliases.c`, rebuild `aliases.so` and `aliases_recovery.so`, and update `dev/vertical/test_aliases.py` assertions together so source and binaries stay in sync.
-2. **`src/fl23/native/installer.c:69` (`mount_state()`) + prebuilt `src/{fl23,camera_runtime}/assets/installer.so`**:
-   - Uses a single `read()` (syscall 63) on `/proc/mounts` without an `EINTR`/EOF loop (on Linux `seq_file`, a read can stop at 4096 bytes before `/usr` appears). Tracked here so `installer.c` and both prebuilt `installer.so` assets can be updated and verified together once `zig` + `unicorn` are available.
+2. **Installer mount reader completed on 2026-12-03.** `src/fl23/native/installer.c` and both shipped `installer.so` copies were fixed and validated together. See the verification entry above and `dev/desktop/test_installer_mounts.py`. Physical remount acceptance remains pending.
 3. **`src/fl23/native/wbi.c` (`/dev/kmsg` `-EPIPE` handling) + prebuilt `src/{fl23,camera_runtime}/assets/wbi.so`**:
-   - Tracked alongside `installer.c` for rebuilding with `-mno-outline-atomics` and handling `/dev/kmsg` `-EPIPE` / `EINTR` cleanly when `zig` + `unicorn` are available.
+   - Pending separately from the installer. Rebuild both assets and validate `/dev/kmsg` reads across `-EPIPE` and `EINTR`.
 4. Run `dev/ssh/test_wifi_events_linux.py` under `unshare --net` with AArch64 `wifi-ssh` + real Dropbear to verify:
    - zero idle CPU ticks with the new `poll()` + self-pipe loop, `detach_daemon()`, `reap_child()`, and bounded netlink drain,
    - rapid Wi-Fi IP toggles without `ETXTBSY` or `/tmp_wbshd` tmpfs leaks,
@@ -283,6 +294,9 @@ All six CP/AP audit targets raised from `chocotan/a7c2-qemu` were resolved direc
 
 Install the repository's test dependencies in a host virtual environment. Keep
 the root pytest fixture enabled so these tests reject physical USB enumeration.
+Run `src/fl23/tests` and the desktop tests that use real firmware fixtures in
+separate pytest processes. They import different modules named `transport` and
+`core`.
 
 ```sh
 cd a7c2-tools

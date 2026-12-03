@@ -1,5 +1,9 @@
 # Development guide
 
+## Installer mount verification (2026-12-03)
+
+The FL23 installer reads `/proc/mounts` to EOF within its 8 KiB buffer, with up to three retries on interrupted reads. It checks for exactly one complete `/usr` row with the expected mode. The source manifest builds with Zig 0.13.0 using `looktool.nativebuild.compile_worker` with `installer.c` and `patch_manifest.h`. Both packaged copies use the resulting ELF and its SHA-256. AArch64 emulation verifies the bundled ELF's preflight report in normal, split, duplicate and incomplete cases.
+
 ## Wi-Fi SSH listener shutdown (2026-12-03)
 
 Use `waitid(WNOWAIT)` to observe listener exit while its PID is still reserved, signal its remaining process group, then reap the listener and remove the session directory. An active camera write can continue in its own process group. Shutdown keeps the existing time limits and retains the listener record if they expire before it can be reaped.

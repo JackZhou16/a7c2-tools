@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 安装或恢复 FL23 时读取完整挂载表，避免短读或系统调用中断导致漏掉后面的 `/usr` 条目。已重新构建两处随项目分发的 AArch64 安装程序。
 - Wi-Fi SSH 监听器退出时，清理同进程组内残留的会话进程。若到达关停期限仍无法回收监听器，守护进程保留当前监听器和暂存目录。
 - 先启动索尼原厂启动程序，再在后台执行可选的 `/log/a7c2-start.sh`。该脚本迟迟未退出时，系统仍可继续初始化。
 - 基于真实 2.01 AP/CP 反汇编与双核 Unicorn 仿真的深度审计与修复（Pass 10）：修复自定义机械快门声音共享逻辑（`src/shutter_sound/targeted_sound.py`、`src/desktopapp/cameraapi.py`、`src/camera_api/command.c`）—— 原 `SHARE_AFTER` v2 仅尾调用 `0x34d3628`（`dmm_alloc_share`，IPC `op 0x21 option=0`），导致共享机械声道 `1, 19..24` 返回 `cp_addr = 0x0`、`size = 0x0` 且 CP DMM 引用计数失衡（`share_count=8, open_count=1`）；现于已废弃的 `MISSING` 致命错误处理块 `0x2759b78` 放入 36 字节 `SHARE_OPEN_HELPER`，先调 `dmm_alloc_share`，状态为 0 时尾调用 `0x34d35a8`（`dmm_open`，IPC `op 0x24`）以回填有效物理地址／长度并平衡 `open_count`，`SHARE_AFTER` v3 保持前 64 字节与 v2 一致，并在 Python 与 `command.c`（新增 `previous2`）支持 stock/v1/v2 → v3 原子升级及逐字节还原；修复断电恢复拆钩顺序，`boot_sound.restore_priority()` 改为三级顺序（先撤 `BOOT`，次撤 `SHARE_ALLOC_CALL` 与 `SLICE_CALL`，再还原辅助代码），`direct.restore_priority()` 覆盖 `factory_reset`、`sound_restore`、`sound_reset`、`preview_native` 与 `preview_legacy`，确保 AP 声音调用与 CP `uploadpending` 钩子（`0x13550c`/`0x13554c`/`0x682ac8`）始终先于低地址辅助代码卸载；修复过期的 `src/looks/assets/factory-layout-2.01.json` 与 `dev/desktop/build_factory_reference.py`（改用 `targeted_sound.windows()`、补充 `photofull.PREFIX_FILE..PREFIX_END` 与 `--preserve-existing`），使一键恢复原厂完整覆盖所有项目 AP/CP 窗口（仍仅保留位置／长度／SHA-256 摘要，不含任何原厂字节）。离线 Unicorn 仿真与宿主机编译测试不代表实体机冷启动／音频验收。
