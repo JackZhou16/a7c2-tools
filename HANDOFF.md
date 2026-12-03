@@ -30,6 +30,7 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 17. `73a8794` — Clean up Wi-Fi SSH sessions when their listener exits.
 18. `6770e9b` — Read complete mount tables in the FL23 installer and rebuild both shipped copies.
 19. `6bf68c7` — Keep WBI confirmation reliable during kernel-log overruns and interrupted reads.
+20. `c3f483f` — Correct the bundled portrait alias workers’ AArch64 flags and restrict the recovery variant.
 
 ## Verified since Pass 10 (2026-12-03)
 
@@ -42,6 +43,7 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 - The WBI worker now assembles bounded sysfs text across short reads, retries interrupted reads, and continues after a kernel-log overrun within the existing 32-read limit. It stops the scan on the first fresh drop marker and reports missing evidence if the marker is lost. The vendor's write order and the 192-byte report ABI were checked in AArch64 emulation. Both `wbi.so` copies rebuild byte-for-byte with Zig 0.13.0 and ship with updated digests. The combined installer and WBI worker suite passed 22 tests. Linux guest and physical warm-resume behavior remain open. [Linux kernel log ABI](https://www.kernel.org/doc/Documentation/ABI/testing/dev-kmsg)
 - Both portrait alias workers use the Linux AArch64 flags for reading original banks and syncing their directory. Directory close errors are included in the transaction result. The recovery variant rejects add requests before it tries to remount or create links. Both bundled workers were rebuilt reproducibly with Zig 0.13.0, and `dev/vertical/test_aliases.py` exercised the shipped binaries, including directory-close failure and add rejection. The physical display and read-only remount checks remain open. [Linux AArch64 file flags](https://github.com/torvalds/linux/blob/master/arch/arm64/include/uapi/asm/fcntl.h)
 - The portrait-frame simulator now expects the existing AArch64 result-file flags. The combined portrait, installer and WBI emulation run passed 29 tests. A focused host regression passed 110 tests. Two legacy desktop checks still refer to the absent `desktopapp.vertical_native` module and were outside that run. Current GUI installation selects portrait assets when building firmware and writes the corresponding setting separately.
+- The dynamically compiled portrait-frame worker now verifies device, inode, size, edited windows, and appended data on every writable descriptor before its first write. An early mapping refusal only checks the existing `/usr` mount state. An attempted writable remount always reaches read-only recovery. The combined emulation suite passed 34 tests, including a late replacement, truncation, changed window, changed restore tail, and failed writable-mount confirmation. The focused host regression again passed 110 tests. Physical portrait behavior and camera freezes during shooting still need hardware verification.
 
 ---
 
