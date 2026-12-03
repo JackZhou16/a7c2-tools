@@ -1,5 +1,9 @@
 # Development guide
 
+## Portrait alias worker recovery (2026-12-03)
+
+Both workers open original banks with AArch64 `O_NOFOLLOW | O_CLOEXEC` and their directory with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`. A directory close error after sync reaches the existing failure and rollback path. The recovery worker rejects creation before requesting a writable mount. The two binaries were rebuilt with Zig 0.13.0 and exercised in AArch64 emulation. [Linux AArch64 file flags](https://github.com/torvalds/linux/blob/master/arch/arm64/include/uapi/asm/fcntl.h)
+
 ## WBI readback after kernel-log interruptions (2026-12-03)
 
 The WBI worker reads complete sysfs values within their fixed buffers. Its nonblocking kernel-log scan continues after `EINTR` or `EPIPE` within the existing 32-read limit and stops on the fresh drop record. The original write order, sysfs readback checks and report layout still apply. Zig 0.13.0 rebuilt both bundled AArch64 workers, and Unicorn tests exercise the shipped binary and its report. [Linux kernel log ABI](https://www.kernel.org/doc/Documentation/ABI/testing/dev-kmsg)

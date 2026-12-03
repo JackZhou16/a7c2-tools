@@ -1,5 +1,9 @@
 # 开发说明
 
+## 竖屏别名恢复程序（2026-12-03）
+
+两个版本读取原始图像库时都使用 AArch64 的 `O_NOFOLLOW | O_CLOEXEC`，打开目录时还使用 `O_DIRECTORY`。目录同步后的关闭错误会进入现有的失败与回滚流程。恢复版会在请求切换为可写挂载前拒绝新增别名。两份二进制已用 Zig 0.13.0 重建，并在 AArch64 仿真中完成验证。 [Linux AArch64 文件标志](https://github.com/torvalds/linux/blob/master/arch/arm64/include/uapi/asm/fcntl.h)
+
 ## 内核日志读取中断后的 WBI 读回（2026-12-03）
 
 WBI 程序在固定缓冲区内读完整的 sysfs 值。非阻塞内核日志读取遇到 `EINTR` 或 `EPIPE` 时会在原有的 32 次读取上限内继续，并在找到本次清除记录后停止。原有写入顺序、sysfs 读回校验及回报格式继续生效。两个随包分发的 AArch64 程序已用 Zig 0.13.0 重建，Unicorn 测试直接执行随包二进制并核对回报。 [Linux 内核日志 ABI](https://www.kernel.org/doc/Documentation/ABI/testing/dev-kmsg)

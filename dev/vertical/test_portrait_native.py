@@ -75,7 +75,9 @@ def execute(candidate,mode,contents=None,*,short=0,fail_window=None,fail_ro=Fals
         if no in (172,175):ret=47 if no==172 else 0
         elif no==56:
             path=text(a[1]);flags=a[2]
-            if flags==0x241:files[path]=bytearray()
+            if path=='/tmp/jiritsu/portrait.result':
+                assert flags==0x88241
+                files[path]=bytearray()
             elif path not in files and path not in ('/proc/mounts','/proc/self/mem'):ret=-2
             if not ret:ret=10+len(handles);handles[ret]=[path,0,flags]
         elif no==35:
