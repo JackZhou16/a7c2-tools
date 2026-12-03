@@ -1,5 +1,9 @@
 # Development guide
 
+## Camera API process isolation (2026-12-03)
+
+The camera API starts a write transaction only in a process group of its own. It accepts an existing group led by the command, including a command started as a session leader. If `setpgid` fails and the command is still in the caller's group, the API returns `transaction-process-group` before taking the resource lock, opening an undo journal, or changing mounts. Host fault injection covers look and sound writes, and the sound-enabled 2.01 build cross-compiles for Linux AArch64.
+
 ## Portrait frame write preflight (2026-12-03)
 
 `portrait_frames.c` records the device, inode and size of each resource during preflight. After reopening the files for writing, it checks those values and revalidates every edited window and appended tail before the first write or truncate. If the mapping check refuses the operation before a writable remount is attempted, the worker only reads the mount state. A failed writable remount or readback still triggers read-only recovery. These paths are covered by AArch64 emulation.

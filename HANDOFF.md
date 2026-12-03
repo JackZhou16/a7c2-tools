@@ -31,6 +31,7 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 18. `6770e9b` — Read complete mount tables in the FL23 installer and rebuild both shipped copies.
 19. `6bf68c7` — Keep WBI confirmation reliable during kernel-log overruns and interrupted reads.
 20. `c3f483f` — Correct the bundled portrait alias workers’ AArch64 flags and restrict the recovery variant.
+21. `1e78497` — Revalidate portrait frame files before on-camera writes.
 
 ## Verified since Pass 10 (2026-12-03)
 
@@ -44,6 +45,7 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 - Both portrait alias workers use the Linux AArch64 flags for reading original banks and syncing their directory. Directory close errors are included in the transaction result. The recovery variant rejects add requests before it tries to remount or create links. Both bundled workers were rebuilt reproducibly with Zig 0.13.0, and `dev/vertical/test_aliases.py` exercised the shipped binaries, including directory-close failure and add rejection. The physical display and read-only remount checks remain open. [Linux AArch64 file flags](https://github.com/torvalds/linux/blob/master/arch/arm64/include/uapi/asm/fcntl.h)
 - The portrait-frame simulator now expects the existing AArch64 result-file flags. The combined portrait, installer and WBI emulation run passed 29 tests. A focused host regression passed 110 tests. Two legacy desktop checks still refer to the absent `desktopapp.vertical_native` module and were outside that run. Current GUI installation selects portrait assets when building firmware and writes the corresponding setting separately.
 - The dynamically compiled portrait-frame worker now verifies device, inode, size, edited windows, and appended data on every writable descriptor before its first write. An early mapping refusal only checks the existing `/usr` mount state. An attempted writable remount always reaches read-only recovery. The combined emulation suite passed 34 tests, including a late replacement, truncation, changed window, changed restore tail, and failed writable-mount confirmation. The focused host regression again passed 110 tests. Physical portrait behavior and camera freezes during shooting still need hardware verification.
+- The on-camera API now verifies process-group isolation before starting a write transaction. With `setpgid` forced to fail and the command still in its caller's group, the old API successfully wrote the synthetic firmware fixture. Both look and sound writes now return `transaction-process-group` before creating the lock or journal. The sound update also passed when invoked as a session leader. The focused host run passed 91 tests and the sound-enabled stock 2.01 configuration cross-compiled for AArch64. Physical Wi-Fi disconnects during writes and shooting-time freezes remain unverified.
 
 ---
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Stop on-camera look and sound writes before starting a transaction if the command cannot leave the caller’s process group. This prevents Wi-Fi SSH shutdown from killing a write through that group.
 - Revalidate all portrait frame files after switching `/usr` to writable so a late file change stops the operation before any asset is modified. A mapping refusal leaves an already read-only mount alone.
 - Correct the AArch64 open flags for portrait alias resources and their directory, detect close failures after sync, and limit the recovery worker to inspection and removal.
 - Keep WBI readback reliable during interrupted sysfs reads and kernel-log overruns. Require fresh confirmation within the existing read limit.

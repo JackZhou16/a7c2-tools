@@ -35,7 +35,7 @@ static int bad(const char *why){error=why;return -1;}
 static int protect_transaction(void){
     /* Detach from Dropbear's process group so a Wi-Fi drop cannot SIGKILL an
        active /cp or /usr write transaction via kill(-dropbear_pid, SIGKILL). */
-    (void)setpgid(0,0);
+    if(setpgid(0,0)&&getpgrp()!=getpid())return bad("transaction-process-group");
     struct sigaction action={.sa_handler=SIG_IGN};sigemptyset(&action.sa_mask);
     if(sigaction(SIGHUP,&action,NULL)||sigaction(SIGINT,&action,NULL)||
        sigaction(SIGTERM,&action,NULL)||sigaction(SIGPIPE,&action,NULL))

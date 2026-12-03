@@ -2615,6 +2615,11 @@ def test_pass10_sound_v2_to_v3_upgrade_and_factory_layout_completeness(tmp_path)
     cbytes = lambda raw: '{' + ','.join(str(v) for v in raw) + '}'
     cfg = tmp_path / 'sound_v3_cfg.h'
     cfg.write_text(f'''
+static int test_setpgid(pid_t pid, pid_t pgid) {{
+    if (getenv("A7C2_TEST_PGID_DENIED")) {{ errno = EPERM; return -1; }}
+    return setpgid(pid, pgid);
+}}
+#define setpgid test_setpgid
 #ifdef __APPLE__
 #define st_mtim st_mtimespec
 #ifndef MS_REMOUNT
@@ -2743,7 +2748,19 @@ static const unsigned char sound_mechanical[] = {{0,0}};
         (cam / 'usr/lib/appFw.so').write_bytes(bytes(ap))
         (cam / 'proc/sys/kernel/random/boot_id').write_text('00000000-0000-0000-0000-000000000002\n', encoding='ascii')
         env = dict(os.environ, A7C2_TEST_ROOT=str(cam.resolve()))
-        res = subprocess.run([str(binary), 'sound', 'electronic', 'on'], env=env, capture_output=True, text=True, timeout=5)
+        command = [str(binary), 'sound', 'electronic', 'on']
+        if variant_name == 'stock':
+            for args, payload in ((command, b''), ([str(binary), 'look', '1', 'Test'], bytes(1324))):
+                denied = subprocess.run(args, input=payload, env=dict(env, A7C2_TEST_PGID_DENIED='1'),
+                                        capture_output=True, timeout=5)
+                assert (denied.returncode, denied.stdout.strip()) == (
+                    1, b'{"state":"failed","error":"transaction-process-group"}')
+            assert (cam / 'usr/lib/appFw.so').read_bytes() == ap
+            assert (cam / 'cp/cpapp-b.bin').read_bytes() == bytes(64)
+            assert not list((cam / 'setting').iterdir())
+            assert not list((cam / 'tmp_wbshd').iterdir())
+        res = subprocess.run(command, env=env, start_new_session=(variant_name == 'v2'),
+                             capture_output=True, text=True, timeout=5)
         assert res.returncode == 0, f'{variant_name}: {res.stdout} {res.stderr}'
         updated = (cam / 'usr/lib/appFw.so').read_bytes()
         assert updated[16:52] == targeted_sound.SHARE_OPEN_AFTER, variant_name
