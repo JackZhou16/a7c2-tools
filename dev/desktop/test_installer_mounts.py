@@ -6,18 +6,12 @@ import struct
 import pytest
 
 from desktopapp.paths import ROOT
-
-unicorn = pytest.importorskip('unicorn')
-elftools = pytest.importorskip('elftools.elf.elffile')
-from unicorn import arm64_const as regs
+from native_worker_fixture import run_worker
 
 
 ASSETS = ROOT / 'src/fl23/assets'
 MOUNT = b'/dev/nflasha15 /usr ext2 ro,nosuid,nodev,noatime 0 0\n'
 OTHER = b'none /misc tmpfs ro,nosuid 0 0\n'
-BASE = 0x10000000
-STACK = 0x20000000
-RETURN = 0x30000000
 REQUEST = '/tmp/jiritsu/a7c2.install.request'
 RESULT = '/tmp/jiritsu/a7c2.install.result'
 
@@ -32,31 +26,11 @@ def test_bundled_installers_match_their_manifests():
 
 
 def run_preflight(mounts, read_limit, interruptions):
-    cpu = unicorn.Uc(unicorn.UC_ARCH_ARM64, unicorn.UC_MODE_ARM)
-    cpu.mem_map(BASE, 0x100000)
-    cpu.mem_map(STACK, 0x10000)
-    cpu.mem_map(RETURN, 0x1000)
-    with (ASSETS / 'installer.so').open('rb') as stream:
-        elf = elftools.ELFFile(stream)
-        for segment in elf.iter_segments():
-            if segment['p_type'] == 'PT_LOAD' and segment['p_filesz']:
-                cpu.mem_write(BASE + segment['p_vaddr'], segment.data())
-        for relocation in elf.get_section_by_name('.rela.dyn').iter_relocations():
-            assert relocation['r_info_type'] == 1027
-            cpu.mem_write(BASE + relocation['r_offset'], struct.pack('<Q', BASE + relocation['r_addend']))
-        init = next(tag.entry.d_val for tag in elf.get_section_by_name('.dynamic').iter_tags()
-                    if tag.entry.d_tag == 'DT_INIT')
-    cpu.reg_write(regs.UC_ARM64_REG_SP, STACK + 0x10000)
-    cpu.reg_write(regs.UC_ARM64_REG_X30, RETURN)
-    cpu.reg_write(regs.UC_ARM64_REG_CPACR_EL1, 0x300000)
     handles = {}
     report = bytearray()
     inspected = []
 
-    def call(uc, _number, _data):
-        op = uc.reg_read(regs.UC_ARM64_REG_X8)
-        args = [uc.reg_read(reg) for reg in (regs.UC_ARM64_REG_X0, regs.UC_ARM64_REG_X1,
-                                          regs.UC_ARM64_REG_X2, regs.UC_ARM64_REG_X3)]
+    def call(uc, op, args):
         result = 0
         if op == 56:
             raw = bytes(uc.mem_read(args[1], 128))
@@ -93,11 +67,9 @@ def run_preflight(mounts, read_limit, interruptions):
             del handles[args[0]]
         else:
             assert op in {35, 82, 172, 175}, op
-        uc.reg_write(regs.UC_ARM64_REG_X0, result & ((1 << 64) - 1))
+        return result
 
-    cpu.hook_add(unicorn.UC_HOOK_INTR, call)
-    cpu.emu_start(BASE + init, RETURN, count=500_000)
-    assert cpu.reg_read(regs.UC_ARM64_REG_PC) == RETURN
+    run_worker(ASSETS / 'installer.so', call)
     assert len(report) == 240 and report[:8] == b'A7IRP001' and not handles
     status = struct.unpack_from('<q', report, 24)[0]
     readonly = struct.unpack_from('<q', report, 48)[0]

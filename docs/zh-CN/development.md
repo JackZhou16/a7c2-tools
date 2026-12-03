@@ -1,5 +1,9 @@
 # 开发说明
 
+## 内核日志读取中断后的 WBI 读回（2026-12-03）
+
+WBI 程序在固定缓冲区内读完整的 sysfs 值。非阻塞内核日志读取遇到 `EINTR` 或 `EPIPE` 时会在原有的 32 次读取上限内继续，并在找到本次清除记录后停止。原有写入顺序、sysfs 读回校验及回报格式继续生效。两个随包分发的 AArch64 程序已用 Zig 0.13.0 重建，Unicorn 测试直接执行随包二进制并核对回报。 [Linux 内核日志 ABI](https://www.kernel.org/doc/Documentation/ABI/testing/dev-kmsg)
+
 ## 安装程序挂载状态校验（2026-12-03）
 
 FL23 安装程序在 8 KiB 缓冲区内读取 `/proc/mounts` 直至 EOF。读取被中断时最多重试三次，随后确认只有一条完整的 `/usr` 记录且挂载模式符合预期。使用 Zig 0.13.0 调用 `looktool.nativebuild.compile_worker` 编译 `installer.c` 和 `patch_manifest.h`，两个发行目录使用相同的 ELF 和 SHA-256。AArch64 仿真测试核对了实际随包分发的 ELF 在正常、分段、重复和截断输入下的预检结果。

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep WBI readback reliable during interrupted sysfs reads and kernel-log overruns. Require fresh confirmation within the existing read limit.
 - Verify the entire mount table when installing or restoring FL23. Short or interrupted reads can no longer hide a later `/usr` row. Rebuilt both bundled AArch64 installers.
 - Stop remaining Wi-Fi SSH session processes when the listener exits. The daemon keeps the current listener and staging directory if its shutdown deadlines expire.
 - Launch the optional `/log/a7c2-start.sh` in the background after starting Sony's boot program. An unfinished hook no longer holds up the rest of init.

@@ -28,6 +28,7 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 15. `cd182e5` — Make the handoff regression tests reproducible on macOS.
 16. `bb4ce85` — Dispatch the optional startup hook in the background after `bootin.elf`.
 17. `73a8794` — Clean up Wi-Fi SSH sessions when their listener exits.
+18. `6770e9b` — Read complete mount tables in the FL23 installer and rebuild both shipped copies.
 
 ## Verified since Pass 10 (2026-12-03)
 
@@ -37,6 +38,7 @@ Commits on `fix/firmware-input-bounds` (oldest → newest):
 - Extract the factory fixture from official 2.01 `BODYDATA.DAT` and point `A7C2_FIRMWARE_ROOT` at a directory containing `a7c2-2.01/components` with `appFw.so`, `cpapp-b.bin`, and `CX89700_ALLLANG.bin`. The factory binding test and six additional FL23 tests passed. The last regional-template test still needs its private historical manifest and source snapshot. A separate public-baseline comparison matched all 12 templates for the tested voice and portrait settings.
 - The post-SSH regression run passed 210 tests with one optional historical fixture skipped. Startup, SSH cleanup, and the factory fixture checks are complete at the stated offline coverage. Physical wake, shutdown and shooting lockups remain open.
 - The installer and restore worker now read `/proc/mounts` to EOF within the existing 8 KiB bound, retry interrupted reads, and reject incomplete lines. Corrected the brace syntax in the bundled build manifest and rebuilt both `installer.so` assets with Zig 0.13.0. Compared all 40 embedded windows and both hash tables against the previous binary. Ten AArch64-emulated tests passed, including a late `/usr` entry, a duplicate after the first read, and interruption and truncation cases.
+- The WBI worker now assembles bounded sysfs text across short reads, retries interrupted reads, and continues after a kernel-log overrun within the existing 32-read limit. It stops the scan on the first fresh drop marker and reports missing evidence if the marker is lost. The vendor's write order and the 192-byte report ABI were checked in AArch64 emulation. Both `wbi.so` copies rebuild byte-for-byte with Zig 0.13.0 and ship with updated digests. The combined installer and WBI worker suite passed 22 tests. Linux guest and physical warm-resume behavior remain open. [Linux kernel log ABI](https://www.kernel.org/doc/Documentation/ABI/testing/dev-kmsg)
 
 ---
 
@@ -274,8 +276,7 @@ All six CP/AP audit targets raised from `chocotan/a7c2-qemu` were resolved direc
    - **Confirmed AArch64 flag bug** (same bug fixed in `names.c` & `portrait_frames.c` in Pass 2): `rs_sync()` calls `op("/usr/share/app", 0x10000)` (`O_DIRECT` on AArch64 instead of `O_DIRECTORY=0x4000` / `0x8c000`) and `rs_source()` calls `op(src[i], 0x20000)` (`O_LARGEFILE` instead of `O_NOFOLLOW=0x8000` / `0x88000`).
    - **Deliberately left untouched** because `src/vertical/assets/aliases.so` and `aliases_recovery.so` are checked-in prebuilt AArch64 binaries (and `dev/vertical/test_aliases.py:48,53` currently asserts the old x86 values against those `.so` files). Once `zig` + `unicorn` are available, fix `aliases.c`, rebuild `aliases.so` and `aliases_recovery.so`, and update `dev/vertical/test_aliases.py` assertions together so source and binaries stay in sync.
 2. **Installer mount reader completed on 2026-12-03.** `src/fl23/native/installer.c` and both shipped `installer.so` copies were fixed and validated together. See the verification entry above and `dev/desktop/test_installer_mounts.py`. Physical remount acceptance remains pending.
-3. **`src/fl23/native/wbi.c` (`/dev/kmsg` `-EPIPE` handling) + prebuilt `src/{fl23,camera_runtime}/assets/wbi.so`**:
-   - Pending separately from the installer. Rebuild both assets and validate `/dev/kmsg` reads across `-EPIPE` and `EINTR`.
+3. **WBI reader completed on 2026-12-03.** `src/fl23/native/wbi.c` and both shipped `wbi.so` copies were updated. `dev/desktop/test_wbi_worker.py` covers `/dev/kmsg` overruns and interruptions, sysfs short reads, missing evidence and the original write order. The companion repo's WBI parser tests pass 19 cases on macOS with a canonical temporary path. Its open-descriptor case needs Linux `/proc/self/fd`.
 4. Run `dev/ssh/test_wifi_events_linux.py` under `unshare --net` with AArch64 `wifi-ssh` + real Dropbear to verify:
    - zero idle CPU ticks with the new `poll()` + self-pipe loop, `detach_daemon()`, `reap_child()`, and bounded netlink drain,
    - rapid Wi-Fi IP toggles without `ETXTBSY` or `/tmp_wbshd` tmpfs leaks,

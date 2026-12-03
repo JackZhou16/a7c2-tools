@@ -1,5 +1,9 @@
 # Development guide
 
+## WBI readback after kernel-log interruptions (2026-12-03)
+
+The WBI worker reads complete sysfs values within their fixed buffers. Its nonblocking kernel-log scan continues after `EINTR` or `EPIPE` within the existing 32-read limit and stops on the fresh drop record. The original write order, sysfs readback checks and report layout still apply. Zig 0.13.0 rebuilt both bundled AArch64 workers, and Unicorn tests exercise the shipped binary and its report. [Linux kernel log ABI](https://www.kernel.org/doc/Documentation/ABI/testing/dev-kmsg)
+
 ## Installer mount verification (2026-12-03)
 
 The FL23 installer reads `/proc/mounts` to EOF within its 8 KiB buffer, with up to three retries on interrupted reads. It checks for exactly one complete `/usr` row with the expected mode. The source manifest builds with Zig 0.13.0 using `looktool.nativebuild.compile_worker` with `installer.c` and `patch_manifest.h`. Both packaged copies use the resulting ELF and its SHA-256. AArch64 emulation verifies the bundled ELF's preflight report in normal, split, duplicate and incomplete cases.

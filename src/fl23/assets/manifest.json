@@ -11,7 +11,7 @@
     "probe.so": "fea02971a2d7ad2e1661fef924de99624fd4182ed6283e8037499f60bbc8de30",
     "r5_fl23_reference.json": "1553c8d42c89a43c13e9618faab04aaa3a9c068f5b841efa6c0ab76ed61f303f",
     "runtime.so": "e8a5efa72a6c6f3126247e838a65001ea2c6987f97cf4fb25d896e8de79b7700",
-    "wbi.so": "8d73d55bf89a8400b1c00130b514405d850553536f222fca0eb3959eb0a0be25"
+    "wbi.so": "ade8fdbb21ef5377c692d09a35dc3b46a01c55410e433fcb98c6e09c9b26692c"
   },
   "hardware_scope": "One body; user confirmed FL2, FL3, ST photography and playback after battery removal. Portable frontend not independently hardware-tested.",
   "normal_signed_memory_card_updater": false,
