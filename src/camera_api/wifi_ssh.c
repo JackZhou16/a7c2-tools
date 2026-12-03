@@ -73,16 +73,6 @@ static void wifi_address(char *out,size_t size) {
     }
     freeifaddrs(all);
 }
-static int wait_child_bounded(pid_t pid,int steps) {
-    for(int i=0;i<steps;i++) {
-        pid_t r=waitpid(pid,NULL,WNOHANG);
-        if(r==pid||(r<0&&errno==ECHILD))return 1;
-        struct timespec ts={.tv_sec=STOP_STEP_MS/1000,.tv_nsec=(STOP_STEP_MS%1000)*1000000L};
-        nanosleep(&ts,NULL);
-    }
-    pid_t r=waitpid(pid,NULL,WNOHANG);
-    return r==pid||(r<0&&errno==ECHILD);
-}
 static void cleanup_session_dir(void) {
     unlink(STATE_ROOT "/a7c2-ssh-boot/dropbear");
     unlink(STATE_ROOT "/a7c2-ssh-boot/hostkey");
@@ -93,13 +83,28 @@ static void cleanup_session_dir(void) {
 }
 static int reap_child(pid_t *child) {
     if(*child<=0)return 0;
-    pid_t w=waitpid(*child,NULL,WNOHANG);
-    if(w==*child||(w<0&&errno==ECHILD)){
-        *child=0;
-        cleanup_session_dir();
-        return 1;
+    pid_t pid=*child;
+    siginfo_t status={0};
+    if(waitid(P_PID,(id_t)pid,&status,WEXITED|WNOHANG|WNOWAIT)){
+        if(errno!=ECHILD)return 0;
+    }else{
+        if(!status.si_pid)return 0;
+        /* Keep the leader's ID reserved until its remaining group is stopped.
+           Camera write transactions detach from this group before writing. */
+        kill(-pid,SIGKILL);
+        if(waitpid(pid,NULL,WNOHANG)!=pid)return 0;
     }
-    return 0;
+    *child=0;
+    cleanup_session_dir();
+    return 1;
+}
+static int wait_child_bounded(pid_t *child,int steps) {
+    for(int i=0;i<steps;i++) {
+        if(reap_child(child))return 1;
+        struct timespec ts={.tv_sec=STOP_STEP_MS/1000,.tv_nsec=(STOP_STEP_MS%1000)*1000000L};
+        nanosleep(&ts,NULL);
+    }
+    return reap_child(child);
 }
 static void detach_daemon(void) {
     (void)setsid();
@@ -108,16 +113,13 @@ static void detach_daemon(void) {
     if(getrlimit(RLIMIT_NOFILE,&rl)||rl.rlim_cur>1024)rl.rlim_cur=1024;
     for(rlim_t fd=3;fd<rl.rlim_cur;fd++)close((int)fd);
 }
-static void stop_service(pid_t *child) {
-    if(*child<=0)return;
+static int stop_service(pid_t *child) {
+    if(*child<=0||reap_child(child))return 1;
     pid_t pid=*child;
     if(kill(-pid,SIGTERM)&&errno==ESRCH)kill(pid,SIGTERM);
-    if(!wait_child_bounded(pid,STOP_TERM_STEPS)){
-        kill(-pid,SIGKILL);kill(pid,SIGKILL);
-        wait_child_bounded(pid,STOP_KILL_STEPS);
-    }
-    *child=0;
-    cleanup_session_dir();
+    if(wait_child_bounded(child,STOP_TERM_STEPS))return 1;
+    kill(-pid,SIGKILL);kill(pid,SIGKILL);
+    return wait_child_bounded(child,STOP_KILL_STEPS);
 }
 #ifndef WIFI_SSH_TEST
 int main(void) {
@@ -139,8 +141,8 @@ int main(void) {
     while(!quitting) {
         if(child_changed){child_changed=0;drain_wake();reap_child(&child);}
         char ready[INET_ADDRSTRLEN];wifi_address(ready,sizeof(ready));
-        if(strcmp(ready,active)) {
-            stop_service(&child);snprintf(active,sizeof(active),"%s",ready);
+        if(strcmp(ready,active)&&stop_service(&child)) {
+            snprintf(active,sizeof(active),"%s",ready);
             if(active[0]&&!quitting) {
                 sigset_t blocked,previous;sigemptyset(&blocked);
                 sigaddset(&blocked,SIGTERM);sigaddset(&blocked,SIGINT);
@@ -179,6 +181,8 @@ int main(void) {
             if(fatal)break;
         }
     }
-    stop_service(&child);cleanup_session_dir();close(fd);close(wake_pipe[0]);close(wake_pipe[1]);close(lock);return 0;
+    int stopped=stop_service(&child);
+    if(stopped)cleanup_session_dir();
+    close(fd);close(wake_pipe[0]);close(wake_pipe[1]);close(lock);return stopped?0:1;
 }
 #endif

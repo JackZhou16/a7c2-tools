@@ -1,5 +1,11 @@
 # Development guide
 
+## Wi-Fi SSH listener shutdown (2026-12-03)
+
+Use `waitid(WNOWAIT)` to observe listener exit while its PID is still reserved, signal its remaining process group, then reap the listener and remove the session directory. An active camera write can continue in its own process group. Shutdown keeps the existing time limits and retains the listener record if they expire before it can be reaped.
+
+The QEMU project's host-side shutdown tests help check how owners acknowledge and finish teardown. The firmware change itself is covered by host process-group tests and an AArch64 cross-build. Full system and physical Wi-Fi shutdown remain pending. [QEMU shutdown tests](https://github.com/chocotan/a7c2-qemu/tree/b3ad9f3/runtime/analysis)
+
 ## Optional boot hook isolation (2026-12-03)
 
 Both generated startup variants launch Sony's `bootin.elf` before dispatching the optional `/log/a7c2-start.sh`. An existing readable regular file is dispatched in a background shell that checks for normal boot and uses its own standard streams. Scripts that depend on later initialization can wait there without blocking `init2`. Hook output goes to `/dev/null`. A shell fixture reproduces the former boot wait, and the local stock 2.01 rootfs supplies the original script for syntax validation.

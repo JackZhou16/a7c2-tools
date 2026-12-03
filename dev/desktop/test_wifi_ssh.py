@@ -26,6 +26,53 @@ def wifi_harness(tmp_path_factory):
 
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
+    int detached = !strcmp(argv[1], "detached-transaction");
+    if (!strcmp(argv[1], "leader-exits") || !strcmp(argv[1], "stop-leader-first") || detached) {
+        int ready[2], lifetime[2];
+        if (pipe(ready) || pipe(lifetime)) return 3;
+        pid_t child = fork();
+        if (child < 0) return 3;
+        if (!child) {
+            if (setpgid(0, 0)) _exit(3);
+            close(ready[0]);
+            close(lifetime[0]);
+            pid_t descendant = fork();
+            if (descendant < 0) _exit(3);
+            if (!descendant) {
+                if (detached && setpgid(0, 0)) _exit(3);
+                signal(SIGTERM, SIG_IGN);
+                pid_t self = getpid();
+                if (write(ready[1], &self, sizeof self) != sizeof self) _exit(3);
+                close(ready[1]);
+                for (;;) pause();
+            }
+            close(ready[1]);
+            close(lifetime[1]);
+            for (;;) pause();
+        }
+        close(ready[1]);
+        close(lifetime[1]);
+        pid_t descendant;
+        if (read(ready[0], &descendant, sizeof descendant) != sizeof descendant) return 3;
+        close(ready[0]);
+        pid_t group = child;
+        if (!strcmp(argv[1], "leader-exits")) {
+            if (kill(child, SIGTERM)) return 3;
+            for (int i = 0; i < 50 && !reap_child(&child); i++) {
+                struct timespec brief = {0, 10000000L};
+                nanosleep(&brief, NULL);
+            }
+        } else {
+            stop_service(&child);
+        }
+        struct pollfd watch = {.fd = lifetime[0], .events = POLLIN};
+        int polled = poll(&watch, 1, detached ? 0 : 500);
+        int correct = detached ? polled == 0 : polled == 1 && (watch.revents & POLLHUP);
+        close(lifetime[0]);
+        if (detached) kill(descendant, SIGKILL);
+        if (!correct) kill(-group, SIGKILL);
+        return correct && child == 0 ? 0 : 4;
+    }
     if (!strcmp(argv[1], "stop-stubborn")) {
         pid_t child = fork();
         if (child < 0) return 3;
@@ -133,6 +180,17 @@ def test_stop_service_reaps_polite_child_promptly(wifi_harness):
     elapsed = time.monotonic() - started
     assert result.returncode == 0
     assert elapsed < 1.0
+
+
+@pytest.mark.parametrize('case', ['leader-exits', 'stop-leader-first'])
+def test_listener_exit_also_stops_its_remaining_session_processes(wifi_harness, case):
+    result = subprocess.run([str(wifi_harness), case], capture_output=True, timeout=5)
+    assert result.returncode == 0
+
+
+def test_listener_shutdown_preserves_detached_transaction(wifi_harness):
+    result = subprocess.run([str(wifi_harness), 'detached-transaction'], capture_output=True, timeout=5)
+    assert result.returncode == 0
 
 
 def test_stop_service_kills_child_even_if_it_detached_session(wifi_harness):
