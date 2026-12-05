@@ -420,6 +420,70 @@ STRINGS = {
                'If only {first} is installed, click "Prepare drivers and test (automatic)" next; when {second} appears '
                "the app installs it automatically. Don't use Zadig or Device Manager at the same time. "
                'Finish the two-stage check before using other features.')},
+
+    # Startup risk notice. English follows the maintainer's own docs/en/notices.md wording.
+    'disclaimer.window_title': {'zh-CN': '使用前请阅读 · A7C II Tools', 'en': 'Read before use · A7C II Tools'},
+    'disclaimer.title': {'zh-CN': '使用前，请先了解风险', 'en': 'Before you start, understand the risks'},
+    'disclaimer.subtitle': {'zh-CN': '非官方相机研究工具 · 每次启动均需本人确认', 'en': 'Unofficial camera research tool · you must confirm at every launch'},
+    'disclaimer.accessible': {'zh-CN': '使用前必读 · 风险与免责声明', 'en': 'Read before use · risks and disclaimer'},
+    'disclaimer.summary': {
+        'zh-CN': (
+            '<p><b>本工具属于非官方独立研究，仅供学习与技术交流，与索尼无隶属、授权或背书关系。</b></p>'
+            '<h3 style="font-size:21px;color:#a51524;">重要：可能变砖，且不保证救回</h3>'
+            '<p><b>修改相机可能导致无法开机、反复重启、拍摄或回放时崩溃、功能异常或数据丢失，'
+            '也可能影响官方更新、保修或维修，甚至需要付费维修或更换主板。</b></p>'
+            '<p><b>写入成功、完整读回及离线测试通过，都不代表启动安全或所有模式稳定。'
+            '名称、图标等显示资源修改同样存在风险；当前开发版新增功能尚未全部完成实机验收。</b></p>'
+            '<p><b>一键恢复不是完整系统重装，不保证能救回相机；备份、相机初始化或官方升级也不保证能够恢复。'
+            '出现错误、断连或结果不明时，请停止写入、保留诊断，不要反复点击安装或恢复。</b></p>'
+            '<h3 style="font-size:21px;color:#a51524;">禁止一切商用牟利行为</h3>'
+            '<p style="font-size:18px;color:#c62828;font-weight:700;"><b>禁止一切商用牟利行为。本人明确反对收费代刷、远程收费安装、倒卖或打包售卖工具、付费解锁、'
+            '制作或售卖激活码／加密狗，以及捆绑硬件牟利等行为。本项目免费提供，作者不提供有偿代刷，'
+            '也未授权任何人以作者名义开展上述收费业务。</b></p>'
+            '<h3 style="font-size:19px;color:#a51524;">严禁冒充官方或作者授权</h3>'
+            '<p><b>作者从未授权任何人以作者或索尼官方名义开展收费服务、宣传或承诺保修。'
+            '严禁冒充索尼官方、作者本人或授权服务商；第三方收费不代表作者参与、认可、背书或担保。</b></p>'
+            '<p><b>仅操作本人合法持有或已获机主明确授权的设备；请妥善备份重要数据。'
+            '如无法承担设备损坏与维修风险，请退出。</b></p>'
+            '<p><b>本发行版的项目原创代码采用标准 PolyForm Noncommercial License 1.0.0。第三方及旧版许可分别保留；'
+            '本声明不排除法律禁止免除的责任。</b></p>'),
+        'en': (
+            '<p><b>This is unofficial, independent research for learning and technical discussion only. '
+            'It is not affiliated with, authorized or endorsed by Sony.</b></p>'
+            '<h3 style="font-size:21px;color:#a51524;">Important: the camera may be bricked, and recovery is not guaranteed</h3>'
+            '<p><b>Modifications can cause boot failure, repeated restarts, crashes during capture or playback, '
+            'malfunctions or data loss. They may affect official updates, warranty or repairs, and may require '
+            'paid repair or mainboard replacement.</b></p>'
+            '<p><b>Successful writes, complete readback and passing offline tests do not establish boot safety or '
+            'stability in every mode. Name, icon and other display-resource changes also carry risks. New '
+            'development-version features have not all completed physical camera acceptance.</b></p>'
+            '<p><b>One-click recovery is not a complete system reinstallation and may not recover the camera. '
+            'Backups, camera initialization and official updates do not guarantee recovery either. On an error, '
+            'disconnect or unknown result, stop writing, preserve diagnostics and do not repeatedly start '
+            'installation or recovery.</b></p>'
+            '<h3 style="font-size:21px;color:#a51524;">No commercial use or profit-making</h3>'
+            '<p style="font-size:18px;color:#c62828;font-weight:700;"><b>All commercial use and profit-making are '
+            'prohibited. The author explicitly opposes paid flashing, paid remote installation, resale or paid '
+            'bundles of the tool, paid unlocking, selling activation keys/dongles, and hardware bundles for profit. '
+            'This project is provided free of charge. The author offers no paid flashing service and has not '
+            "authorized anyone to offer these paid services in the author's name.</b></p>"
+            '<h3 style="font-size:19px;color:#a51524;">Do not impersonate Sony or claim author authorization</h3>'
+            '<p><b>The author has never authorized anyone to offer paid services, advertise or promise warranty '
+            "coverage in the author's or Sony's official name. Do not impersonate Sony, the author or an authorized "
+            'service provider. Third-party fees imply no author involvement, approval, endorsement or guarantee.</b></p>'
+            '<p><b>Only operate a device you lawfully own or for which the lawful owner has given explicit permission. '
+            'Back up important data. If you cannot accept the risk of device damage and repair, exit.</b></p>'
+            '<p><b>Original project code in this distribution uses the standard PolyForm Noncommercial License 1.0.0. '
+            'Third-party and legacy licenses are retained separately. This statement does not exclude liability '
+            'that cannot lawfully be excluded.</b></p>')},
+    'disclaimer.agree': {'zh-CN': '我已阅读并接受', 'en': 'I have read and accept the'},
+    'disclaimer.terms_link': {'zh-CN': '<a href="terms">《风险告知与使用声明》</a>', 'en': '<a href="terms">Risk notice and use statement</a>'},
+    'disclaimer.decline': {'zh-CN': '不同意，退出', 'en': 'Decline and exit'},
+    'disclaimer.accept': {'zh-CN': '接受并进入', 'en': 'Accept and continue'},
+    'disclaimer.terms_title': {'zh-CN': '风险告知与使用声明 · 全文', 'en': 'Risk notice and use statement · full text'},
+    'disclaimer.terms_close': {'zh-CN': '关闭全文，返回确认', 'en': 'Close and return to confirmation'},
+    # Section heading in docs/<language>/notices.md that the full-text dialog starts from.
+    'disclaimer.terms_heading': {'zh-CN': '## 风险告知与使用声明', 'en': '## Risk notice and use statement'},
 }
 
 _current = DEFAULT

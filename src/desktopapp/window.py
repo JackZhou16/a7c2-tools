@@ -1426,6 +1426,8 @@ def main():
     app.setWindowIcon(QtGui.QIcon(asset('mark.png')))
     app.setApplicationName('A7C2Tools')
     app.setOrganizationName('QAQLeonard')
+    # The consent dialog appears before the window, so choose the language here too.
+    i18n.set_language(i18n.detect(load_settings().get(i18n.SETTING)))
     if '--smoke-test' not in sys.argv and not require_consent():
         return 0
     window = Window()

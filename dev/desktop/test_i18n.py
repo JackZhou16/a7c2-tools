@@ -10,7 +10,7 @@ from desktopapp import i18n
 
 ROOT = Path(__file__).resolve().parents[2]
 CJK = re.compile('[㐀-鿿＀-￯]')
-GUI_MODULES = {'window.py', 'installguide.py', 'i18n.py'}  # Modules allowed to use translations so far.
+GUI_MODULES = {'window.py', 'installguide.py', 'disclaimer.py', 'i18n.py'}  # Modules allowed to use translations so far.
 
 
 # ---- Dictionary contracts -------------------------------------------------
@@ -297,3 +297,36 @@ def test_install_guide_states_follow_a_language_switch(view):
     window.config_vertical.setChecked(True)
     i18n.set_language('zh-CN')
     assert (guide.progress.text(), guide.next.text(), guide.trust_status.text(), guide.config_summary.text()) == chinese
+
+
+# ---- Startup risk notice --------------------------------------------------
+
+def test_risk_notice_and_full_terms_are_english(clean):
+    W.QApplication.instance() or W.QApplication([])
+    from desktopapp import disclaimer
+    i18n.set_language('en')
+    dialog = disclaimer.ConsentDialog()
+    texts = [dialog.windowTitle(), dialog.summary.toPlainText(), dialog.summary.accessibleName()]
+    texts += [w.text() for kind in (W.QLabel, W.QPushButton, W.QCheckBox) for w in dialog.findChildren(kind)]
+    assert not [text for text in texts if CJK.search(text)]
+    summary = dialog.summary.toPlainText()
+    assert summary.index('may be bricked') < summary.index('No commercial use') < summary.index('Do not impersonate')
+    assert not dialog.continue_button.isEnabled()  # Consent is still required in English.
+    terms = disclaimer.TermsDialog(dialog)
+    body = terms.body.toPlainText()
+    assert body.lstrip().startswith('Risk notice and use statement') and 'PolyForm Noncommercial' in body
+    assert not CJK.search(terms.windowTitle())
+    i18n.set_language('zh-CN')
+    assert disclaimer.ConsentDialog().summary.toPlainText().find('可能变砖') > 0
+    assert disclaimer.SUMMARY == i18n.STRINGS['disclaimer.summary']['zh-CN']
+
+
+def test_startup_applies_the_saved_language_before_the_risk_notice(clean, monkeypatch, tmp_path):
+    monkeypatch.setenv('A7C2_DESKTOP_DATA', str(tmp_path))
+    from desktopapp import window
+    seen = []
+    with patch.object(window, 'load_settings', return_value={i18n.SETTING: 'en'}), \
+            patch.object(window, 'require_consent', side_effect=lambda: seen.append(i18n.current()) or False), \
+            patch.object(window.sys, 'argv', ['desktop.py']):
+        assert window.main() == 0
+    assert seen == ['en']
