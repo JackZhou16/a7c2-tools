@@ -6,6 +6,7 @@ import sys
 import uuid
 from PySide6 import QtCore, QtGui, QtWidgets as W
 from . import VERSION
+from . import i18n
 from . import jobs
 from . import presets
 from . import reloadguide
@@ -18,11 +19,16 @@ from .paths import ROOT, data_root, load_settings, write_json
 from .theme import WINDOW as STYLE, asset
 
 NAVIGATION = (
-    ('install','安装向导','firmware'),('drivers','安装驱动','driver'),
-    ('trust','首次授信','trust'),('firmware','生成固件','firmware'),
-    ('looks','滤镜','looks'),('sound','快门音效','sound'),
-    ('recovery','一键恢复','restore'),('advanced','高级设置','connection'),
+    ('install','nav.install','firmware'),('drivers','nav.drivers','driver'),
+    ('trust','nav.trust','trust'),('firmware','nav.firmware','firmware'),
+    ('looks','nav.looks','looks'),('sound','nav.sound','sound'),
+    ('recovery','nav.recovery','restore'),('advanced','nav.advanced','connection'),
 )
+# Pages whose whole body uses i18n keys. Other pages translate their header
+# only and keep Chinese body text (the default/fallback) until migrated.
+TRANSLATED_PAGES = ('drivers','trust','recovery','advanced')
+# Hardware identities are shown verbatim in every language.
+USB_NORMAL, USB_SERVICE = '054C:0E8A', '054C:0336'
 
 
 class TransportChoice(W.QWidget):
@@ -34,7 +40,7 @@ class TransportChoice(W.QWidget):
         # Drawn as a two-segment control; the exclusive checkboxes stay as-is.
         self.setProperty('segmented',True);self.setAttribute(QtCore.Qt.WA_StyledBackground,True)
         row=W.QHBoxLayout(self);row.setContentsMargins(2,2,2,2);row.setSpacing(0)
-        self.usb=W.QCheckBox('USB · 线刷');self.ssh=W.QCheckBox('SSH · Wi-Fi')
+        self.usb=i18n.bind(W.QCheckBox(),'transport.usb');self.ssh=W.QCheckBox('SSH · Wi-Fi')
         self.usb.setObjectName(key+'Usb');self.ssh.setObjectName(key+'Ssh')
         self.group=W.QButtonGroup(self);self.group.setExclusive(True)
         for index,button in enumerate((self.usb,self.ssh)):
@@ -57,6 +63,7 @@ class Window(W.QMainWindow):
         self.resize(1180, 860)
         self.setMinimumSize(960, 730)
         self.settings = load_settings()
+        i18n.set_language(i18n.detect(self.settings.get(i18n.SETTING)))
         self.fields, self.buttons = {}, []
         self.current_job = None
         self.log_offset = 0
@@ -102,14 +109,14 @@ class Window(W.QMainWindow):
         self.nav.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.nav_items={}
         for key,title,icon in NAVIGATION:
-            if key=='drivers'and sys.platform=='darwin':title='USB 连接'
-            item=W.QListWidgetItem(QtGui.QIcon(asset('nav/'+icon+'.svg')),title)
+            if key=='drivers'and sys.platform=='darwin':title='nav.drivers_mac'
+            item=i18n.bind(W.QListWidgetItem(QtGui.QIcon(asset('nav/'+icon+'.svg')),''),title)
             item.setData(QtCore.Qt.UserRole,key);item.setSizeHint(QtCore.QSize(0,36))
             self.nav.addItem(item);self.nav_items[key]=item
         side.addWidget(self.nav, 1)
         base = W.QHBoxLayout()
         base.setContentsMargins(8, 10, 2, 0)
-        caption = W.QLabel('原厂基础版本')
+        caption = i18n.bind(W.QLabel(),'sidebar.base')
         caption.setObjectName('sidebarCaption')
         base.addWidget(caption)
         base.addStretch()
@@ -117,6 +124,20 @@ class Window(W.QMainWindow):
         self.firmware.addItems(['2.01'])
         base.addWidget(self.firmware)
         side.addLayout(base)
+        language_row = W.QHBoxLayout()
+        language_row.setContentsMargins(8, 8, 2, 0)
+        language_caption = i18n.bind(W.QLabel(), 'sidebar.language')
+        language_caption.setObjectName('sidebarCaption')
+        language_row.addWidget(language_caption)
+        language_row.addStretch()
+        self.language = W.QComboBox()
+        self.language.setObjectName('language')
+        for code, name in i18n.LANGUAGES.items():
+            self.language.addItem(name, code)  # Each language in its own script.
+        self.language.setCurrentIndex(self.language.findData(i18n.current()))
+        self.language.currentIndexChanged.connect(lambda _index: self.change_language(self.language.currentData()))
+        language_row.addWidget(self.language)
+        side.addLayout(language_row)
         layout.addWidget(sidebar)
         right = W.QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
@@ -132,7 +153,7 @@ class Window(W.QMainWindow):
             build();self.page_widgets[key]=self.pages.widget(self.pages.count()-1)
         self.install_guide.bind()
         self.nav.currentItemChanged.connect(lambda item,previous:self.show_page(item.data(QtCore.Qt.UserRole))if item else None)
-        self.description.setText('电脑端制作与编辑\nSSH / USB 更新 · ' + VERSION)
+        i18n.bind(self.description, 'sidebar.detail', version=VERSION)
         self.select_page('install')
         self.polish_pages()
         footer = W.QFrame()
@@ -152,23 +173,25 @@ class Window(W.QMainWindow):
         self.status_dot.setObjectName('statusDot')
         bottom.addWidget(self.status_dot, 0, QtCore.Qt.AlignVCenter)
         bottom.addSpacing(2)
-        self.status = W.QLabel('就绪。请按安装向导逐步操作；启动软件不会访问相机。')
+        # Status text is set once: later job/status messages are log text and
+        # stay untranslated, so only the idle "ready" line follows the language.
+        self.status = W.QLabel(i18n.t('footer.ready'))
         self.status.setObjectName('statusText')
         self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         bottom.addWidget(self.status, 1)
         self.log_toggle = W.QToolButton()
-        self.log_toggle.setText('日志')
+        i18n.bind(self.log_toggle, 'footer.log')
         self.log_toggle.setCheckable(True)
-        self.log_toggle.setToolTip('显示或隐藏完整运行日志')
+        i18n.bind(self.log_toggle, 'footer.log_tip', 'setToolTip')
         bottom.addWidget(self.log_toggle)
-        open_log = W.QPushButton('打开任务目录')
+        open_log = i18n.bind(W.QPushButton(), 'footer.open_job')
         open_log.clicked.connect(self.open_job)
         bottom.addWidget(open_log)
-        export = W.QPushButton('导出诊断包')
+        export = i18n.bind(W.QPushButton(), 'footer.export')
         export.clicked.connect(self.export_logs)
         bottom.addWidget(export)
-        self.stop = W.QPushButton('停止离线任务')
+        self.stop = i18n.bind(W.QPushButton(), 'footer.stop')
         self.stop.setEnabled(False)
         self.stop.clicked.connect(self.cancel_offline)
         bottom.addWidget(self.stop)
@@ -176,7 +199,7 @@ class Window(W.QMainWindow):
         self.log = W.QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setFixedHeight(150)
-        self.log.setPlaceholderText('完整运行日志与原始报错会显示在这里。')
+        i18n.bind(self.log, 'footer.log_placeholder', 'setPlaceholderText')
         self.log.setVisible(False)
         log_box = W.QHBoxLayout()
         log_box.setContentsMargins(20, 0, 20, 14)
@@ -187,8 +210,31 @@ class Window(W.QMainWindow):
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.poll_job)
         self.timer.start(250)
+        i18n.subscribe(self.language_changed)
 
-    def page(self, title, detail):
+    def change_language(self, code):
+        """Switch the interface language now and remember the choice."""
+        if code not in i18n.LANGUAGES:return
+        self.settings[i18n.SETTING]=code
+        try:write_json(data_root()/'desktop.json',self.settings)
+        except OSError:pass  # The switch still applies to this session.
+        i18n.set_language(code)
+
+    def language_changed(self):
+        """Refresh state-dependent text after bound widgets were retranslated."""
+        if self.language.currentData()!=i18n.current():
+            self.language.blockSignals(True)
+            self.language.setCurrentIndex(self.language.findData(i18n.current()))
+            self.language.blockSignals(False)
+        if self.status.text() in i18n.variants('footer.ready'):
+            self.status.setText(i18n.t('footer.ready'))
+        self.refresh_factory_controls();self.refresh_trust_controls()
+
+    def label(self, text, **values):
+        """A QLabel showing an i18n key (kept translated) or a literal."""
+        return i18n.bind(W.QLabel(), text, **values)
+
+    def page(self, title, detail, **values):
         wrapper = W.QScrollArea()
         wrapper.setWidgetResizable(True)
         wrapper.setFrameShape(W.QFrame.NoFrame)
@@ -203,10 +249,10 @@ class Window(W.QMainWindow):
         layout = W.QVBoxLayout(column)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
-        label = W.QLabel(title)
+        label = self.label(title, **values)
         label.setProperty('pageTitle', True)
         layout.addWidget(label)
-        hint = W.QLabel(detail)
+        hint = self.label(detail, **values)
         hint.setWordWrap(True)
         hint.setProperty('subtitle', True)
         layout.addWidget(hint)
@@ -223,8 +269,8 @@ class Window(W.QMainWindow):
         self.pages.setCurrentWidget(self.page_widgets[key])
         self.install_guide.refresh()
 
-    def box(self, layout, title):
-        group = W.QGroupBox(title)
+    def box(self, layout, title, **values):
+        group = i18n.bind(W.QGroupBox(), title, 'setTitle', **values)
         form = W.QFormLayout(group)
         form.setFieldGrowthPolicy(W.QFormLayout.AllNonFixedFieldsGrow)
         form.setLabelAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
@@ -322,7 +368,7 @@ class Window(W.QMainWindow):
 
     def install_guide_page(self):
         from .installguide import InstallGuide
-        layout=self.page('安装向导',f'跟着下面的四步完成 {VERSION} 安装。已有驱动或已授信的相机，可以直接下一步。')
+        layout=self.page('page.install.title','page.install.detail',version=VERSION)
         layout.parentWidget().parentWidget().layout().setContentsMargins(28,22,28,20)
         self.install_guide=InstallGuide(self);layout.addWidget(self.install_guide,0,QtCore.Qt.AlignTop);layout.addStretch()
 
@@ -336,33 +382,34 @@ class Window(W.QMainWindow):
         W.QMessageBox.information(self, title, reloadguide.text(mode=mode))
 
 
-    def field(self, form, key, label, *, kind=None, filter='All files (*)', value=''):
+    def field(self, form, key, label, *, kind=None, filter='All files (*)', value='', label_values=None):
         line = W.QLineEdit(str(self.settings.get(key, value)))
         line.setObjectName(key)
         self.fields[key] = line
+        caption = self.label(label, **(label_values or {}))
         if kind:
             row = W.QHBoxLayout()
             row.addWidget(line, 1)
-            button = W.QPushButton('选择…')
+            button = i18n.bind(W.QPushButton(), 'common.browse')
             button.clicked.connect(lambda: self.browse(line, kind, filter))
             row.addWidget(button)
-            form.addRow(label, row)
+            form.addRow(caption, row)
         else:
-            form.addRow(label, line)
+            form.addRow(caption, line)
         return line
 
     def browse(self, field, kind, filter):
         if kind in ('folder','directory'):
-            path = W.QFileDialog.getExistingDirectory(self, '选择目录', field.text())
+            path = W.QFileDialog.getExistingDirectory(self, i18n.t('common.choose_folder'), field.text())
         elif kind == 'save':
-            path = W.QFileDialog.getSaveFileName(self, '保存文件', field.text(), filter)[0]
+            path = W.QFileDialog.getSaveFileName(self, i18n.t('common.save_file'), field.text(), filter)[0]
         else:
-            path = W.QFileDialog.getOpenFileName(self, '选择文件', field.text(), filter)[0]
+            path = W.QFileDialog.getOpenFileName(self, i18n.t('common.choose_file'), field.text(), filter)[0]
         if path:
             field.setText(path)
 
     def button(self, layout, text, action, arguments=lambda: {}, *, primary=False):
-        button = W.QPushButton(text)
+        button = i18n.bind(W.QPushButton(), text)
         button.setObjectName('action_' + action)
         button.setProperty('primary', primary)
         button.clicked.connect(lambda: self.launch(action, arguments()))
@@ -380,66 +427,66 @@ class Window(W.QMainWindow):
         return str(data_root() / 'work' / (datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + label + '-' + uuid.uuid4().hex[:5]))
 
     def connection_page(self):
-        layout = self.page('USB 连接' if sys.platform=='darwin' else '安装驱动与 USB 连接', '相机开机并选择“海量存储／Mass Storage”，使用可传数据的 USB 线。一次只连接一台相机。')
-        form = self.box(layout, 'USB 连接')
+        mac=sys.platform=='darwin'
+        layout = self.page('page.drivers.title_mac' if mac else 'page.drivers.title', 'page.drivers.detail')
+        form = self.box(layout, 'connection.box')
         self.driver_identity = W.QComboBox()
-        self.driver_identity.addItems(['普通连接 · 054C:0E8A', '服务连接 · 054C:0336'])
-        form.addRow('连接身份' if sys.platform=='darwin' else '驱动目标', self.driver_identity)
+        for index,(key,usb_id) in enumerate((('connection.identity_normal',USB_NORMAL),('connection.identity_service',USB_SERVICE))):
+            self.driver_identity.addItem('')
+            i18n.bind(self.driver_identity,key,lambda combo,text,index=index:combo.setItemText(index,text),usb_id=usb_id)
+        form.addRow(self.label('connection.identity_label_mac' if mac else 'connection.identity_label'), self.driver_identity)
         if sys.platform == 'darwin':
-            self.field(form, 'mac_volume', 'macOS 相机存储卷', kind='folder', value='/Volumes/')
-        self.button(layout, '检测相机' if sys.platform=='darwin' else '检测相机与驱动', 'driver_scan')
+            self.field(form, 'mac_volume', 'connection.mac_volume', kind='folder', value='/Volumes/')
+        self.button(layout, 'connection.scan_mac' if mac else 'connection.scan', 'driver_scan')
         if sys.platform == 'win32':
             # Manual Zadig installation sits beside the automatic one: many
             # computers where the automatic install fails succeed with it.
             drivers = W.QHBoxLayout()
             layout.addLayout(drivers)
-            self.button(drivers, '准备两阶段驱动并测试连接（自动）', 'usb_prepare', primary=True)
-            zadig = W.QPushButton('用 Zadig 手动安装驱动（自动失败时）')
+            self.button(drivers, 'connection.prepare_auto', 'usb_prepare', primary=True)
+            zadig = i18n.bind(W.QPushButton(), 'connection.zadig')
             zadig.setObjectName('zadig_guide')
             zadig.setProperty('primary', True)
             zadig.clicked.connect(self.show_zadig_guide)
             drivers.addWidget(zadig)
             self.buttons.append(zadig)
         else:
-            self.button(layout, '准备 USB 服务连接', 'usb_prepare', primary=True)
-        self.button(layout, '单独安装所选身份的驱动（高级）' if sys.platform == 'win32'
-                    else '检查 USB 访问（macOS 无需 Zadig）', 'driver_install',
+            self.button(layout, 'connection.prepare_usb', 'usb_prepare', primary=True)
+        self.button(layout, 'connection.install_selected' if sys.platform == 'win32'
+                    else 'connection.check_access_mac', 'driver_install',
                     lambda: {'pid': ['0e8a', '0336'][self.driver_identity.currentIndex()]})
         if sys.platform == 'darwin':
-            self.button(layout, '推出选中的相机存储卷', 'mac_unmount', lambda: {'volume': self.text('mac_volume')})
-        self.button(layout, '测试服务连接（不写固件）', 'connect')
-        self.button(layout, '检测 USB 连接稳定性（只读）', 'usb_stability')
+            self.button(layout, 'connection.unmount_mac', 'mac_unmount', lambda: {'volume': self.text('mac_volume')})
+        self.button(layout, 'connection.test', 'connect')
+        self.button(layout, 'connection.stability', 'usb_stability')
         if sys.platform == 'win32':
-            self.button(layout, '卸载相机驱动，恢复 Windows 默认连接', 'driver_uninstall',
+            self.button(layout, 'connection.uninstall', 'driver_uninstall',
                         lambda: {'pids': ['0e8a', '0336']})
-        hint = W.QLabel('连接中断后先查看完整日志。报错不会触发重新刷写或自动重装驱动。')
+        hint = self.label('connection.hint')
         hint.setWordWrap(True)
         layout.addWidget(hint)
         layout.addStretch()
 
     def recovery_page(self):
-        layout=self.page('一键恢复','先将版本设为 2.00，再手动卡刷原厂内容恢复包。')
+        layout=self.page('page.recovery.title','page.recovery.detail')
         self.recovery_transport=self.transport_controls(layout,'recovery')
-        self.recovery_transport.usb.setText('USB · 版本准备')
+        i18n.bind(self.recovery_transport.usb,'recovery.usb_choice')
         self.recovery_usb_panel=W.QWidget();self.recovery_usb_panel.setObjectName('recoveryUsbPanel')
         usb=W.QVBoxLayout(self.recovery_usb_panel);usb.setContentsMargins(0,0,0,0);usb.setSpacing(10)
         self.recovery_usb_controls(usb);layout.addWidget(self.recovery_usb_panel)
         self.recovery_ssh_panel=W.QWidget();self.recovery_ssh_panel.setObjectName('recoverySshPanel')
         ssh=W.QVBoxLayout(self.recovery_ssh_panel);ssh.setContentsMargins(0,0,0,0);ssh.setSpacing(10)
         self.recovery_ssh_controls(ssh);layout.addWidget(self.recovery_ssh_panel)
-        form=self.box(layout,'2. 生成原厂内容恢复包 · 电脑离线完成')
-        self.field(form,'factory_voice_firmware','官方 2.01 BODYDATA.DAT',kind='file',filter='Sony firmware (*.DAT)')
-        self.field(form,'factory_package_output','保存位置',value=self.work('factory-firmware'),kind='directory')
-        self.button(layout,'生成原厂内容恢复包','firmware_factory_build',
+        form=self.box(layout,'recovery.package_box')
+        self.field(form,'factory_voice_firmware','recovery.source',kind='file',filter='Sony firmware (*.DAT)',label_values=dict(file='BODYDATA.DAT'))
+        self.field(form,'factory_package_output','common.save_location',value=self.work('factory-firmware'),kind='directory')
+        self.button(layout,'recovery.build','firmware_factory_build',
             lambda:dict(sony_firmware=self.text('factory_voice_firmware'),workspace=self.text('factory_package_output'),automatic_identity=True),primary=True)
-        download=W.QPushButton('打开索尼官方 2.01 固件下载页')
+        download=i18n.bind(W.QPushButton(),'recovery.download')
         from .screenreader import DOWNLOAD_URL
         download.clicked.connect(lambda:QtGui.QDesktopServices.openUrl(QtCore.QUrl(DOWNLOAD_URL)))
         layout.addWidget(download);self.buttons.append(download)
-        note=W.QLabel('3. 版本准备完成并按提示重开后，将生成的 BODYDATA.DAT 放到 SD 卡根目录，'
-            '在相机菜单手动更新。完成后检查菜单、拍摄与回放。\n'
-            '恢复包保留官方 2.01 的机身程序、资源与包头版本，使用当前工具签名。'
-            '单独修改版本号不会恢复原厂授信。')
+        note=self.label('recovery.step3',file='BODYDATA.DAT')
         note.setWordWrap(True);layout.addWidget(note)
         layout.addStretch()
         self.recovery_transport.changed.connect(self.refresh_recovery_transport)
@@ -450,32 +497,31 @@ class Window(W.QMainWindow):
         self.recovery_usb_panel.setVisible(usb);self.recovery_ssh_panel.setVisible(not usb)
 
     def advanced_settings_page(self):
-        layout=self.page('高级设置','连接设置、USB 版本修改与恢复授信。日常安装请使用“安装向导”。')
+        layout=self.page('page.advanced.title','page.advanced.detail')
         self.connection_settings_controls(layout)
         self.advanced_trust_restore_button=self.trust_restore_control(layout)
-        form=self.box(layout,'通过 USB 修改版本号')
-        self.field(form,'usb_version_target','目标版本',value='2.00')
-        self.button(layout,'通过 USB 修改版本号','usb_set_version',
+        form=self.box(layout,'advanced.version_box')
+        self.field(form,'usb_version_target','common.target_version',value='2.00')
+        self.button(layout,'advanced.version_button','usb_set_version',
             lambda:dict(self.common(),workspace=self.work('usb-version'),target_version=self.text('usb_version_target')))
-        note=W.QLabel('只修改版本资料，不更换程序或功能。格式如 2.00、2.01、3.10。恢复官方 2.01 前请设为 2.00。')
+        note=self.label('advanced.version_note')
         note.setWordWrap(True);layout.addWidget(note);layout.addStretch()
 
     def recovery_ssh_controls(self,layout):
-        form=self.box(layout,'1. 将版本设为 2.00 · SSH')
-        self.field(form,'factory_version_source','当前版本',value=VERSION)
-        form.addRow('目标版本',W.QLabel('2.00'))
-        self.button(layout,'通过 SSH 将版本设为 2.00','ssh_restore_version',
+        form=self.box(layout,'recovery.ssh_box')
+        self.field(form,'factory_version_source','recovery.current_version',value=VERSION)
+        form.addRow(self.label('common.target_version'),W.QLabel('2.00'))
+        self.button(layout,'recovery.ssh_set','ssh_restore_version',
             lambda:dict(self.ssh_update_args(),workspace=self.work('version-restore'),source_version=self.text('factory_version_source')),primary=True)
-        settings=W.QPushButton('SSH 连接设置…');settings.clicked.connect(lambda:self.select_page('advanced'))
+        settings=i18n.bind(W.QPushButton(),'recovery.ssh_settings');settings.clicked.connect(lambda:self.select_page('advanced'))
         layout.addWidget(settings);self.buttons.append(settings)
-        self.button(layout,'重开后核对本次 SSH 版本准备（可选）','ssh_verify_update',
+        self.button(layout,'recovery.ssh_verify','ssh_verify_update',
             lambda:dict(self.ssh_update_args(),workspace=self.settings.get('factory_version_work','')))
 
     def recovery_usb_controls(self,layout):
-        note=W.QLabel('1. 连接相机 USB 海量存储，将更新器版本资料设为 2.00。'
-            '这一步仅修改两字节版本资料，机身程序由后续卡刷恢复。')
+        note=self.label('recovery.usb_note')
         note.setWordWrap(True);layout.addWidget(note)
-        self.factory_button=W.QPushButton('通过 USB 将版本设为 2.00')
+        self.factory_button=i18n.bind(W.QPushButton(),'recovery.usb_set')
         self.factory_button.setObjectName('factoryPrimaryAction');self.factory_button.setProperty('primary',True)
         self.factory_button.clicked.connect(self.factory_action)
         layout.addWidget(self.factory_button);self.buttons.append(self.factory_button)
@@ -495,12 +541,12 @@ class Window(W.QMainWindow):
     def refresh_factory_controls(self):
         state=self.factory_state()
         if state.get('phase')=='AWAITING_CARD_UPDATE':
-            message='上次版本资料 2.00 已读回，USB 读写已结束；机身程序尚未恢复。请继续手动卡刷。'
+            message='recovery.state_awaiting'
         elif state.get('phase')=='NEEDS_REVIEW_NO_AUTOMATIC_REPLAY':
-            message='上次版本准备停止，记录已保留；请先检查日志，不要重复未知写入。'
+            message='recovery.state_review'
         else:
-            message='完成版本准备后，按提示断电重开，再手动卡刷恢复包。'
-        self.factory_status.setText(message)
+            message='recovery.state_default'
+        self.factory_status.setText(i18n.t(message))
 
 
     def firmware_args(self):
@@ -530,8 +576,7 @@ class Window(W.QMainWindow):
                     selection='both'if electronic and mechanical else'electronic'if electronic else'mechanical')
 
     def firmware_page(self):
-        layout=self.page('本地修改官方固件',
-            '选择固件保存位置，可直接选 SD 卡根目录。生成后继续首次授信和刷前配置，再手动卡刷。')
+        layout=self.page('page.firmware.title','page.firmware.detail')
         form=self.box(layout,'来源与输出')
         self.field(form,'firmware_source','官方 A7C II 2.01 BODYDATA.DAT',kind='file',filter='Sony firmware (*.DAT);;All files (*)')
         self.field(form,'firmware_output','保存位置（可选 SD 卡）',value=self.work('local-firmware'),kind='directory')
@@ -648,16 +693,16 @@ class Window(W.QMainWindow):
         layout.addStretch()
 
     def trust_page(self):
-        layout=self.page('首次授信','先准备固件和 SD 卡，最后通过 USB 写入配置，随后直接手动卡刷。已授信的机身无需重复安装公钥，可以只写配置。')
-        note=W.QLabel('第一次使用时安装机身公钥，软件会自动保留原始备份。已授信的相机可以直接写入刷前配置。')
+        layout=self.page('page.trust.title','page.trust.detail')
+        note=self.label('trust.note')
         note.setWordWrap(True);layout.addWidget(note)
-        self.trust_install_button=self.button(layout,'通过 USB 安装机身公钥','firmware_trust_install',
+        self.trust_install_button=self.button(layout,'trust.install','firmware_trust_install',
             lambda:dict(workspace=self.work('trust-install')),primary=True)
         self.trust_restore_button=self.trust_restore_control(layout)
-        self.config_group=W.QGroupBox('刷前写入配置');config=W.QVBoxLayout(self.config_group)
-        self.config_fl23=W.QCheckBox('启用 FL2／FL3')
-        self.config_vertical=W.QCheckBox('启用竖屏显示（不增加机内开关菜单）')
-        self.config_voice=W.QCheckBox('关闭语音指南及快捷触发')
+        self.config_group=i18n.bind(W.QGroupBox(),'trust.config_box','setTitle');config=W.QVBoxLayout(self.config_group)
+        self.config_fl23=i18n.bind(W.QCheckBox(),'trust.fl23')
+        self.config_vertical=i18n.bind(W.QCheckBox(),'trust.vertical')
+        self.config_voice=i18n.bind(W.QCheckBox(),'trust.voice')
         for widget in (self.config_fl23,self.config_vertical,self.config_voice):
             widget.setChecked(True);config.addWidget(widget)
             widget.toggled.connect(self.refresh_trust_controls)
@@ -665,10 +710,9 @@ class Window(W.QMainWindow):
         for local,config_box in ((self.local_fl23,self.config_fl23),(self.local_vertical,self.config_vertical)):
             local.toggled.connect(config_box.setChecked)
             config_box.toggled.connect(local.setChecked)
-        config_note=W.QLabel('勾选项应与“生成固件”页一致；只写入并保存所选设置，不刷写程序。'
-            f'支持在官方 2.01 或现有 3.10／{VERSION} 上刷前准备。'+reloadguide.PREFLASH_SETTINGS)
+        config_note=self.label(lambda:i18n.t('trust.config_note',version=VERSION,preflash=i18n.t('preflash.settings')))
         config_note.setWordWrap(True);config.addWidget(config_note)
-        self.config_install_button=self.button(config,'通过 USB 写入所选功能配置','firmware_settings_install',
+        self.config_install_button=self.button(config,'trust.config_install','firmware_settings_install',
             self.feature_settings_args,primary=True)
         layout.addWidget(self.config_group)
         self.trust_state=W.QLabel();self.trust_state.setWordWrap(True);layout.addWidget(self.trust_state)
@@ -678,7 +722,7 @@ class Window(W.QMainWindow):
         return self.settings.get('trust_latest_work')or self.settings.get('trust_install_work','')
 
     def trust_restore_control(self,layout):
-        button=W.QPushButton('恢复授信（恢复原厂公钥）')
+        button=i18n.bind(W.QPushButton(),'trust.restore')
         button.clicked.connect(self.restore_trust)
         layout.addWidget(button);self.buttons.append(button)
         return button
@@ -688,8 +732,8 @@ class Window(W.QMainWindow):
         from .trustinstall import STATE
         source=self.settings.get('trust_install_work','')
         if not source or not (Path(source)/STATE).is_file():
-            path,_=W.QFileDialog.getOpenFileName(self,'选择首次授信记录',source,
-                '首次授信记录 ('+STATE+')')
+            path,_=W.QFileDialog.getOpenFileName(self,i18n.t('trust.restore_pick'),source,
+                i18n.t('trust.restore_filter',pattern=STATE))
             if not path:return
             source=str(Path(path).parent)
         self.launch('firmware_trust_restore',dict(workspace=self.work('trust-restore'),source_workspace=source))
@@ -724,9 +768,9 @@ class Window(W.QMainWindow):
         self.trust_install_button.setEnabled(idle and not unknown)
         self.trust_restore_button.setEnabled(idle)
         if hasattr(self,'advanced_trust_restore_button'):self.advanced_trust_restore_button.setEnabled(idle)
-        self.trust_state.setText('上次授信尚未确认完成，请查看日志，不要重复安装。' if unknown else
-            '上次操作是恢复原厂授信，安装本工具生成的固件前需要重新授信。' if restored else
-            '已保留授信记录；需要时可再次安装公钥。恢复授信会恢复原厂公钥。' if restorable else '')
+        self.trust_state.setText(i18n.t('trust.state_unknown') if unknown else
+            i18n.t('trust.state_restored') if restored else
+            i18n.t('trust.state_restorable') if restorable else '')
         if hasattr(self,'install_guide'):self.install_guide.refresh()
 
 
@@ -741,31 +785,31 @@ class Window(W.QMainWindow):
 
 
     def connection_settings_controls(self,layout):
-        form=self.box(layout,'SSH · Wi-Fi 连接')
-        self.field(form,'ssh_update_ip','相机 Wi-Fi IPv4')
-        form.addRow('登录信息',W.QLabel('root / A7C2Tools · 端口 2222（自动登录）'))
-        self.button(layout,'测试 SSH 连接','ssh_connect',self.ssh_update_args,primary=True)
-        note=W.QLabel('相机固件需包含索尼云创内置接口。开启相机 Wi-Fi 后连接；关闭 Wi-Fi 后服务自动停止。')
+        form=self.box(layout,'settings.ssh_box')
+        self.field(form,'ssh_update_ip','settings.ssh_ip')
+        form.addRow(self.label('settings.login'),self.label('settings.login_value',user='root',password='A7C2Tools',port=2222))
+        self.button(layout,'settings.ssh_test','ssh_connect',self.ssh_update_args,primary=True)
+        note=self.label('settings.ssh_note')
         note.setWordWrap(True);layout.addWidget(note)
-        usb=self.box(layout,'USB · 线刷连接')
-        usb.addRow(W.QLabel('相机开机，USB 连接模式选择“海量存储”。'))
+        usb=self.box(layout,'settings.usb_box')
+        usb.addRow(self.label('settings.usb_note'))
         row=W.QHBoxLayout();usb.addRow(row)
-        self.button(row,'检测相机与驱动','driver_scan')
-        driver=W.QPushButton('USB 连接工具…' if sys.platform=='darwin' else 'USB 驱动安装与连接工具…')
+        self.button(row,'connection.scan','driver_scan')
+        driver=i18n.bind(W.QPushButton(),'settings.usb_tools_mac' if sys.platform=='darwin' else 'settings.usb_tools')
         driver.clicked.connect(lambda:self.select_page('drivers'));row.addWidget(driver);self.buttons.append(driver)
 
     def transport_controls(self,layout,key):
-        row=W.QHBoxLayout();row.addWidget(W.QLabel('连接方式'))
+        row=W.QHBoxLayout();row.addWidget(self.label('transport.label'))
         choice=TransportChoice(key)
         row.addWidget(choice);row.addStretch()
-        settings=W.QPushButton('连接设置…');settings.clicked.connect(lambda:self.select_page('advanced'))
+        settings=i18n.bind(W.QPushButton(),'transport.settings');settings.clicked.connect(lambda:self.select_page('advanced'))
         row.addWidget(settings);self.buttons.append(settings);layout.addLayout(row)
         return choice
 
 
     def look_page(self):
         from .lookeditor import LookEditor
-        layout=self.page('滤镜','选择槽位、名称和 A7Look 文件，批量应用；DCP／LUT 转换在电脑完成。')
+        layout=self.page('page.looks.title','page.looks.detail')
         self.look_transport=self.transport_controls(layout,'look')
         self.look_pending=W.QLabel();self.look_pending.setWordWrap(True);self.look_pending.setProperty('callout',True);layout.addWidget(self.look_pending)
         self.look_editor=LookEditor();layout.addWidget(self.look_editor)
@@ -892,7 +936,7 @@ class Window(W.QMainWindow):
 
 
     def sound_page(self):
-        layout = self.page('快门音效', '在电脑导入、试听和调整音量，再通过 SSH 或 USB 应用到相机。')
+        layout = self.page('page.sound.title', 'page.sound.detail')
         self.sound_transport=self.transport_controls(layout,'sound')
         outer=layout;columns=W.QHBoxLayout();columns.setSpacing(14);outer.addLayout(columns)
         prepare=self.card(columns,'1 · 在电脑准备声音',stretch=1);apply=self.card(columns,'2 · 应用自定义声音',stretch=1)
@@ -1341,6 +1385,7 @@ class Window(W.QMainWindow):
             W.QMessageBox.information(self, '任务仍在运行', '请等待当前任务结束后关闭。相机写入期间不要结束程序或拔线。')
             event.ignore()
         else:
+            i18n.unsubscribe(self.language_changed)
             event.accept()
 
 

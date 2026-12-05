@@ -1,0 +1,240 @@
+"""Interface translations: complete tables, matching placeholders, clean runtime switching."""
+from pathlib import Path
+import re
+from unittest.mock import patch
+
+import pytest
+from PySide6 import QtWidgets as W
+
+from desktopapp import i18n
+
+ROOT = Path(__file__).resolve().parents[2]
+CJK = re.compile('[㐀-鿿＀-￯]')
+GUI_MODULES = {'window.py', 'i18n.py'}  # Modules allowed to use translations so far.
+
+
+# ---- Dictionary contracts -------------------------------------------------
+
+@pytest.mark.parametrize('key', sorted(i18n.STRINGS))
+def test_every_key_defines_every_language_with_text(key):
+    entry = i18n.STRINGS[key]
+    assert set(entry) == set(i18n.LANGUAGES), key
+    for language in ('zh-CN', 'en'):
+        assert isinstance(entry[language], str) and entry[language].strip(), (key, language)
+
+
+@pytest.mark.parametrize('key', sorted(i18n.STRINGS))
+def test_placeholders_match_exactly_between_languages(key):
+    entry = i18n.STRINGS[key]
+    expected = i18n.placeholders(entry['zh-CN'])
+    for language, text in entry.items():
+        assert i18n.placeholders(text) == expected, (key, language)
+
+
+def test_english_text_contains_no_chinese():
+    assert not [key for key, entry in i18n.STRINGS.items() if CJK.search(entry['en'])]
+
+
+def test_hardware_identifiers_are_placeholders_not_translatable_text():
+    usb_id = re.compile(r'\b[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}\b')
+    for key, entry in i18n.STRINGS.items():
+        for text in entry.values():
+            assert not usb_id.search(text) and 'ILCE-' not in text, key
+
+
+def test_ui_preflash_text_matches_the_untranslated_log_constant():
+    from desktopapp import reloadguide
+    assert i18n.STRINGS['preflash.settings']['zh-CN'] == reloadguide.PREFLASH_SETTINGS
+
+
+def test_every_key_used_by_the_window_exists():
+    source = (ROOT / 'src/desktopapp/window.py').read_text(encoding='utf-8')
+    prefixes = {key.split('.')[0] for key in i18n.STRINGS}
+    used = set(re.findall(r"'((?:%s)\.[a-z0-9_.]+)'" % '|'.join(sorted(prefixes)), source))
+    assert used and not used - set(i18n.STRINGS)
+
+
+def test_logs_workers_and_exceptions_never_use_translations():
+    package = ROOT / 'src/desktopapp'
+    users = sorted(str(path.relative_to(package)) for path in package.rglob('*.py')
+                   if 'vendor' not in path.parts and re.search(r'\bi18n\b', path.read_text(encoding='utf-8')))
+    assert set(users) <= GUI_MODULES, users
+
+
+# ---- Language selection ---------------------------------------------------
+
+@pytest.fixture
+def clean(monkeypatch):
+    monkeypatch.delenv(i18n.ENVIRONMENT, raising=False)
+    i18n.reset()
+    yield
+    i18n.reset()
+
+
+@pytest.mark.parametrize('system,expected', [
+    (('en_US', 'UTF-8'), 'en'), (('en_GB', 'UTF-8'), 'en'), (('English_United States', '1252'), 'en'),
+    (('zh_CN', 'UTF-8'), 'zh-CN'), (('ja_JP', 'UTF-8'), 'zh-CN'), ((None, None), 'zh-CN'), (('C', None), 'zh-CN')])
+def test_system_locale_selects_english_only_for_en(clean, system, expected):
+    with patch.object(i18n.locale, 'getlocale', return_value=system):
+        assert i18n.detect() == expected
+
+
+def test_saved_choice_and_environment_override_the_locale(clean, monkeypatch):
+    with patch.object(i18n.locale, 'getlocale', return_value=('en_US', 'UTF-8')):
+        assert i18n.detect('zh-CN') == 'zh-CN'
+        monkeypatch.setenv(i18n.ENVIRONMENT, 'zh_CN')
+        assert i18n.detect('en') == 'zh-CN'
+    monkeypatch.setenv(i18n.ENVIRONMENT, 'fr')  # Unsupported overrides are ignored.
+    with patch.object(i18n.locale, 'getlocale', return_value=('zh_CN', 'UTF-8')):
+        assert i18n.detect('en') == 'en'
+
+
+def test_missing_language_text_falls_back_to_simplified_chinese(clean, monkeypatch):
+    monkeypatch.setitem(i18n.STRINGS, 'test.only_zh', {'zh-CN': '仅中文 {n}'})
+    i18n.set_language('en')
+    assert i18n.t('test.only_zh', n=3) == '仅中文 3'
+    assert i18n.t('footer.log') == 'Log'
+    assert i18n.normalize('fr') is None and i18n.set_language('fr') and i18n.current() == 'zh-CN'
+
+
+# ---- Runtime switching in the real window ---------------------------------
+
+def bound_texts():
+    return [produce() for widget, setter, produce in i18n._bindings if i18n._alive(widget)]
+
+
+def visible_text(widget):
+    values = []
+    for name in ('text', 'title', 'placeholderText', 'toolTip'):
+        getter = getattr(widget, name, None)
+        if callable(getter):
+            try:
+                value = getter()
+            except TypeError:
+                continue
+            if isinstance(value, str):
+                values.append(value)
+    if isinstance(widget, W.QComboBox) and widget.objectName() != 'language':
+        values.extend(widget.itemText(i) for i in range(widget.count()))
+    return values
+
+
+def clipped(widget):
+    """Describe a visible widget whose content does not fit, else None."""
+    if isinstance(widget, (W.QAbstractButton, W.QComboBox)):
+        need = widget.minimumSizeHint().width() if isinstance(widget, W.QComboBox) else widget.sizeHint().width()
+    elif isinstance(widget, W.QLabel) and not widget.wordWrap() and widget.text():
+        need = widget.sizeHint().width()
+    elif isinstance(widget, W.QGroupBox) and widget.title():
+        need = widget.fontMetrics().horizontalAdvance(widget.title()) + 16
+    else:
+        return None
+    if widget.width() + 1 < need:
+        return '%s %r: %d < %d' % (type(widget).__name__, visible_text(widget)[:1], widget.width(), need)
+    return None
+
+
+def layout_problems(view, app):
+    problems = []
+    for key in view.page_widgets:
+        view.select_page(key)
+        view.resize(view.minimumSize())
+        for _ in range(3):
+            app.processEvents()
+        if view.width() != view.minimumWidth():
+            problems.append('%s: window widened to %d' % (key, view.width()))
+        scroll = view.page_widgets[key]
+        if scroll.horizontalScrollBar().maximum() > 0:
+            problems.append('%s: page overflows horizontally by %d px' % (key, scroll.horizontalScrollBar().maximum()))
+        for area in (scroll, view.findChild(W.QFrame, 'sidebar'), view.findChild(W.QFrame, 'footer')):
+            for widget in area.findChildren(W.QWidget):
+                if widget.isVisibleTo(view) and not widget.visibleRegion().isEmpty():
+                    problem = clipped(widget)
+                    if problem:
+                        problems.append(key + ': ' + problem)
+    nav = view.nav
+    room = nav.viewport().width()
+    for index in range(nav.count()):
+        item = nav.item(index)
+        need = nav.fontMetrics().horizontalAdvance(item.text()) + nav.iconSize().width() + 36
+        if need > room:
+            problems.append('nav %r needs %d of %d px' % (item.text(), need, room))
+    return sorted(set(problems))
+
+
+def open_window(platform=None):
+    """The real main window; ``platform`` selects the Windows/macOS-only controls."""
+    app = W.QApplication.instance() or W.QApplication([])
+    from desktopapp import window
+    with patch.object(window, 'load_settings', return_value={}), \
+            patch.object(i18n.locale, 'getlocale', return_value=('zh_CN', 'UTF-8')), \
+            patch.object(window.sys, 'platform', platform or window.sys.platform):
+        result = window.Window()
+    result.show()
+    app.processEvents()
+    return result, app
+
+
+@pytest.fixture
+def view(clean, tmp_path, monkeypatch):
+    monkeypatch.setenv('A7C2_DESKTOP_DATA', str(tmp_path))
+    result = open_window()
+    yield result
+    result[0].close()
+
+
+def test_switching_language_updates_every_bound_widget_and_round_trips(view):
+    window, app = view
+    from desktopapp import window as module
+    assert i18n.current() == 'zh-CN' and window.language.currentData() == 'zh-CN'
+    chinese = bound_texts()
+    idle = window.status.text()
+
+    window.language.setCurrentIndex(window.language.findData('en'))
+    app.processEvents()
+    assert i18n.current() == 'en'
+    english = bound_texts()
+    assert len(english) == len(chinese)
+    assert not [text for text in english if CJK.search(text)]
+    assert window.nav.item(0).text() == 'Install guide'
+    assert window.status.text() == i18n.t('footer.ready') != idle
+    assert window.driver_identity.itemText(0).endswith(module.USB_NORMAL)  # Identifier untouched.
+    for key in module.TRANSLATED_PAGES:
+        page = window.page_widgets[key]
+        leftovers = [text for widget in page.findChildren(W.QWidget) if widget.isVisibleTo(page)
+                     for text in visible_text(widget) if CJK.search(text)]
+        assert not leftovers, (key, leftovers)
+    saved = (Path(i18n.os.environ['A7C2_DESKTOP_DATA']) / 'desktop.json').read_text(encoding='utf-8')
+    assert '"language": "en"' in saved
+
+    window.language.setCurrentIndex(window.language.findData('zh-CN'))
+    app.processEvents()
+    assert bound_texts() == chinese and window.status.text() == idle
+
+
+def test_job_status_text_is_never_overwritten_by_a_language_switch(view):
+    window, app = view
+    window.status.setText('操作停止：USB 054C:0336 timeout')  # Log/status text from a job.
+    i18n.set_language('en')
+    assert window.status.text() == '操作停止：USB 054C:0336 timeout'
+
+
+@pytest.mark.parametrize('platform', ['win32', 'darwin', 'linux'])
+def test_no_clipping_or_horizontal_overflow_at_minimum_window_size(clean, tmp_path, monkeypatch, platform):
+    """Migrated pages and the shell fit in both languages; English adds nothing elsewhere.
+
+    Pages not yet migrated keep Chinese bodies, so any overflow they already
+    have (font dependent) is the baseline English must not exceed.
+    """
+    monkeypatch.setenv('A7C2_DESKTOP_DATA', str(tmp_path))
+    window, app = open_window(platform)
+    from desktopapp import window as module
+    strict = set(module.TRANSLATED_PAGES)
+    found = {}
+    for language in ('zh-CN', 'en', 'zh-CN'):
+        i18n.set_language(language)
+        problems = layout_problems(window, app)
+        assert not [p for p in problems if p.split(':')[0] in strict or p.startswith('nav ')], (language, problems)
+        assert found.setdefault(language, problems) == problems  # Switching back restores the layout.
+    assert set(found['en']) <= set(found['zh-CN']), sorted(set(found['en']) - set(found['zh-CN']))
+    window.close()

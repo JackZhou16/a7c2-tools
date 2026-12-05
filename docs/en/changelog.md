@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — optional English interface
+
+- Add an opt-in interface translation layer (`src/desktopapp/i18n.py`). Simplified Chinese stays the default and fallback; English is chosen when the system locale starts with `en`, and the sidebar language picker (saved in `desktop.json`) or `A7C2_LANGUAGE` overrides it. Switching applies immediately without restarting.
+- Translated so far: sidebar, footer, every page header, and the Drivers/USB, First Trust, Recovery and Advanced settings pages. Other page bodies, dialogs and write confirmations still show Chinese until migrated. The Chinese interface text is unchanged.
+- Logs, job status lines, exception messages and hardware identifiers stay untranslated. `dev/desktop/test_i18n.py` checks that the tables are complete, placeholders match, and switching updates widgets without clipping or overflow. No camera behavior changed and there is no physical test.
+
 ## 3.11
 
 Fixed a known custom-look bug.
