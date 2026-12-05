@@ -330,3 +330,25 @@ def test_startup_applies_the_saved_language_before_the_risk_notice(clean, monkey
             patch.object(window.sys, 'argv', ['desktop.py']):
         assert window.main() == 0
     assert seen == ['en']
+
+
+def test_risk_notice_language_picker_switches_saves_and_requires_agreement_again(clean, monkeypatch, tmp_path):
+    monkeypatch.setenv('A7C2_DESKTOP_DATA', str(tmp_path))
+    W.QApplication.instance() or W.QApplication([])
+    from desktopapp import disclaimer
+    from desktopapp.paths import load_settings
+    i18n.set_language('en')  # e.g. a Chinese reader on an English-language Mac
+    dialog = disclaimer.ConsentDialog()
+    english = dialog.summary.toPlainText()
+    assert dialog.language.currentData() == 'en' and 'may be bricked' in english
+    dialog.agreement.setChecked(True)
+
+    dialog.language.setCurrentIndex(dialog.language.findData('zh-CN'))
+    assert i18n.current() == 'zh-CN' and load_settings()[i18n.SETTING] == 'zh-CN'
+    assert '可能变砖' in dialog.summary.toPlainText() and dialog.windowTitle() == '使用前请阅读 · A7C II Tools'
+    assert dialog.agreement.text() == '我已阅读并接受' and dialog.continue_button.text() == '接受并进入'
+    assert not dialog.agreement.isChecked() and not dialog.continue_button.isEnabled()
+    assert disclaimer.TermsDialog(dialog).body.toPlainText().lstrip().startswith('风险告知与使用声明')
+
+    dialog.language.setCurrentIndex(dialog.language.findData('en'))
+    assert dialog.summary.toPlainText() == english and load_settings()[i18n.SETTING] == 'en'

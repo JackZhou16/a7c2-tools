@@ -2,7 +2,7 @@
 import re
 from PySide6 import QtCore,QtWidgets as W
 from . import i18n
-from .paths import ROOT
+from .paths import ROOT,data_root,load_settings,write_json
 from .theme import WINDOW as STYLE
 
 # The notice text lives in i18n.STRINGS; these names keep the Chinese originals importable.
@@ -38,35 +38,53 @@ class TermsDialog(W.QDialog):
 class ConsentDialog(W.QDialog):
     def __init__(self,parent=None):
         super().__init__(parent)
-        self.setWindowTitle(i18n.t('disclaimer.window_title'))
+        i18n.bind(self,'disclaimer.window_title','setWindowTitle')
         self.resize(760,740);self.setMinimumWidth(640);self.setStyleSheet(STYLE)
         layout=W.QVBoxLayout(self);layout.setContentsMargins(26,22,26,22);layout.setSpacing(14)
-        title=W.QLabel(i18n.t('disclaimer.title'))
-        title.setStyleSheet('font-size:23px;font-weight:650;');layout.addWidget(title)
-        subtitle=W.QLabel(i18n.t('disclaimer.subtitle'))
+        heading=W.QHBoxLayout();heading.setSpacing(12)
+        title=i18n.bind(W.QLabel(),'disclaimer.title')
+        title.setStyleSheet('font-size:23px;font-weight:650;');heading.addWidget(title,1)
+        # Read the notice in either language before agreeing; the choice is saved
+        # for the main window. Language names are shown in their own script.
+        self.language=W.QComboBox();self.language.setObjectName('disclaimerLanguage')
+        for code,name in i18n.LANGUAGES.items():self.language.addItem(name,code)
+        self.language.setCurrentIndex(self.language.findData(i18n.current()))
+        self.language.currentIndexChanged.connect(lambda _index:self.change_language(self.language.currentData()))
+        heading.addWidget(self.language,0,QtCore.Qt.AlignVCenter);layout.addLayout(heading)
+        subtitle=i18n.bind(W.QLabel(),'disclaimer.subtitle')
         subtitle.setProperty('hint',True);layout.addWidget(subtitle)
         # Keep all warnings readable on small screens and at high display scaling.
         self.summary=W.QTextBrowser()
-        self.summary.setHtml(i18n.t('disclaimer.summary'))
-        self.summary.setAccessibleName(i18n.t('disclaimer.accessible'))
+        i18n.bind(self.summary,'disclaimer.summary','setHtml')
+        i18n.bind(self.summary,'disclaimer.accessible','setAccessibleName')
         layout.addWidget(self.summary,1)
         row=W.QHBoxLayout();row.setSpacing(8)
-        self.agreement=W.QCheckBox(i18n.t('disclaimer.agree'))
+        self.agreement=i18n.bind(W.QCheckBox(),'disclaimer.agree')
         self.agreement.setObjectName('disclaimerAgreement')
         row.addWidget(self.agreement)
-        self.terms_link=W.QLabel(i18n.t('disclaimer.terms_link'))
+        self.terms_link=i18n.bind(W.QLabel(),'disclaimer.terms_link')
         self.terms_link.setTextInteractionFlags(QtCore.Qt.TextBrowserInteraction)
         self.terms_link.linkActivated.connect(self.show_terms)
         row.addWidget(self.terms_link);row.addStretch();layout.addLayout(row)
         buttons=W.QHBoxLayout();buttons.addStretch()
-        leave=W.QPushButton(i18n.t('disclaimer.decline'));leave.clicked.connect(self.reject)
+        leave=i18n.bind(W.QPushButton(),'disclaimer.decline');leave.clicked.connect(self.reject)
         buttons.addWidget(leave)
-        self.continue_button=W.QPushButton(i18n.t('disclaimer.accept'))
+        self.continue_button=i18n.bind(W.QPushButton(),'disclaimer.accept')
         self.continue_button.setProperty('primary',True)
         self.continue_button.setEnabled(False);self.continue_button.setDefault(True)
         self.agreement.toggled.connect(self.continue_button.setEnabled)
         self.continue_button.clicked.connect(self.accept)
         buttons.addWidget(self.continue_button);layout.addLayout(buttons)
+
+    def change_language(self,code):
+        """Show the notice in another language; agreement must be given again."""
+        if code not in i18n.LANGUAGES or code==i18n.current():return
+        self.agreement.setChecked(False)
+        try:
+            settings=load_settings();settings[i18n.SETTING]=code
+            write_json(data_root()/'desktop.json',settings)
+        except (OSError,ValueError):pass  # The switch still applies to this launch.
+        i18n.set_language(code)
 
     def show_terms(self,*args):
         TermsDialog(self).exec()
