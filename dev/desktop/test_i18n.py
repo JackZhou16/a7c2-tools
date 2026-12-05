@@ -10,7 +10,7 @@ from desktopapp import i18n
 
 ROOT = Path(__file__).resolve().parents[2]
 CJK = re.compile('[㐀-鿿＀-￯]')
-GUI_MODULES = {'window.py', 'installguide.py', 'disclaimer.py', 'i18n.py'}  # Modules allowed to use translations so far.
+GUI_MODULES = {'window.py', 'installguide.py', 'disclaimer.py', 'lookeditor.py', 'iconeditor.py', 'i18n.py'}  # Modules allowed to use translations so far.
 
 
 # ---- Dictionary contracts -------------------------------------------------
@@ -121,8 +121,12 @@ def visible_text(widget):
 
 def clipped(widget):
     """Describe a visible widget whose content does not fit, else None."""
-    if isinstance(widget, (W.QAbstractButton, W.QComboBox)):
-        need = widget.minimumSizeHint().width() if isinstance(widget, W.QComboBox) else widget.sizeHint().width()
+    if isinstance(widget, W.QComboBox):
+        # Every item must fit, not just the current one: fixed-width combos clip silently.
+        widest = max([widget.fontMetrics().horizontalAdvance(widget.itemText(i)) for i in range(widget.count())] or [0])
+        need = max(widget.minimumSizeHint().width(), widest + 40)
+    elif isinstance(widget, W.QAbstractButton):
+        need = widget.sizeHint().width()
     elif isinstance(widget, W.QLabel) and not widget.wordWrap() and widget.text():
         need = widget.sizeHint().width()
     elif isinstance(widget, W.QGroupBox) and widget.title():
@@ -352,3 +356,75 @@ def test_risk_notice_language_picker_switches_saves_and_requires_agreement_again
 
     dialog.language.setCurrentIndex(dialog.language.findData('en'))
     assert dialog.summary.toPlainText() == english and load_settings()[i18n.SETTING] == 'en'
+
+
+# ---- Looks and Shutter sound ----------------------------------------------
+
+def test_format_guide_and_sound_notices_keep_the_original_chinese(view):
+    window, app = view
+    from desktopapp import lookguide, reloadguide
+    assert (i18n.t('lookguide.title'), i18n.t('lookguide.text')) == (lookguide.TITLE, lookguide.TEXT)
+    for action, phase in (('sound_audition', 'temporary_pcm_registered_cold_reload_required_after_test'),
+                          ('sound_install', 'sound_conversion_required'), ('sound_install', 'other')):
+        original = reloadguide.sound_notice(action, dict(phase=phase))
+        shown = window.sound_notice_text(action, dict(phase=phase))
+        assert shown == (None if original is None else (original['title'], original['text']))
+
+
+def editor_texts(editor):
+    found = []
+    for widget in editor.findChildren(W.QWidget):
+        if widget.isVisibleTo(editor):
+            found += [text for text in visible_text(widget) if text]
+    return sorted(found)
+
+
+def test_look_editor_states_switch_language_and_round_trip(view):
+    window, app = view
+    editor = window.look_editor
+    editor.add_row()
+    write = editor.add_row()
+    write.action.setCurrentIndex(1)
+    chinese = editor_texts(editor)
+    assert '请为自订 2 选择 A7Look 文件。' in editor.errors()
+    i18n.set_language('en')
+    english = editor_texts(editor)
+    assert not [text for text in english if CJK.search(text)], english
+    assert 'Changing 2 slot(s): 1 write · 1 restore' in english
+    assert editor.errors() == ['Choose an A7Look file for Custom 2.']
+    assert write.slot.itemText(1) == 'Custom 2' and write.action.itemText(1) == 'Write A7Look'
+    window.select_page('looks')
+    window.resize(window.minimumSize())
+    for _ in range(3):
+        app.processEvents()
+    assert not [clipped(w) for row in editor.rows for w in (row.slot, row.action) if clipped(w)]
+    editor.add_row()  # State changes while in English stay English.
+    assert 'Changing 3 slot(s): 1 write · 2 restore' in editor_texts(editor)
+    editor.remove_row(editor.rows[-1])
+    i18n.set_language('zh-CN')
+    assert editor_texts(editor) == chinese
+
+
+def test_looks_and_sound_dialogs_are_english(view):
+    window, app = view
+    i18n.set_language('en')
+    shown = []
+    with patch.object(W.QDialog, 'exec', lambda dialog: shown.append(
+            [text for widget in dialog.findChildren(W.QWidget) for text in visible_text(widget)] + [dialog.windowTitle()])):
+        window.compiler_dialog()
+        window.show_look_format_guide()
+    assert len(shown) == 2 and not [text for texts in shown for text in texts if CJK.search(text)]
+    from desktopapp import iconeditor
+    source = Path(i18n.os.environ['A7C2_DESKTOP_DATA']) / 'look.a7look'
+    with patch('looktool.lookfile.read', return_value=dict(name='Fujifilm Astia')):
+        dialog = iconeditor.MenuIconDialog(source)
+    texts = [dialog.windowTitle()] + [text for widget in dialog.findChildren(W.QWidget) for text in visible_text(widget)]
+    assert not [text for text in texts if CJK.search(text)], texts
+    window.look_transport.select('ssh')
+    window.refresh_look_controls()
+    assert window.look_button.text() == 'Add an item to continue' and window.look_help.text().startswith('Connect to the camera hotspot')
+    with patch.object(W.QMessageBox, 'information') as information:
+        window.sound_electronic.setChecked(False)
+        window.sound_mechanical.setChecked(False)
+        window.save_sound()
+    assert information.call_args.args[1:] == ('Choose where to apply', 'Tick at least one shutter sound.')

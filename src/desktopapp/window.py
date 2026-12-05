@@ -26,7 +26,7 @@ NAVIGATION = (
 )
 # Pages whose whole body uses i18n keys. Other pages translate their header
 # only and keep Chinese body text (the default/fallback) until migrated.
-TRANSLATED_PAGES = ('install','drivers','firmware','trust','recovery','advanced')
+TRANSLATED_PAGES = ('install','drivers','firmware','trust','recovery','advanced','looks','sound')
 # Hardware identities are shown verbatim in every language.
 USB_NORMAL, USB_SERVICE = '054C:0E8A', '054C:0336'
 MODEL = 'ILCE-7CM2'
@@ -229,7 +229,7 @@ class Window(W.QMainWindow):
             self.language.blockSignals(False)
         if self.status.text() in i18n.variants('footer.ready'):
             self.status.setText(i18n.t('footer.ready'))
-        self.refresh_factory_controls();self.refresh_trust_controls()
+        self.refresh_factory_controls();self.refresh_trust_controls();self.refresh_look_controls()
 
     def label(self, text, **values):
         """A QLabel showing an i18n key (kept translated) or a literal."""
@@ -296,7 +296,7 @@ class Window(W.QMainWindow):
 
     def advanced(self, layout, title):
         toggle = W.QToolButton()
-        toggle.setText(title)
+        i18n.bind(toggle, title)
         toggle.setCheckable(True)
         toggle.setProperty('disclosure', True)
         toggle.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
@@ -571,7 +571,7 @@ class Window(W.QMainWindow):
         if not(self.local_sound.isChecked()and self.local_custom_sound.isChecked()):return None
         electronic=self.firmware_sound_electronic.isChecked()
         mechanical=self.firmware_sound_mechanical.isChecked()
-        if not(electronic or mechanical):raise ValueError('请至少选择一种自定义快门声音的应用范围。')
+        if not(electronic or mechanical):raise ValueError(i18n.t('firmware.sound_need_target'))
         return dict(source=self.text('firmware_sound_source'),start=self.firmware_sound_start.value(),
                     duration=self.firmware_sound_duration.value(),
                     selection='both'if electronic and mechanical else'electronic'if electronic else'mechanical')
@@ -812,18 +812,21 @@ class Window(W.QMainWindow):
         self.look_transport=self.transport_controls(layout,'look')
         self.look_pending=W.QLabel();self.look_pending.setWordWrap(True);self.look_pending.setProperty('callout',True);layout.addWidget(self.look_pending)
         self.look_editor=LookEditor();layout.addWidget(self.look_editor)
-        self.look_button=W.QPushButton('添加操作项后继续');self.look_button.setProperty('primary',True)
+        self.look_button=W.QPushButton(i18n.t('looks.add_first'));self.look_button.setProperty('primary',True)
         self.look_button.setObjectName('action_direct_looks_import');self.look_button.clicked.connect(self.launch_look_changes)
         layout.addWidget(self.look_button);self.buttons.append(self.look_button)
-        tools=W.QHBoxLayout();layout.addLayout(tools)
-        library_title='打开内置六款 A7Look' if sys.platform=='win32' else '打开内置 DCP／A7Look 配对库'
-        for title,callback in [(library_title,self.open_profile_library),('从 DCP／LUT 生成 A7Look＋DCP…',self.compiler_dialog),('安装 LrC 自动识别插件…',self.plugin_dialog)]:
-            button=W.QPushButton(title);button.clicked.connect(callback);tools.addWidget(button);self.buttons.append(button)
-        formats=W.QPushButton('LUT 格式说明：ST / sRGB，不是 S-Log3…')
+        # Two columns so the row fits the minimum window width in every language.
+        tools=W.QGridLayout();tools.setHorizontalSpacing(8);tools.setVerticalSpacing(8);layout.addLayout(tools)
+        library_title='looks.library_six' if sys.platform=='win32' else 'looks.library_pairs'
+        for index,(title,callback) in enumerate([(library_title,self.open_profile_library),('looks.compile',self.compiler_dialog),('looks.plugin',self.plugin_dialog)]):
+            button=i18n.bind(W.QPushButton(),title);button.clicked.connect(callback)
+            tools.addWidget(button,index//2,index%2,QtCore.Qt.AlignLeft);self.buttons.append(button)
+        tools.setColumnStretch(2,1)
+        formats=i18n.bind(W.QPushButton(),'looks.formats')
         formats.clicked.connect(self.show_look_format_guide);layout.addWidget(formats);self.buttons.append(formats)
-        layout.addWidget(W.QLabel('写入页选择 .a7look；.cube / .dcp 先用上方工具转换。仅更改清单内的槽位。'))
+        layout.addWidget(self.label('looks.files_note'))
         self.look_help=W.QLabel();self.look_help.setWordWrap(True);layout.addWidget(self.look_help)
-        self.look_verify_button=self.button(layout,'SSH · 重开后核对上次滤镜更新','ssh_verify_update',
+        self.look_verify_button=self.button(layout,'looks.ssh_verify','ssh_verify_update',
                     lambda:dict(self.ssh_update_args(),workspace=self.settings.get('look_ssh_work','')))
         layout.addStretch()
         self._look_displayed_pending=None;self._look_refreshing=False
@@ -835,9 +838,9 @@ class Window(W.QMainWindow):
         from .profilelibrary import location
         folder=location()
         if not (folder/'catalog.json').is_file():
-            W.QMessageBox.warning(self,'外观库缺失','没有找到内置外观库，请保留完整工具包目录。\n查找位置：'+str(folder));return
+            W.QMessageBox.warning(self,i18n.t('looks.library_missing_title'),i18n.t('looks.library_missing',path=str(folder)));return
         if not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(folder))):
-            W.QMessageBox.warning(self,'无法打开配对库','系统未能打开配对库文件夹。位置：\n'+str(folder))
+            W.QMessageBox.warning(self,i18n.t('looks.library_open_failed_title'),i18n.t('looks.library_open_failed',path=str(folder)))
 
     def look_pending_state(self):
         prior=self.settings.get('look_direct_work')
@@ -851,7 +854,7 @@ class Window(W.QMainWindow):
                 if matches and status.get('phase')=='SUCCEEDED':
                     prior=status['result']['workspace']
                 elif matches and status.get('phase') in ('RUNNING','QUEUED') and self.process is None:
-                    return prior,dict(phase='BACKGROUND_UNCONFIRMED',error='后台任务尚未确认结束，请等待原结果或查看日志，不重复写入。')
+                    return prior,dict(phase='BACKGROUND_UNCONFIRMED',error=i18n.t('looks.background_unconfirmed'))
             if Path(prior,'command.private.json').is_file():return None
             if not Path(prior,'direct.private.json').is_file():
                 prior=self.settings.get('look_resume_source')
@@ -872,12 +875,11 @@ class Window(W.QMainWindow):
             if pending:self.look_transport.select('usb')
             ssh=self.look_transport.value()=='ssh'
             self.look_verify_button.setVisible(ssh)
-            self.look_help.setText('连接相机热点后直接应用；能力和状态自动读取，不需要旧构建记录。完成后按提示断电加载。' if ssh else
-                '同一次操作自动检查当前状态、写入并完整读回。结束后按弹窗断电加载，无需单独点击核对。')
+            self.look_help.setText(i18n.t('looks.help_ssh' if ssh else 'looks.help_usb'))
             if not pending and self.look_transport.value()=='ssh':
                 rows=self.look_editor.values();busy=self.process is not None
                 self.look_pending.hide();self.look_editor.setEnabled(not busy)
-                self.look_button.setText('通过 SSH 应用这 %d 项更改'%len(rows) if rows else '添加操作项后继续')
+                self.look_button.setText(i18n.t('looks.apply_ssh',count=len(rows)) if rows else i18n.t('looks.add_first'))
                 self.look_button.setEnabled(bool(rows) and not self.look_editor.errors() and not busy)
                 return
             if pending:
@@ -892,25 +894,25 @@ class Window(W.QMainWindow):
                     self.look_editor.set_operations(operations);self._look_displayed_pending=token
                 self.look_editor.setEnabled(False);self.look_button.setEnabled(not busy)
                 if phase in ('AWAITING_RESOURCE_RELOAD','RESOURCE_RELOAD_VERIFIED') or (phase=='NEEDS_REVIEW' and state.get('forward_name_build',{}).get('stream_install') and 'readonly=-16' in state.get('error','')):
-                    text='上次操作正在等待资源续接，将沿用已保存的清单。'
-                    self.look_button.setText('继续槽位更改')
+                    text=i18n.t('looks.pending_resume')
+                    self.look_button.setText(i18n.t('looks.resume'))
                 else:
                     from .lookbatch import read_only_failure
                     if read_only_failure(state):
-                        text='上次在写入前停止，旧记录已保留；可以调整清单后重试。'
+                        text=i18n.t('looks.pending_retry')
                         self.look_editor.setEnabled(not busy)
-                        self.look_button.setText('重试本次更改（上次未写入）')
+                        self.look_button.setText(i18n.t('looks.retry'))
                         self.look_button.setEnabled(not busy and bool(self.look_editor.values()) and not self.look_editor.errors())
                     else:
-                        text='上次操作尚未完成；请查看原任务记录，不自动重复写入。'
-                        self.look_button.setText('查看未完成任务记录')
+                        text=i18n.t('looks.pending_unknown')
+                        self.look_button.setText(i18n.t('looks.view_record'))
                 self.look_pending.setText(text);self.look_pending.show()
             else:
                 if self._look_displayed_pending is not None:
                     self._look_displayed_pending=None;self.look_editor.set_operations([])
                 self.look_pending.hide();self.look_editor.setEnabled(not busy)
                 rows=self.look_editor.values()
-                self.look_button.setText('查看并应用这 %d 项更改'%len(rows) if rows else '添加操作项后继续')
+                self.look_button.setText(i18n.t('looks.apply_usb',count=len(rows)) if rows else i18n.t('looks.add_first'))
                 self.look_button.setEnabled(bool(rows) and not self.look_editor.errors() and not busy)
         finally:self._look_refreshing=False
 
@@ -929,7 +931,7 @@ class Window(W.QMainWindow):
             from .lookbatch import read_only_failure
             if read_only_failure(state):
                 self.launch('direct_looks_import',self.look_batch_args());return
-            W.QMessageBox.warning(self,'上次任务尚未完成',state.get('error','请保留原记录，核对未知结果后再继续。')+'\n任务目录：'+prior)
+            W.QMessageBox.warning(self,i18n.t('looks.unfinished_title'),i18n.t('looks.unfinished',error=state.get('error',i18n.t('looks.unfinished_default')),path=prior))
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(prior));return
         self.launch('direct_looks_import',self.look_batch_args())
 
@@ -938,13 +940,14 @@ class Window(W.QMainWindow):
         layout = self.page('page.sound.title', 'page.sound.detail')
         self.sound_transport=self.transport_controls(layout,'sound')
         outer=layout;columns=W.QHBoxLayout();columns.setSpacing(14);outer.addLayout(columns)
-        prepare=self.card(columns,'1 · 在电脑准备声音',stretch=1);apply=self.card(columns,'2 · 应用自定义声音',stretch=1)
+        prepare=self.card(columns,'sound.prepare',stretch=1);apply=self.card(columns,'sound.apply',stretch=1)
         for column in (prepare,apply):column.setProperty('fill',True);column.setSpacing(12)
         layout=prepare
         args = lambda: dict(self.common(), workspace=self.text('sound_work'), backup=self.text('sound_backup'))
         media = W.QFormLayout();media.setHorizontalSpacing(14);media.setVerticalSpacing(10)
         media.setFieldGrowthPolicy(W.QFormLayout.AllNonFixedFieldsGrow);layout.addLayout(media)
-        self.field(media, 'sound_source', '声音文件', kind='file', filter='Audio / video (*.wav *.mp3 *.mp4 *.m4a *.flac *.ogg);;All files (*)')
+        media.setRowWrapPolicy(W.QFormLayout.WrapLongRows)  # Two cards share the width; wrap rather than overflow.
+        self.field(media, 'sound_source', 'firmware.sound_file', kind='file', filter='Audio / video (*.wav *.mp3 *.mp4 *.m4a *.flac *.ogg);;All files (*)')
         media.itemAt(0,W.QFormLayout.FieldRole).layout().setSpacing(10)
         self.sound_start = W.QDoubleSpinBox()
         self.sound_start.setRange(0, 86400)
@@ -953,69 +956,70 @@ class Window(W.QMainWindow):
         self.sound_duration.setRange(.01, 2)
         self.sound_duration.setDecimals(3)
         self.sound_duration.setValue(.08)
-        timing=W.QHBoxLayout();timing.setSpacing(10);timing.addWidget(W.QLabel('起点'));timing.addWidget(self.sound_start)
-        timing.addSpacing(14);timing.addWidget(W.QLabel('长度'));timing.addWidget(self.sound_duration)
-        media.addRow('片段（秒）',timing)
+        timing=W.QHBoxLayout();timing.setSpacing(10);timing.addWidget(self.label('firmware.start'));timing.addWidget(self.sound_start)
+        timing.addSpacing(14);timing.addWidget(self.label('firmware.length'));timing.addWidget(self.sound_duration)
+        media.addRow(self.label('firmware.clip'),timing)
         row = W.QHBoxLayout();row.setSpacing(12)
         layout.addLayout(row)
-        self.button(row, '导入并转换所选片段', 'sound_import', lambda: dict(args(), source=self.text('sound_source'),
+        self.button(row, 'sound.import', 'sound_import', lambda: dict(args(), source=self.text('sound_source'),
             start=self.sound_start.value(), duration=self.sound_duration.value(), peak=.4))
         volume = W.QHBoxLayout();volume.setSpacing(12)
         layout.addLayout(volume)
-        self.button(volume, '音量降低 −3 dB', 'sound_volume', lambda: dict(args(), decibels=-3))
-        self.button(volume, '音量提高 +3 dB', 'sound_volume', lambda: dict(args(), decibels=3))
-        self.button(layout, '还原转换时音量', 'sound_volume', lambda: dict(args(), reset=True))
+        self.button(volume, 'sound.volume_down', 'sound_volume', lambda: dict(args(), decibels=-3))
+        self.button(volume, 'sound.volume_up', 'sound_volume', lambda: dict(args(), decibels=3))
+        self.button(layout, 'sound.volume_reset', 'sound_volume', lambda: dict(args(), reset=True))
         preview=W.QHBoxLayout();preview.setSpacing(12);layout.addLayout(preview)
-        play=W.QPushButton('在电脑试听');play.clicked.connect(self.preview_sound)
+        play=i18n.bind(W.QPushButton(),'sound.play');play.clicked.connect(self.preview_sound)
         preview.addWidget(play);self.buttons.append(play)
-        stop=W.QPushButton('停止试听');stop.clicked.connect(self.stop_sound_preview)
+        stop=i18n.bind(W.QPushButton(),'sound.stop');stop.clicked.connect(self.stop_sound_preview)
         preview.addWidget(stop);self.buttons.append(stop)
-        self.sound_preview_status=W.QLabel('导入后可试听；音量调整只在电脑完成。')
+        self.sound_preview_status=self.label('sound.preview_idle')
         self.sound_preview_status.setWordWrap(True);layout.addWidget(self.sound_preview_status)
         prepare.addStretch();layout=apply
         targets=W.QVBoxLayout();targets.setSpacing(8)
-        self.sound_electronic=W.QCheckBox('应用于电子快门声音');self.sound_electronic.setChecked(True)
-        self.sound_mechanical=W.QCheckBox('应用于机械快门声音')
+        self.sound_electronic=i18n.bind(W.QCheckBox(),'sound.target_electronic');self.sound_electronic.setChecked(True)
+        self.sound_mechanical=i18n.bind(W.QCheckBox(),'sound.target_mechanical')
         targets.addWidget(self.sound_electronic);targets.addWidget(self.sound_mechanical);layout.addLayout(targets)
-        save=W.QPushButton('保存到所选快门');save.setObjectName('saveSelectedSound');save.setProperty('primary',True)
+        save=i18n.bind(W.QPushButton(),'sound.save');save.setObjectName('saveSelectedSound');save.setProperty('primary',True)
         save.clicked.connect(self.save_sound);layout.addWidget(save);self.buttons.append(save)
-        hint=W.QLabel('两项都勾选即可同时应用。保存使用当前调整后的声音，并开启所选音效；完成后按提示断电重开。')
+        hint=self.label('sound.save_hint')
         hint.setWordWrap(True);layout.addWidget(hint)
         layout.addSpacing(6)
-        heading=W.QLabel('独立开关 · 保留已保存的声音');heading.setProperty('section',True);layout.addWidget(heading)
+        heading=self.label('sound.switches');heading.setProperty('section',True);layout.addWidget(heading)
         switches=W.QFormLayout();switches.setHorizontalSpacing(14);switches.setVerticalSpacing(8)
         switches.setFieldGrowthPolicy(W.QFormLayout.AllNonFixedFieldsGrow);layout.addLayout(switches)
-        for selection,label in (('electronic','电子'),('mechanical','机械')):
+        for selection in ('electronic','mechanical'):
             row=W.QHBoxLayout();row.setSpacing(12)
-            for enabled,title in ((True,'开启'),(False,'关闭')):
-                button=W.QPushButton(title)
-                button.setObjectName('switch_'+selection+'_'+('on' if enabled else 'off'))
-                button.setToolTip(title+label+'快门音效')
+            for enabled in (True,False):
+                state='on' if enabled else 'off'
+                button=i18n.bind(W.QPushButton(),'sound.'+state)
+                button.setObjectName('switch_'+selection+'_'+state)
+                i18n.bind(button,'sound.tip_%s_%s'%(state,selection),'setToolTip')
                 button.clicked.connect(lambda checked=False,selection=selection,enabled=enabled:self.switch_sound(selection,enabled))
                 row.addWidget(button);self.buttons.append(button)
-            switches.addRow(label+'快门',row)
-        note=W.QLabel('机械快门的开关仅控制扬声器音效，机械结构本身仍会发声。')
+            switches.addRow(self.label('sound.switch_%s'%selection),row)
+        note=self.label('sound.mechanical_note')
         note.setWordWrap(True);layout.addWidget(note)
         apply.addStretch();layout=outer
-        optional=self.advanced(layout,'USB 高级工具')
+        optional=self.advanced(layout,'sound.usb_tools')
         optional.parentWidget().setObjectName('soundUsbTools')
         # Keep existing workspace paths internally; no manual record controls.
         for key,default in (('sound_work',data_root()/'sound'),('sound_backup',data_root()/'sound-backup')):
             field=W.QLineEdit(str(self.settings.get(key,default)),self)
             field.setObjectName(key);field.hide();self.fields[key]=field
-        self.button(optional,'USB · 相机内临时试听','sound_audition',args)
-        self.button(optional, 'USB · 恢复原厂快门声音', 'sound_restore_sound', args)
+        self.button(optional,'sound.audition','sound_audition',args)
+        self.button(optional, 'sound.restore', 'sound_restore_sound', args)
         layout.addStretch()
 
     def sound_selection(self):
         electronic,mechanical=self.sound_electronic.isChecked(),self.sound_mechanical.isChecked()
-        if not (electronic or mechanical):raise ValueError('请至少勾选一种快门声音。')
+        if not (electronic or mechanical):raise ValueError(i18n.t('sound.need_target'))
         return 'both' if electronic and mechanical else 'electronic' if electronic else 'mechanical'
 
     def save_sound(self):
         try:selection=self.sound_selection()
         except ValueError as exc:
-            W.QMessageBox.information(self,'选择应用范围',str(exc));return
+            W.QMessageBox.information(self,i18n.t('sound.need_target_title'),str(exc));return
         if self.sound_transport.value()=='ssh':
             self.launch('ssh_sound_custom',dict(self.ssh_update_args(),workspace=self.work('ssh-sound'),
                 sound_workspace=self.text('sound_work'),selection=selection))
@@ -1038,14 +1042,14 @@ class Window(W.QMainWindow):
         from .actions.sound import converted_file
         try:path=converted_file(self.text('sound_work'),'preview.private.wav')
         except (ValueError,OSError,KeyError) as exc:
-            W.QMessageBox.information(self,'请先准备声音',str(exc));return
+            W.QMessageBox.information(self,i18n.t('sound.prepare_first'),str(exc));return
         from PySide6.QtMultimedia import QAudioOutput,QMediaPlayer
         if not hasattr(self,'sound_player'):
             self.sound_player=QMediaPlayer(self);self.sound_output=QAudioOutput(self)
             self.sound_output.setVolume(1);self.sound_player.setAudioOutput(self.sound_output)
-            self.sound_player.errorOccurred.connect(lambda *args:self.sound_preview_status.setText('电脑试听失败：'+self.sound_player.errorString()))
+            self.sound_player.errorOccurred.connect(lambda *args:i18n.bind(self.sound_preview_status,'sound.preview_failed',error=self.sound_player.errorString()))
         self.sound_player.stop();self.sound_player.setSource(QtCore.QUrl.fromLocalFile(str(path)))
-        self.sound_player.play();self.sound_preview_status.setText('正在电脑播放当前声音。')
+        self.sound_player.play();i18n.bind(self.sound_preview_status,'sound.preview_playing')
 
 
     def show_zadig_guide(self):
@@ -1061,37 +1065,36 @@ class Window(W.QMainWindow):
         dialog.exec()
 
     def show_look_format_guide(self):
-        from .lookguide import TITLE,TEXT
-        dialog=W.QDialog(self);dialog.setWindowTitle(TITLE);dialog.resize(800,650)
+        dialog=W.QDialog(self);dialog.setWindowTitle(i18n.t('lookguide.title'));dialog.resize(800,650)
         layout=W.QVBoxLayout(dialog)
-        content=W.QTextBrowser();content.setPlainText(TEXT);layout.addWidget(content)
-        close=W.QPushButton('关闭');close.clicked.connect(dialog.accept);layout.addWidget(close)
+        content=W.QTextBrowser();content.setPlainText(i18n.t('lookguide.text'));layout.addWidget(content)
+        close=W.QPushButton(i18n.t('common.close'));close.clicked.connect(dialog.accept);layout.addWidget(close)
         dialog.exec()
 
     def compiler_dialog(self):
         dialog = W.QDialog(self)
-        dialog.setWindowTitle('生成 A7Look ＋ DCP')
+        dialog.setWindowTitle(i18n.t('compile.title'))
         dialog.resize(820, 760)
         layout = W.QVBoxLayout(dialog)
-        hint = W.QLabel('同时输出同名 A7Look 和 DCP。CUBE 可选择输入曲线／色域与输出编码，支持常用 Log、宽色域及 PQ／HLG；DCP 保留原参考颜色。\n文件名识别仅为建议，请按 LUT 作者说明确认。M4 兼容项使用近似表；最终用于 SDR 照片外观，不会开启相机视频 Log。只生成文件，不写相机。')
+        hint = self.label('compile.hint')
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        help_button=W.QPushButton('支持哪些格式和色彩空间？查看完整说明…')
+        help_button=i18n.bind(W.QPushButton(),'compile.help')
         help_button.clicked.connect(self.show_look_format_guide);layout.addWidget(help_button)
-        form = self.box(layout, '源文件与输出')
+        form = self.box(layout, 'compile.box')
         self.field(form, 'compile_source', 'DCP / CUBE', kind='file', filter='Reference (*.dcp *.cube)')
-        self.field(form, 'compile_name', '外观名称')
+        self.field(form, 'compile_name', 'compile.name')
         from looktool import lutspaces
         spaces=lutspaces.options()
         input_space=W.QComboBox();output_space=W.QComboBox()
         for row in spaces['inputs']:input_space.addItem(row['label'],row['key'])
-        input_space.addItem('自备 ST → LUT 输入的 bridge CUBE','custom')
+        input_space.addItem(i18n.t('compile.custom_bridge'),'custom')
         for row in spaces['outputs']:output_space.addItem(row['label'],row['key'])
-        form.addRow('CUBE 输入空间',input_space);form.addRow('CUBE 输出空间',output_space)
-        self.field(form,'compile_input_bridge','自备 bridge（高级）',kind='file',filter='CUBE (*.cube)')
+        form.addRow(self.label('compile.input_space'),input_space);form.addRow(self.label('compile.output_space'),output_space)
+        self.field(form,'compile_input_bridge','compile.bridge',kind='file',filter='CUBE (*.cube)')
         self.fields['compile_input_bridge'].setEnabled(False)
         input_space.currentIndexChanged.connect(lambda *_:self.fields['compile_input_bridge'].setEnabled(input_space.currentData()=='custom'))
-        identify=W.QPushButton('从文件名／TITLE 读取建议（仍需确认）')
+        identify=i18n.bind(W.QPushButton(),'compile.identify')
         def suggest_space():
             try:
                 suggestion=lutspaces.suggest(Path(self.text('compile_source')))
@@ -1099,23 +1102,23 @@ class Window(W.QMainWindow):
                 if index>=0:input_space.setCurrentIndex(index)
                 index=output_space.findData(suggestion['output_space'])
                 if index>=0:output_space.setCurrentIndex(index)
-            except (OSError,ValueError)as error:W.QMessageBox.information(dialog,'未读取到建议',str(error))
+            except (OSError,ValueError)as error:W.QMessageBox.information(dialog,i18n.t('compile.no_suggestion'),str(error))
         identify.clicked.connect(suggest_space);form.addRow('',identify)
-        self.field(form, 'compile_icon', '菜单图标（可选）')
+        self.field(form, 'compile_icon', 'compile.icon')
         self.fields['compile_icon'].setMaxLength(4)
-        self.fields['compile_icon'].setPlaceholderText('自动匹配，或输入 1–4 字符，如 F400、5213、RN')
-        include_icon=W.QCheckBox('附带图标（用于机内 API／SSH／生成固件）')
+        self.fields['compile_icon'].setPlaceholderText(i18n.t('compile.icon_placeholder'))
+        include_icon=i18n.bind(W.QCheckBox(),'compile.include_icon')
         include_icon.setChecked(True);form.addRow('',include_icon)
         include_icon.toggled.connect(self.fields['compile_icon'].setEnabled)
-        compatibility=W.QLabel('名称使用完整名称；已知外观自动匹配图案。USB 直接导入请取消“附带图标”。')
+        compatibility=self.label('compile.compatibility')
         compatibility.setWordWrap(True);form.addRow('',compatibility)
         from looktool.looklabels import lookup
         preview=W.QLabel();preview.setMinimumHeight(82);preview.setAlignment(QtCore.Qt.AlignCenter)
-        form.addRow('图标预览',preview)
+        form.addRow(self.label('compile.icon_preview'),preview)
         def update_icon_preview(*_):
-            if not include_icon.isChecked():preview.clear();preview.setText('仅生成完整名称和色彩数据');return
+            if not include_icon.isChecked():preview.clear();preview.setText(i18n.t('compile.no_icon'));return
             text=self.text('compile_icon')
-            if not text:preview.clear();preview.setText('可输入自定义图标缩写');return
+            if not text:preview.clear();preview.setText(i18n.t('compile.icon_hint'));return
             from looktool import iconfile
             try:pixels=iconfile.mask(iconfile.from_text(text))
             except (ValueError,OSError) as error:preview.clear();preview.setText(str(error));return
@@ -1137,10 +1140,10 @@ class Window(W.QMainWindow):
         self.fields['compile_name'].textChanged.connect(suggest_icon)
         suggest_name()
         update_icon_preview()
-        self.field(form, 'compile_output', '输出 A7Look（同时生成同名 DCP）', kind='save', filter='A7Look (*.a7look)')
-        self.field(form, 'compile_hybrid_response', 'C2 Hybrid 响应文件', kind='file', filter='Response (*.json)',
+        self.field(form, 'compile_output', 'compile.output', kind='save', filter='A7Look (*.a7look)')
+        self.field(form, 'compile_hybrid_response', 'compile.response', kind='file', filter='Response (*.json)',
                    value=str(ROOT / 'src/looks/looktool/r5fit/data/response.json'))
-        run = W.QPushButton('开始生成')
+        run = i18n.bind(W.QPushButton(),'compile.run')
         run.clicked.connect(lambda: (dialog.accept(), self.launch('compile_look', {
             'source': self.text('compile_source'), 'name': self.text('compile_name'),
             'output': self.text('compile_output'), 'model': self.text('compile_hybrid_response'),
@@ -1183,15 +1186,15 @@ class Window(W.QMainWindow):
                 from .actions.sound import converted_file
                 converted_file(arguments['sound_workspace'])
             except (ValueError,OSError,KeyError) as exc:
-                W.QMessageBox.information(self,'请先准备声音',str(exc));return
+                W.QMessageBox.information(self,i18n.t('sound.prepare_first'),str(exc));return
         if action == 'sound_audition':
             from .actions.sound import has_conversion
             try:
                 ready = has_conversion(arguments['workspace'])
             except (ValueError, OSError, KeyError) as exc:
-                W.QMessageBox.warning(self, '声音工作区需要核对', str(exc));return
+                W.QMessageBox.warning(self, i18n.t('sound.workspace_check'), str(exc));return
             if not ready:
-                W.QMessageBox.information(self, '请先转换片段', '还没有转换好的声音。请先选择声音文件、设置起点和长度，点「转换所选片段」，成功后再试听。');return
+                W.QMessageBox.information(self, i18n.t('sound.convert_first_title'), i18n.t('sound.convert_first'));return
         if action == 'driver_uninstall':
             answer = W.QMessageBox.question(self, i18n.t('dialog.uninstall_title'),
                 i18n.t('dialog.uninstall',normal=USB_NORMAL,service=USB_SERVICE.split(':')[1]),
@@ -1307,7 +1310,7 @@ class Window(W.QMainWindow):
             message='固件已生成：'+result['candidate']+'。SD 卡只需要这份 BODYDATA.DAT。'
         self.status.setText(message)
         if success and action in ('sound_import','sound_volume'):
-            self.sound_preview_status.setText('电脑声音已准备好 · 音量调整 %+.0f dB · 可试听或保存'%result.get('volume_gain_db',0))
+            i18n.bind(self.sound_preview_status,'sound.preview_ready',gain='%+.0f'%result.get('volume_gain_db',0))
         self.progress.setRange(0,100);self.progress.setValue(100 if success else 0)
         for button in self.buttons:button.setEnabled(True)
         self.stop.setEnabled(False);self.process.deleteLater();self.process=None
@@ -1323,7 +1326,7 @@ class Window(W.QMainWindow):
             W.QMessageBox.information(self,i18n.t('dialog.settings_saved'),i18n.t('preflash.settings'))
         elif not success and status.get('error_type')=='ServiceExitUnconfirmed':
             W.QMessageBox.warning(self,i18n.t('dialog.service_exit_title'),status.get('error',i18n.t('dialog.keep_log')))
-        elif sound_notice:W.QMessageBox.information(self,sound_notice['title'],sound_notice['text'])
+        elif sound_notice:W.QMessageBox.information(self,*self.sound_notice_text(action,result))
         elif action=='usb_stability':
             if success:W.QMessageBox.information(self,i18n.t('dialog.stability_ok_title'),result.get('note',i18n.t('dialog.stability_ok')))
             else:W.QMessageBox.warning(self,i18n.t('dialog.stability_failed_title'),status.get('error',i18n.t('dialog.stability_failed')))
@@ -1369,6 +1372,13 @@ class Window(W.QMainWindow):
         if mode and mode.startswith('sound_'):return t('reload.sound',steps=steps)
         return t('reload.default',steps=steps)
 
+    def sound_notice_text(self, action, result):
+        """Title and text of the sound pop-up (cf. reloadguide.sound_notice, which sets the status line)."""
+        notice=reloadguide.sound_notice(action,result)
+        if notice is None:return None
+        key='sound.notice_audition' if action=='sound_audition' else 'sound.notice_convert'
+        return i18n.t(key+'_title'),i18n.t(key)
+
     def driver_completion(self, action, result):
         """Title and text of the driver-step dialog (cf. connectionguide.completion)."""
         notice=connectionguide.completion(action,result)
@@ -1391,16 +1401,16 @@ class Window(W.QMainWindow):
     def export_logs(self):
         job=self.current_job
         if not job:
-            request=W.QFileDialog.getOpenFileName(self,'选择已有任务记录',
-                str(data_root()/'runs'),'任务记录 (request.private.json)')[0]
+            request=W.QFileDialog.getOpenFileName(self,i18n.t('footer.choose_record'),
+                str(data_root()/'runs'),i18n.t('footer.record_filter',pattern='request.private.json'))[0]
             if not request:return
             job=Path(request).parent
-        path = W.QFileDialog.getSaveFileName(self, '导出诊断包', 'a7c2-diagnostics.zip', 'ZIP (*.zip)')[0]
+        path = W.QFileDialog.getSaveFileName(self, i18n.t('footer.export'), 'a7c2-diagnostics.zip', 'ZIP (*.zip)')[0]
         if path:
             try:
                 jobs.export_support(job, path)
             except Exception as exc:
-                W.QMessageBox.warning(self, '导出失败', str(exc))
+                W.QMessageBox.warning(self, i18n.t('footer.export_failed'), str(exc))
 
     def cancel_offline(self):
         if self.process and not self.camera_operation:
@@ -1408,7 +1418,7 @@ class Window(W.QMainWindow):
 
     def closeEvent(self, event):
         if self.process:
-            W.QMessageBox.information(self, '任务仍在运行', '请等待当前任务结束后关闭。相机写入期间不要结束程序或拔线。')
+            W.QMessageBox.information(self, i18n.t('dialog.still_running_title'), i18n.t('dialog.still_running'))
             event.ignore()
         else:
             i18n.unsubscribe(self.language_changed)
