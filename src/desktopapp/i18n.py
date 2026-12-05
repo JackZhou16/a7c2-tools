@@ -222,6 +222,204 @@ STRINGS = {
     'trust.state_restorable': {
         'zh-CN': '已保留授信记录；需要时可再次安装公钥。恢复授信会恢复原厂公钥。',
         'en': 'The trust record is kept; you can install the public key again when needed. Restoring trust brings back the original public key.'},
+
+    # Install guide
+    'guide.progress': {'zh-CN': '第 {step} 步 / 共 {total} 步', 'en': 'Step {step} of {total}'},
+    'guide.back': {'zh-CN': '上一步', 'en': 'Back'},
+    'guide.next': {'zh-CN': '下一步', 'en': 'Next'},
+    'guide.restart': {'zh-CN': '返回第一步', 'en': 'Back to step 1'},
+    'guide.check_options': {'zh-CN': '请检查生成选项', 'en': 'Check the build options'},
+    'guide.trust_title': {'zh-CN': '首次授信', 'en': 'First Trust'},
+    'guide.trust_detail': {
+        'zh-CN': '第一次安装时，通过 USB 安装机身公钥；已有授信可直接下一步。软件会自动保留原始备份。',
+        'en': 'On first install, install the body public key over USB; if trust is already in place, go to the next step. The app keeps the original backup automatically.'},
+    'guide.trust_status': {'zh-CN': '已授信可跳过；需要时可再次安装公钥。', 'en': 'Skip this if already trusted; you can install the public key again when needed.'},
+    'guide.config_title': {'zh-CN': '写入配置，然后手动卡刷', 'en': 'Write settings, then update from the card'},
+    'guide.config_detail': {
+        'zh-CN': '确认 SD 卡已装入相机，卡根目录已有本次生成的 BODYDATA.DAT。',
+        'en': "Make sure the SD card is in the camera with this build's BODYDATA.DAT in its root."},
+    'guide.config_install': {'zh-CN': '通过 USB 写入本次功能配置', 'en': 'Write these settings over USB'},
+    'guide.card_instructions': {
+        'zh-CN': '写完配置 → 拔 USB → 保持开机 → 在相机菜单执行固件更新。\n卡刷前不要关机或取电池；如果中途重启，请重新写配置。',
+        'en': 'Write settings → unplug USB → keep the camera on → run the firmware update from the camera menu.\nDo not switch off or remove the battery before updating; if the camera restarts, write the settings again.'},
+    'guide.config_pending': {'zh-CN': '尚未写入配置。', 'en': 'Settings not written yet.'},
+    'guide.config_summary': {'zh-CN': '本次配置：{items}。', 'en': 'Settings this time: {items}.'},
+    'guide.item_fl23': {'zh-CN': 'FL2／FL3', 'en': 'FL2/FL3'},
+    'guide.item_vertical': {'zh-CN': '竖屏显示', 'en': 'Vertical Display'},
+    'guide.item_voice': {'zh-CN': '关闭语音指南', 'en': 'voice guide off'},
+    'guide.item_separator': {'zh-CN': '、', 'en': ', '},
+    'guide.build_stale': {'zh-CN': '文件或选项已改变，实际安装前请重新生成固件。', 'en': 'Files or options changed; generate the firmware again before installing.'},
+    'guide.config_stale': {'zh-CN': '生成内容已改变，实际卡刷前请重新生成并写配置。', 'en': 'The build changed; generate again and rewrite the settings before the card update.'},
+    'guide.step_failed': {'zh-CN': '此步骤未完成，请查看下方日志。', 'en': 'This step did not finish; check the log below.'},
+    'guide.driver_done': {
+        'zh-CN': '连接检查完成。按弹窗重开相机并接回 USB 后，再继续。',
+        'en': 'Connection check finished. Restart the camera as the pop-up says and reconnect USB before continuing.'},
+    'guide.build_done': {'zh-CN': '固件已保存至：{path}。继续首次授信或写入配置。', 'en': 'Firmware saved to: {path}. Continue with First Trust or writing settings.'},
+    'guide.trust_done': {'zh-CN': '公钥已写入并读回。继续写配置，随后直接卡刷。', 'en': 'Public key written and read back. Write the settings next, then update from the card right away.'},
+    'guide.config_done': {
+        'zh-CN': '配置已保存。拔 USB，保持开机，直接在相机菜单卡刷；重启后须重写配置。',
+        'en': 'Settings saved. Unplug USB, keep the camera on and update from the camera menu right away; after a restart, write the settings again.'},
+
+    # Generate firmware page
+    'firmware.source_box': {'zh-CN': '来源与输出', 'en': 'Source and output'},
+    'firmware.source': {'zh-CN': '官方 A7C II 2.01 {file}', 'en': 'Official A7C II 2.01 {file}'},
+    'firmware.output': {'zh-CN': '保存位置（可选 SD 卡）', 'en': 'Save location (SD card is fine)'},
+    'firmware.header_version': {'zh-CN': '更新头版本', 'en': 'Update header version'},
+    'firmware.features': {'zh-CN': '固件功能', 'en': 'Firmware features'},
+    'firmware.fl23': {'zh-CN': '加入 FL2／FL3', 'en': 'Include FL2/FL3'},
+    'firmware.wb': {'zh-CN': '加入自动白平衡优化', 'en': 'Include auto white balance tuning'},
+    'firmware.sound': {'zh-CN': '加入快门音效与自定义声音支持', 'en': 'Include shutter sounds and custom sound support'},
+    'firmware.looks': {'zh-CN': '应用自定义外观', 'en': 'Apply custom looks'},
+    'firmware.vertical': {'zh-CN': '加入竖屏显示资源', 'en': 'Include Vertical Display resources'},
+    'firmware.voice': {'zh-CN': '删除无障碍语音音频并禁用语音指南（必选，保留索引）', 'en': 'Remove accessibility voice audio and disable the voice guide (required; index kept)'},
+    'firmware.ssh': {'zh-CN': '加入索尼云创内置接口', 'en': 'Include the built-in Sony Imaging Cloud interface'},
+    'firmware.ssh_tip': {'zh-CN': '需要先应用自定义外观。', 'en': 'Requires "Apply custom looks".'},
+    'firmware.presets': {'zh-CN': '使用默认六款', 'en': 'Use the default six'},
+    'firmware.custom_looks': {'zh-CN': '自选外观', 'en': 'Choose looks'},
+    'firmware.preset_summary': {'zh-CN': '默认包含以下六款，依次应用到槽位 1–6：', 'en': 'These six defaults go to slots 1–6 in order:'},
+    'firmware.custom_note': {
+        'zh-CN': '外观文件中附带的菜单图标会一同加入固件；未选择的槽位使用原生 ST。',
+        'en': 'Menu icons inside the look files are added to the firmware too; unselected slots use native ST.'},
+    'firmware.default_sound': {'zh-CN': '使用默认声音', 'en': 'Default sound'},
+    'firmware.custom_sound': {'zh-CN': '自定义声音', 'en': 'Custom sound'},
+    'firmware.default_sound_note': {'zh-CN': '使用内置默认快门声音。', 'en': 'Uses the built-in default shutter sound.'},
+    'firmware.sound_file': {'zh-CN': '声音文件', 'en': 'Sound file'},
+    'firmware.start': {'zh-CN': '起点', 'en': 'Start'},
+    'firmware.length': {'zh-CN': '长度', 'en': 'Length'},
+    'firmware.clip': {'zh-CN': '片段（秒）', 'en': 'Clip (seconds)'},
+    'firmware.electronic': {'zh-CN': '电子快门', 'en': 'Electronic shutter'},
+    'firmware.mechanical': {'zh-CN': '机械快门', 'en': 'Mechanical shutter'},
+    'firmware.targets': {'zh-CN': '应用范围', 'en': 'Apply to'},
+    'firmware.sound_note': {'zh-CN': '生成时自动转换所选片段，随固件一起写入。', 'en': 'The selected clip is converted during generation and written with the firmware.'},
+    'firmware.config_notice': {
+        'zh-CN': '{preflash}已授信的机身只需写配置；卡刷包沿用原厂设置迁移，不在更新末尾执行额外配置脚本。竖屏显示通过刷前配置启用，不增加机内开关菜单。',
+        'en': '{preflash} An already trusted body only needs the settings. The card package carries over stock settings and runs no extra settings script at the end of the update. Vertical Display is enabled through pre-flash settings; no in-camera switch is added.'},
+    'firmware.build': {'zh-CN': '生成本地固件候选（不访问相机）', 'en': 'Generate local firmware candidate (no camera access)'},
+
+    # Dialogs before and after jobs
+    'dialog.need_source_title': {'zh-CN': '请选择本地固件', 'en': 'Choose local firmware'},
+    'dialog.need_source': {
+        'zh-CN': '请先选择电脑上的官方 A7C II 2.01 {file}，再生成固件。',
+        'en': 'First choose the official A7C II 2.01 {file} on this computer, then generate the firmware.'},
+    'dialog.build_title': {'zh-CN': '卡刷前先写入配置', 'en': 'Write settings before the card update'},
+    'dialog.build': {
+        'zh-CN': '生成只处理电脑文件。{preflash}已授信的机身不必重新安装公钥；更新末尾不再运行额外配置脚本。',
+        'en': 'Generating only touches files on this computer. {preflash} An already trusted body does not need the public key again; no extra settings script runs at the end of the update.'},
+    'dialog.check_prepare_source': {'zh-CN': '请检查离线准备来源', 'en': 'Check the offline preparation source'},
+    'dialog.check_install_record': {'zh-CN': '请检查安装记录', 'en': 'Check the install record'},
+    'dialog.no_update_title': {'zh-CN': '尚无待核对的更新', 'en': 'No update to verify'},
+    'dialog.no_update': {'zh-CN': '请先完成本次 SSH 更新，再断电重开并核对。', 'en': 'Finish this SSH update first, then power-cycle the camera and verify.'},
+    'dialog.uninstall_title': {'zh-CN': '卸载相机驱动', 'en': 'Uninstall camera drivers'},
+    'dialog.uninstall': {
+        'zh-CN': ('将备份并卸载 Sony {normal}／{service} 的第三方驱动，让 Windows 重新识别相机。\n'
+                  '完成后可能需要拔插 USB，重新选择海量存储模式。此操作不修改相机固件。\n现在卸载？'),
+        'en': ('This backs up and uninstalls the third-party drivers for Sony {normal}/{service} so Windows recognizes the camera again.\n'
+               'Afterwards you may need to replug USB and choose Mass Storage again. Camera firmware is not changed.\nUninstall now?')},
+    'dialog.settings_saved': {'zh-CN': '刷前配置已保存', 'en': 'Pre-flash settings saved'},
+    'dialog.service_exit_title': {'zh-CN': '驱动步骤停止：尚未确认退出服务模式', 'en': 'Driver step stopped: service-mode exit not confirmed'},
+    'dialog.keep_log': {'zh-CN': '请保留日志。', 'en': 'Keep the log.'},
+    'dialog.stability_ok_title': {'zh-CN': 'USB 只读检测通过', 'en': 'USB read-only check passed'},
+    'dialog.stability_ok': {'zh-CN': '只读传输检测完成，没有写入相机。', 'en': 'Read-only transfer check finished; nothing was written to the camera.'},
+    'dialog.stability_failed_title': {'zh-CN': 'USB 连接检测未完成', 'en': 'USB connection check incomplete'},
+    'dialog.stability_failed': {'zh-CN': '请查看日志并换线后重测。', 'en': 'Check the log, change the cable and test again.'},
+
+    # Confirmation before every camera write
+    'confirm.title': {'zh-CN': '开始相机写入', 'en': 'Start camera write'},
+    'confirm.body': {
+        'zh-CN': ('{scope}目标：{target}\n请确认机身为 {model}、{firmware}，电量充足（建议至少 50%）。\n'
+                  '操作和读回期间保持供电、{connection} 连接，不要关机或断开连接。\n确认供电充足并开始？'),
+        'en': ('{scope}Target: {target}\nConfirm the body is an {model} on {firmware}, with enough battery (at least 50% recommended).\n'
+               'Keep power and the {connection} connection during the operation and readback; do not switch off or disconnect.\n'
+               'Is power sufficient? Start now?')},
+    'confirm.scope_settings': {
+        'zh-CN': '仅写入并保存所选刷前配置；之后保持开机，直接手动卡刷。\n',
+        'en': 'Only the selected pre-flash settings are written and saved; then keep the camera on and update from the card right away.\n'},
+    'confirm.scope_trust_install': {'zh-CN': '保存机身原始备份并安装公钥。\n', 'en': 'Saves the original body backup and installs the public key.\n'},
+    'confirm.scope_trust_restore': {
+        'zh-CN': '从本机首次授信备份恢复原厂公钥，撤销本工具授信。\n',
+        'en': "Restores the original public key from this body's First Trust backup, revoking this tool's trust.\n"},
+    'confirm.scope_version_restore': {
+        'zh-CN': '仅将更新器版本设为 2.00，随后手动卡刷恢复包。\n',
+        'en': 'Only sets the updater version to 2.00; then update the recovery package from the card manually.\n'},
+    'confirm.scope_set_version': {'zh-CN': '只修改版本资料。\n', 'en': 'Changes version data only.\n'},
+    'confirm.scope_default': {
+        'zh-CN': '按所选范围保存外观或快门声音，完成后按提示重开。\n',
+        'en': 'Saves looks or shutter sounds for the selected scope; restart as prompted when done.\n'},
+    'confirm.join': {'zh-CN': '；', 'en': '; '},
+    'confirm.slot_restore': {'zh-CN': '自订 {slot} → 恢复 ST 默认', 'en': 'Custom {slot} → restore ST default'},
+    'confirm.slot_write': {'zh-CN': '自订 {slot} → 写入 {name}', 'en': 'Custom {slot} → write {name}'},
+    'confirm.target_slots': {'zh-CN': '所选 {count} 个滤镜槽位', 'en': '{count} selected look slot(s)'},
+    'confirm.target_ssh_version': {'zh-CN': '版本号 {source} → 2.00（仅修改版本资料）', 'en': 'Version {source} → 2.00 (version data only)'},
+    'confirm.sound_electronic': {'zh-CN': '电子快门音效', 'en': 'Electronic shutter sound'},
+    'confirm.sound_mechanical': {'zh-CN': '机械快门音效', 'en': 'Mechanical shutter sound'},
+    'confirm.sound_both': {'zh-CN': '电子与机械快门音效', 'en': 'Electronic and mechanical shutter sounds'},
+    'confirm.this_update': {'zh-CN': '本次更新', 'en': 'This update'},
+    'confirm.target_usb_restore': {'zh-CN': '更新器版本资料 → 2.00；之后手动卡刷', 'en': 'Updater version data → 2.00; then a manual card update'},
+    'confirm.target_usb_version': {'zh-CN': '更新器版本资料 → {version}', 'en': 'Updater version data → {version}'},
+    'confirm.firmware_settings': {'zh-CN': '官方 2.01 或现有 3.10／{version} 固件', 'en': 'official 2.01 or existing 3.10/{version} firmware'},
+    'confirm.firmware_research': {'zh-CN': '基于官方 2.01 的研究固件', 'en': 'research firmware based on official 2.01'},
+    'confirm.firmware_201': {'zh-CN': '固件 2.01', 'en': 'firmware 2.01'},
+
+    # Cold-reload dialog after writes (the log keeps reloadguide's Chinese text)
+    'reload.title': {'zh-CN': '读写已结束，请断电重开', 'en': 'I/O finished: power-cycle the camera'},
+    'reload.title_trust': {'zh-CN': '授信已写入，请继续刷前配置', 'en': 'Trust written: continue with pre-flash settings'},
+    'reload.steps': {
+        'zh-CN': ('仅在软件明确显示“读写已结束”后操作。\n\n'
+                  '1. 拔掉相机 USB 数据线，并断开其他外部供电。\n'
+                  '2. 等待相机存取灯停止闪烁，不要在灯闪烁时取电池。\n'
+                  '3. 将相机电源拨到 OFF，等屏幕和存取灯完全熄灭。\n'
+                  '4. 取下电池，让相机同时没有电池、USB 和其他供电，至少等待 1 分钟。\n'
+                  '5. 装回电池并开机。'),
+        'en': ('Do this only after the app clearly says I/O has finished.\n\n'
+               "1. Unplug the camera's USB data cable and disconnect any other external power.\n"
+               '2. Wait until the access lamp stops blinking; never remove the battery while it blinks.\n'
+               '3. Switch the camera OFF and wait until the screen and access lamp are fully dark.\n'
+               '4. Remove the battery so the camera has no battery, USB or other power, and wait at least 1 minute.\n'
+               '5. Put the battery back and switch on.')},
+    'reload.card_recovery': {
+        'zh-CN': ('版本资料已设为 2.00，USB 读写已结束。\n\n'
+                  '接下来使用 2.01 原厂内容恢复包 {file}：文件放在 SD 卡根目录，断开 USB 后，在相机菜单手动卡刷 2.01。'),
+        'en': ('Version data is set to 2.00 and USB I/O has finished.\n\n'
+               'Next, use the 2.01 stock-content recovery package {file}: put it in the SD card root, disconnect USB, '
+               'then update to 2.01 manually from the camera menu.')},
+    'reload.factory_version': {
+        'zh-CN': '版本资料已设为 2.00，USB 读写已结束。\n\n{steps}\n\n随后将 {file} 放入 SD 卡根目录，手动卡刷 2.01 原厂内容恢复包。',
+        'en': ('Version data is set to 2.00 and USB I/O has finished.\n\n{steps}\n\n'
+               'Then put {file} in the SD card root and update the 2.01 stock-content recovery package from the card manually.')},
+    'reload.trust_install': {
+        'zh-CN': '公钥写入与读回已结束，原始备份已保留。\n\n{preflash}',
+        'en': 'The public key was written and read back; the original backup is kept.\n\n{preflash}'},
+    'reload.trust_restore': {'zh-CN': '更新器原厂授信写入已结束。\n\n{steps}', 'en': "Writing the updater's original trust has finished.\n\n{steps}"},
+    'reload.sound': {
+        'zh-CN': '{steps}\n\n取电池重启后，新保存的声音才会重新加载。临时试听音效会消失，恢复试听前的声音。',
+        'en': '{steps}\n\nThe newly saved sound loads only after restarting with the battery removed. A temporary audition sound disappears and the previous sound returns.'},
+    'reload.default': {
+        'zh-CN': '{steps}\n\n重开后即可在相机上查看外观、拍照和回放，无需在软件中记录完成。',
+        'en': '{steps}\n\nAfter restarting, check looks, shooting and playback on the camera; there is nothing to mark complete in the app.'},
+
+    # Driver-step dialog (the log keeps connectionguide's Chinese text)
+    'driver.uninstalled_title': {'zh-CN': '驱动卸载步骤已结束', 'en': 'Driver uninstall finished'},
+    'driver.uninstalled': {'zh-CN': '请按日志完成重新连接。', 'en': 'Follow the log to reconnect.'},
+    'driver.done_title': {'zh-CN': '驱动准备结束，请将相机断电重开', 'en': 'Drivers ready: power-cycle the camera'},
+    'driver.step_0e8a': {'zh-CN': '第一阶段 {pid} 驱动已安装。', 'en': 'Stage-one {pid} driver installed. '},
+    'driver.step_selected': {'zh-CN': '所选身份的驱动已安装。', 'en': 'Driver for the selected identity installed. '},
+    'driver.step_both': {'zh-CN': '两阶段驱动与服务连接已经检查完成。', 'en': 'Two-stage drivers and the service connection are checked. '},
+    'driver.done': {
+        'zh-CN': ('{step}本步骤没有写入相机固件。\n\n'
+                  '1. 确认当前任务已结束，拔掉 USB 和外部供电。\n'
+                  '2. 将相机关机，等屏幕和存取灯完全熄灭。\n'
+                  '3. 取下电池至少 1 分钟，再装回开机。\n'
+                  '4. 选择海量存储模式，接回 USB。\n\n'
+                  '只装完 {first} 时，接下来点“准备两阶段驱动并测试连接”；{second} 出现后软件自动安装，'
+                  '不要同时操作 Zadig 或在设备管理器抢点安装。完成两阶段检查后再进入后续功能。'),
+        'en': ('{step}This step did not write camera firmware.\n\n'
+               '1. Make sure the current job has finished; unplug USB and external power.\n'
+               '2. Switch the camera off and wait until the screen and access lamp are fully dark.\n'
+               '3. Remove the battery for at least 1 minute, then put it back and switch on.\n'
+               '4. Choose Mass Storage and reconnect USB.\n\n'
+               'If only {first} is installed, click "Prepare drivers and test (automatic)" next; when {second} appears '
+               "the app installs it automatically. Don't use Zadig or Device Manager at the same time. "
+               'Finish the two-stage check before using other features.')},
 }
 
 _current = DEFAULT
@@ -325,6 +523,10 @@ def bind(widget, text, setter='setText', **values):
     Chinese call sites working). ``setter`` is a method name such as
     ``'setTitle'`` or a callable ``setter(widget, text)``.
     """
+    if isinstance(setter, str):
+        # A widget shows one text per setter: rebinding (or setting a literal)
+        # replaces the earlier binding instead of fighting it on retranslate.
+        _bindings[:] = [b for b in _bindings if not (b[0] is widget and b[1] == setter)]
     if _is_key(text):
         produce = lambda: t(text, **values)
     elif callable(text):

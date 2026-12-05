@@ -10,7 +10,7 @@ from desktopapp import i18n
 
 ROOT = Path(__file__).resolve().parents[2]
 CJK = re.compile('[㐀-鿿＀-￯]')
-GUI_MODULES = {'window.py', 'i18n.py'}  # Modules allowed to use translations so far.
+GUI_MODULES = {'window.py', 'installguide.py', 'i18n.py'}  # Modules allowed to use translations so far.
 
 
 # ---- Dictionary contracts -------------------------------------------------
@@ -100,7 +100,7 @@ def test_missing_language_text_falls_back_to_simplified_chinese(clean, monkeypat
 # ---- Runtime switching in the real window ---------------------------------
 
 def bound_texts():
-    return [produce() for widget, setter, produce in i18n._bindings if i18n._alive(widget)]
+    return sorted(produce() for widget, setter, produce in i18n._bindings if i18n._alive(widget))
 
 
 def visible_text(widget):
@@ -238,3 +238,62 @@ def test_no_clipping_or_horizontal_overflow_at_minimum_window_size(clean, tmp_pa
         assert found.setdefault(language, problems) == problems  # Switching back restores the layout.
     assert set(found['en']) <= set(found['zh-CN']), sorted(set(found['en']) - set(found['zh-CN']))
     window.close()
+
+
+# ---- Install path: confirmations and completion dialogs -------------------
+
+WRITE_ARGUMENTS = dict(workspace='/w', source_version='3.11', target_version='2.00', selection='both',
+                       operations=[dict(slot=1, action='write', name='Fujifilm Astia'), dict(slot=3, action='restore')])
+
+
+def test_chinese_dialogs_match_the_text_the_log_keeps(view):
+    """The window's translatable copies stay word-for-word with reloadguide/connectionguide."""
+    window, app = view
+    from desktopapp import connectionguide, reloadguide
+    for mode in (None, 'card_recovery', 'factory_version', 'trust_install', 'trust_restore', 'sound_on', 'sound_install'):
+        assert window.reload_text(mode) == reloadguide.text(mode=mode), mode
+    for action, result in (('usb_prepare', {}), ('driver_install', dict(driver_changed=True, pid='0e8a')),
+                           ('driver_install', dict(driver_changed=True, pid='0336')), ('driver_uninstall', {}),
+                           ('driver_uninstall', dict(next_step='N')), ('driver_install', {}), ('connect', {})):
+        assert window.driver_completion(action, result) == connectionguide.completion(action, result), (action, result)
+
+
+@pytest.mark.parametrize('selection', ['electronic', 'mechanical', 'both'])
+def test_every_camera_write_confirmation_is_fully_english_with_identifiers_intact(view, selection):
+    window, app = view
+    from desktopapp import jobs
+    from desktopapp import window as module
+    i18n.set_language('en')
+    for action in sorted(jobs.POWER_ACTIONS):
+        text = window.write_confirmation(action, dict(WRITE_ARGUMENTS, selection=selection))
+        assert not CJK.search(text), (action, text)
+        assert module.MODEL in text and '50%' in text and 'Start now?' in text, action
+        assert ('Wi-Fi / SSH' if action.startswith('ssh_') else 'USB') in text, action
+    assert 'Fujifilm Astia' in window.write_confirmation('direct_looks_import', WRITE_ARGUMENTS)
+
+
+def test_write_confirmation_still_gates_the_job_in_english(view):
+    window, app = view
+    i18n.set_language('en')
+    with patch.object(W.QMessageBox, 'question', return_value=W.QMessageBox.Cancel) as question, \
+            patch('desktopapp.jobs.new_job') as new_job:
+        window.launch('firmware_trust_install', dict(workspace='/w'))
+    assert question.call_args.args[1] == 'Start camera write' and not new_job.called
+
+
+def test_install_guide_states_follow_a_language_switch(view):
+    window, app = view
+    guide = window.install_guide
+    guide.go(guide.steps.count() - 1)
+    guide.pending, guide.pending_args = 'firmware_trust_install', {}
+    guide.finished(dict(action='firmware_trust_install', result={}), True)
+    chinese = (guide.progress.text(), guide.next.text(), guide.trust_status.text(), guide.config_summary.text())
+    i18n.set_language('en')
+    english = (guide.progress.text(), guide.next.text(), guide.trust_status.text(), guide.config_summary.text())
+    assert english[0].startswith('Step ') and english[1] == 'Back to step 1'
+    assert english[2].startswith('Public key written') and english[3].startswith('Settings this time')
+    window.config_vertical.setChecked(False)
+    assert 'Vertical' not in guide.config_summary.text()
+    window.config_vertical.setChecked(True)
+    i18n.set_language('zh-CN')
+    assert (guide.progress.text(), guide.next.text(), guide.trust_status.text(), guide.config_summary.text()) == chinese
