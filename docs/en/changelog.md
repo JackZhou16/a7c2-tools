@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Shorten the restart after a short power-off. On every CP start, including the DDR-retained power-switch start, the fixed-look boot copier no longer zeroes the whole 4 MiB `A7_FIXED` region before the MMU and caches are on. It copies only the look code and data and zeroes their page tails and one state page. With Sony's real 2.01 helpers in emulation, a six-slot build drops from 605,778 instructions and 4.28 MB of uncached writes to 17,412 instructions and 94 KB. Takes effect after flashing newly generated firmware. Time on the camera has not been measured.
+
 ## 3.11
 
 Fixed a known custom-look bug.

@@ -1,5 +1,28 @@
 # Development guide
 
+## Slow start after a short power-off (2026-12-07)
+
+**Symptom.** After the power switch is turned off and on again, a modified camera can take up to 2–3 s longer than stock to show the live view (upstream issue #41: about 1 s on stock, sometimes over 3 s modified). A start after battery insertion is a separate cold load and is expected to take longer. Because the packaged WBI is changed to `WBI3`, that cold load never restores a snapshot (issue #38). This change does not affect that path.
+
+**Path taken by a power-switch start.** The switch puts the body into a low-power state with DDR retained. On the next start the NOR loader skips reloading `cpapp-b.bin` (`LDR:Skip cpapp-b.bin load from NOR flash`, `loader_nor.bin` `0xfe0529e8`). The CP still restarts from `0x108000`, and core 0 calls `0x1083A0` before `0x108728` (`bl 0x108070`) turns on the MMU and caches. With fixed looks enabled (the 3.11 default), `fixedregion.py` replaces that call with its copier. The copier therefore runs on every start, including this short one, and every store it makes is an uncached, strictly ordered DDR access.
+
+**Cause in this project.** The previous copier zeroed the whole 4 MiB `A7_FIXED` reservation (`0x02700000..0x02B00000`) with Sony's `0x108c54` before copying the look code and data. Stock firmware does no such work on this path. Run under Unicorn with Sony's own 2.01 `0x108974`/`0x108a04`/`0x108c54`, a six-slot build took 605,778 instructions and wrote 4,278,776 bytes (1,069,694 bus writes) into the region. Only 83,456 bytes of look data and the code are needed. No other CP-side code reads the `STATE` area or bytes past the image: `check_slot` limits access to the directory entries.
+
+**Change.** The copier now copies only the active code and data. It zeroes their 4 KiB page tails and the first 4 KiB `STATE_START` page. The RAM/NOR source selection at `0x03E42000`, the `dsb`/`isb` barriers, register and flag restoration, and the exact inverse are unchanged. Measured the same way with real 2.01 code:
+
+| Build | Data source | Instructions | Bytes written to `A7_FIXED` | Bus writes |
+| --- | --- | ---: | ---: | ---: |
+| 6 slots, previous | RAM or NOR | 605,778 | 4,278,776 | 1,069,694 |
+| 6 slots, current | RAM or NOR | 17,412 | 94,208 | 23,552 |
+| 18 slots, previous | RAM or NOR | 634,002 | 4,429,304 | 1,107,326 |
+| 18 slots, current | RAM or NOR | 45,780 | 245,760 | 61,440 |
+
+Source reads are unchanged (84,472 / 235,000 bytes).
+
+**Limits.** These numbers count emulated instructions and accesses. They are not time on the camera. Per-access latency on the CP before the MMU is enabled has not been measured, so the share of the 2–3 s this removes needs a physical check. That check is stock vs. previous vs. current, timing several power-switch cycles and separately several battery-insert starts. The stub sits in `cpapp-b.bin` and is written only when firmware is generated, so a camera picks it up after a newly generated firmware is flashed. The DDR-retained path cannot be run in `chocotan/a7c2-qemu`. Its loader model does not execute the B0 loader, and full guest runs need a Linux host.
+
+**Tests.** `dev/desktop/test_fixedregion_boot.py` covers the copier with a synthetic CP and with RAM and NOR sources. With `A7C2_FIRMWARE_ROOT` set, it also runs Sony's real 2.01 helpers for 6 and 18 slots. It checks the copied bytes, the zeroed state page and an uncached write budget. All of these cases fail on the previous copier.
+
 ## 3.11 custom-look migration (2026-11-24)
 
 Fixed-look migration restores the native Gamma record load and both native Gamma calls before replacing the retired adapter code. Both legacy native-photo and full-record sources use precomputed fixed-bank curves. Release regression covers no looks, neutral slots, defaults, legacy looks, mixed types and a single selected slot crossed with factory, electronic, mechanical and both audio selections; original Gamma instructions and native record pointers are checked. These local and packaged tests do not establish physical cold-boot acceptance.
