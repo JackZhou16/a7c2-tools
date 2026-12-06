@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布
+
+- 首次授信安装／恢复（issue #95）：外观、只读检测或恢复任务中断后，`/tmp/jiritsu` 里可能残留本项目的执行插件、请求和报告文件（例如 `a7c2.probe.result` 与 `lut-runtime-staged.so` 同时存在）。这类文件不再让每次授信都在 READING 阶段以 `Existing temporary state needs recovery` 中止。授信会话在运行时探针之前，先执行与新外观任务相同的操作前清理：每个文件先保存到本次任务的 `evidence/` 并逐字节核对，不重放旧操作；如果 `libJit.so` 仍在执行或 `/etc/ld.so.preload` 已启用，仍然停止且不清理。授信自身的 `a7c2.trust.*` 文件不在清理范围内，继续由原有事务检查处理。仅离线测试，尚未在报告者的相机上确认。
+
 ## 3.11
 
 修复了已知自定义滤镜的bug

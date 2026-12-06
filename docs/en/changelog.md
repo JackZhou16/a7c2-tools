@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- First trust install/restore (issue #95): inert project worker, request and report files left in `/tmp/jiritsu` by an interrupted look, probe or recovery job (for example `a7c2.probe.result` beside `lut-runtime-staged.so`) no longer stop every trust attempt at READING with `Existing temporary state needs recovery`. The trust session now runs the same pre-operation cleanup as fresh look jobs before its runtime probe: every file is saved under the job's `evidence/` and byte-checked, nothing is replayed, and an active `libJit.so` or `/etc/ld.so.preload` still stops without cleanup. The trust worker's own `a7c2.trust.*` files are not touched and keep their existing transaction checks. Offline tests only; not yet confirmed on the reporters' cameras.
+
 ## 3.11
 
 Fixed a known custom-look bug.
