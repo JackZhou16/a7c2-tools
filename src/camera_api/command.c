@@ -87,7 +87,7 @@ static int restore_mounts(void) {
     int result=0;for(int i=2;i>=0;i--)if(remounted[i]){
         char p[640];path(p,sizeof(p),mounts[i]);
         (void)sync_dir_path(mounts[i]);
-        if(i==2)(void)sync_dir_path("/usr/share/app");
+        if(i==2){(void)sync_dir_path("/usr/share/app");(void)sync_dir_path("/usr/share/avsystemsound");(void)sync_dir_path("/usr/lib");}
         if(mount(NULL,p,NULL,MS_REMOUNT|MS_RDONLY|mount_flags[i],NULL))result=bad("mount-ro");
         else remounted[i]=0;
     }return result;
@@ -244,16 +244,22 @@ done:
 
 #endif
 }
-static int sound_current(int fd) {
+static int sound_state(int fd,int *canonical) {
     unsigned char table[5],gate[SOUND_GATE_SIZE],front[2],mechanical[2],variant[4];
+    if(canonical)*canonical=0;
     if(transfer(fd,table,5,sound_table_offset,0)||transfer(fd,gate,sizeof(gate),sound_gate_offset,0)
        ||transfer(fd,front,2,sound_front_offset,0)||transfer(fd,mechanical,2,sound_mechanical_offset,0)
        ||transfer(fd,variant,4,sound_variant_offset,0))return -1;
     if(memcmp(variant,sound_variant_before,4)&&memcmp(variant,sound_variant_after,4))return bad("sound-layout");
     if((memcmp(front,sound_front,2)&&memcmp(front,sound_front_before,2))||
        (memcmp(mechanical,sound_mechanical,2)&&memcmp(mechanical,sound_mechanical_before,2)))return bad("sound-layout");
-    for(unsigned i=0;i<sound_states;i++)if(!memcmp(table,sound_tables[i],5)&&!memcmp(gate,sound_gates[i],sizeof(gate)))return sound_flags[i];return bad("sound-layout");
+    for(unsigned i=0;i<sound_states;i++)if(!memcmp(table,sound_tables[i],5)&&!memcmp(gate,sound_gates[i],sizeof(gate))){
+        if(canonical&&i<4&&!memcmp(front,sound_front,2)&&!memcmp(mechanical,sound_mechanical,2))*canonical=1;
+        return sound_flags[i];
+    }
+    return bad("sound-layout");
 }
+static int sound_current(int fd) {return sound_state(fd,NULL);}
 static int sound_shutdown_fix(int apply) {
     char p[640];unsigned char code[64];path(p,sizeof p,"/usr/lib/appFw.so");
     if(apply&&writable(2))return -1;
@@ -270,9 +276,9 @@ static int sound_shutdown_fix(int apply) {
 done:if(close(fd)&&apply&&!result)result=bad("write");return result;
 }
 static int sound_switch(int selection,int enabled) {
-    if(writable(1))return -1;int fd=cp_open();if(fd<0)return bad("cp-open");int result=-1,current=sound_current(fd);if(current<0)goto done;
+    if(writable(1))return -1;int fd=cp_open();if(fd<0)return bad("cp-open");int canonical=0,result=-1,current=sound_state(fd,&canonical);if(current<0)goto done;
     int next=enabled?(current|selection):(current&~selection);
-    if(next==current){result=0;goto done;}
+    if(next==current&&canonical){result=0;goto done;}
     if(replace_bytes(fd,sound_table_offset,sound_tables[next],5)||replace_bytes(fd,sound_gate_offset,sound_gates[next],SOUND_GATE_SIZE)
        ||replace_bytes(fd,sound_front_offset,sound_front,2)||replace_bytes(fd,sound_mechanical_offset,sound_mechanical,2))goto done;result=0;
 done:if(close(fd)&&!result)result=bad("write");return result;

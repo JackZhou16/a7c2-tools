@@ -110,9 +110,7 @@ def decode(source,destination):
             original.seek(0);outer=dat.readDat(original)
             cipher,plain=fdat.decryptFdat(outer.firmwareData)
         plain.seek(0)
-        # fwtool's chunk reader concatenates bytes; small reads avoid quadratic
-        # copies without changing its original decrypt/checksum behavior.
-        while block:=plain.read(65536):target.write(block)
+        while block:=plain.read(4<<20):target.write(block)
     with Path(destination).open('rb') as stream:
         contents=fdat.readFdat(stream)
         if (contents.model,contents.version)!=(MODEL,'2.01'):

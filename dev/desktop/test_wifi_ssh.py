@@ -326,3 +326,137 @@ def test_detach_daemon_closes_inherited_fds_and_chdirs_root(tmp_path):
     assert done.returncode == 0, done.stderr
     res = subprocess.run([str(binary)], cwd=str(tmp_path), capture_output=True, timeout=5)
     assert res.returncode == 0
+
+
+def test_boot_script_sets_idle_timeout_without_keepalives():
+    assert '-K 0 -I 300' in sshboot.BOOT
+    assert '-I 0' not in sshboot.BOOT
+
+
+def test_netlink_filter_suppresses_chatter_and_catches_real_transitions(tmp_path):
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    source = tmp_path / 'netlink_filter_harness.c'
+    source.write_text(r'''
+#define WIFI_SSH_TEST 1
+#include "wifi_ssh.c"
+static size_t append_link(unsigned char *dst, size_t off, unsigned short type, int idx, unsigned flags) {
+    struct nlmsghdr nh = {0};
+    struct ifinfomsg ifi = {0};
+    nh.nlmsg_len = (unsigned)(sizeof(nh) + sizeof(ifi));
+    nh.nlmsg_type = type;
+    ifi.ifi_index = idx;
+    ifi.ifi_flags = flags;
+    memcpy(dst + off, &nh, sizeof(nh));
+    memcpy(dst + off + sizeof(nh), &ifi, sizeof(ifi));
+    return off + ((nh.nlmsg_len + 3U) & ~3U);
+}
+static size_t append_addr(unsigned char *dst, size_t off, unsigned short type, unsigned idx) {
+    struct nlmsghdr nh = {0};
+    struct ifaddrmsg ifa = {0};
+    nh.nlmsg_len = (unsigned)(sizeof(nh) + sizeof(ifa));
+    nh.nlmsg_type = type;
+    ifa.ifa_index = idx;
+    memcpy(dst + off, &nh, sizeof(nh));
+    memcpy(dst + off + sizeof(nh), &ifa, sizeof(ifa));
+    return off + ((nh.nlmsg_len + 3U) & ~3U);
+}
+int main(void) {
+    unsigned char buf[256];
+    size_t n;
+    /* 1. Loopback link chatter ignored whether active or idle. */
+    n = append_link(buf, 0, RTM_NEWLINK, 1, IFF_LOOPBACK | IFF_UP | IFF_RUNNING);
+    if (netlink_needs_refresh(buf, n, 0, 0) != 0) return 10;
+    if (netlink_needs_refresh(buf, n, 1, 5) != 0) return 11;
+    /* 2. Active Wi-Fi UP+RUNNING RTM_NEWLINK (bcmdhd scan/RSSI chatter) ignored. */
+    n = append_link(buf, 0, RTM_NEWLINK, 5, IFF_UP | IFF_RUNNING);
+    if (netlink_needs_refresh(buf, n, 1, 5) != 0) return 12;
+    /* 3. Active Wi-Fi link down triggers refresh; unrelated interface down ignored. */
+    n = append_link(buf, 0, RTM_NEWLINK, 5, IFF_UP);
+    if (netlink_needs_refresh(buf, n, 1, 5) != 1) return 13;
+    n = append_link(buf, 0, RTM_NEWLINK, 7, IFF_UP);
+    if (netlink_needs_refresh(buf, n, 1, 5) != 0) return 14;
+    /* 4. Inactive daemon ignores down link, wakes on UP+RUNNING link. */
+    n = append_link(buf, 0, RTM_NEWLINK, 5, IFF_UP);
+    if (netlink_needs_refresh(buf, n, 0, 0) != 0) return 15;
+    n = append_link(buf, 0, RTM_NEWLINK, 5, IFF_UP | IFF_RUNNING);
+    if (netlink_needs_refresh(buf, n, 0, 0) != 1) return 16;
+    /* 5. RTM_DELLINK / RTM_DELADDR only trigger for active interface (or unknown ifindex). */
+    n = append_link(buf, 0, RTM_DELLINK, 5, 0);
+    if (netlink_needs_refresh(buf, n, 1, 5) != 1) return 17;
+    if (netlink_needs_refresh(buf, n, 1, 7) != 0) return 18;
+    if (netlink_needs_refresh(buf, n, 0, 0) != 0) return 19;
+    n = append_addr(buf, 0, RTM_DELADDR, 5);
+    if (netlink_needs_refresh(buf, n, 1, 5) != 1) return 20;
+    if (netlink_needs_refresh(buf, n, 1, 7) != 0) return 21;
+    if (netlink_needs_refresh(buf, n, 1, 0) != 1) return 22;
+    /* 6. RTM_NEWADDR always refreshes; NLMSG_NOOP/DONE ignored. */
+    n = append_addr(buf, 0, RTM_NEWADDR, 5);
+    if (netlink_needs_refresh(buf, n, 0, 0) != 1) return 23;
+    struct nlmsghdr noop = {(unsigned)sizeof(noop), NLMSG_NOOP, 0, 0, 0};
+    memcpy(buf, &noop, sizeof(noop));
+    if (netlink_needs_refresh(buf, sizeof(noop), 1, 5) != 0) return 24;
+    /* 7. Multi-message batch catches second actionable event after chatter. */
+    n = append_link(buf, 0, RTM_NEWLINK, 5, IFF_UP | IFF_RUNNING);
+    n = append_addr(buf, n, RTM_DELADDR, 5);
+    if (netlink_needs_refresh(buf, n, 1, 5) != 1) return 25;
+    /* 8. Truncated/malformed frames fail safe to refresh. */
+    if (netlink_needs_refresh(buf, 4, 1, 5) != 1) return 26;
+    struct nlmsghdr bad = {9999U, RTM_NEWLINK, 0, 0, 0};
+    memcpy(buf, &bad, sizeof(bad));
+    if (netlink_needs_refresh(buf, sizeof(bad), 1, 5) != 1) return 27;
+    return 0;
+}
+''', encoding='ascii')
+    binary = tmp_path / 'netlink-filter-harness'
+    done = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function', '-Werror',
+                           '-I', str(ROOT / 'src/camera_api'), str(source), '-o', str(binary)],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    res = subprocess.run([str(binary)], capture_output=True, timeout=5)
+    assert res.returncode == 0, f'failed check {res.returncode}'
+
+
+def test_wait_child_bounded_wakes_on_sigchld_before_step_expires(tmp_path):
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    source = tmp_path / 'wait_pipe_harness.c'
+    source.write_text(r'''
+#define WIFI_SSH_TEST 1
+#define STOP_TERM_STEPS 4
+#define STOP_KILL_STEPS 2
+#define STOP_STEP_MS 500
+#include "wifi_ssh.c"
+int main(void) {
+    if (open_wake_pipe()) return 3;
+    struct sigaction chld_act = {0};
+    chld_act.sa_handler = child_signal;
+    chld_act.sa_flags = SA_NOCLDSTOP;
+    sigaction(SIGCHLD, &chld_act, NULL);
+    pid_t child = fork();
+    if (child < 0) return 4;
+    if (!child) {
+        setpgid(0, 0);
+        for (;;) pause();
+    }
+    setpgid(child, child);
+    struct timespec brief = {0, 15000000L};
+    nanosleep(&brief, NULL);
+    stop_service(&child);
+    close(wake_pipe[0]);
+    close(wake_pipe[1]);
+    return child == 0 ? 0 : 5;
+}
+''', encoding='ascii')
+    binary = tmp_path / 'wait-pipe-harness'
+    done = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function', '-Werror',
+                           '-I', str(ROOT / 'src/camera_api'), str(source), '-o', str(binary)],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    started = time.monotonic()
+    res = subprocess.run([str(binary)], capture_output=True, timeout=5)
+    elapsed = time.monotonic() - started
+    assert res.returncode == 0
+    assert elapsed < 0.35, f'expected fast SIGCHLD wake via pipe, took {elapsed:.3f}s'

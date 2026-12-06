@@ -2828,3 +2828,257 @@ static const unsigned char sound_mechanical[] = {{0,0}};
         assert denied.returncode == 1 and json.loads(denied.stdout) == dict(state='failed', error='pending-reload')
         (cam / 'proc/sys/kernel/random/boot_id').write_text('00000000-0000-0000-0000-000000000003\n', encoding='ascii')
         subprocess.run(another_sound, env=env, check=True, capture_output=True, timeout=5)
+
+
+def test_sound_switch_canonicalizes_stock_and_legacy_cp_states(tmp_path):
+    import json
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    (tmp_path / 'sound_canon_cfg.h').write_text(r'''
+#ifdef __APPLE__
+#define st_mtim st_mtimespec
+#ifndef MS_REMOUNT
+#define MS_REMOUNT 32
+#endif
+#ifndef MS_RDONLY
+#define MS_RDONLY 1
+#endif
+#ifndef MS_NOSUID
+#define MS_NOSUID 2
+#endif
+#ifndef MS_NODEV
+#define MS_NODEV 4
+#endif
+#ifndef MS_NOEXEC
+#define MS_NOEXEC 8
+#endif
+#ifndef MS_SYNCHRONOUS
+#define MS_SYNCHRONOUS 16
+#endif
+#ifndef MS_MANDLOCK
+#define MS_MANDLOCK 64
+#endif
+#ifndef MS_NOATIME
+#define MS_NOATIME 1024
+#endif
+#ifndef MS_NODIRATIME
+#define MS_NODIRATIME 2048
+#endif
+#ifndef MS_RELATIME
+#define MS_RELATIME (1UL << 21)
+#endif
+#ifndef ST_NODEV
+#define ST_NODEV 4
+#endif
+#ifndef ST_NOEXEC
+#define ST_NOEXEC 8
+#endif
+#ifndef ST_SYNCHRONOUS
+#define ST_SYNCHRONOUS 16
+#endif
+#ifndef ST_MANDLOCK
+#define ST_MANDLOCK 64
+#endif
+#ifndef ST_NOATIME
+#define ST_NOATIME 1024
+#endif
+#ifndef ST_NODIRATIME
+#define ST_NODIRATIME 2048
+#endif
+#ifndef ST_RELATIME
+#define ST_RELATIME (1UL << 21)
+#endif
+#define mount(s, t, fs, f, d) ((void)(s), (void)(t), (void)(fs), (void)(f), (void)(d), 0)
+static ssize_t a7c2_test_readlink(const char *p, char *buf, size_t sz) {
+    int fd_num = -1;
+    if (sscanf(p, "/proc/self/fd/%d", &fd_num) == 1 && fd_num >= 0) {
+        char tmp[1024];
+        if (fcntl(fd_num, F_GETPATH, tmp) == 0) {
+            size_t n = strlen(tmp);
+            if (n > sz) n = sz;
+            memcpy(buf, tmp, n);
+            return (ssize_t)n;
+        }
+    }
+    return readlink(p, buf, sz);
+}
+#define readlink(p, b, s) a7c2_test_readlink((p), (b), (s))
+#endif
+#define API_FULL_NATIVE 0
+#define API_FIXED_BANK 0
+#define API_MENU_ICONS 0
+static const unsigned slot_mask = 63, photo_available = 0, sound_available = 1, custom_audio_available = 1;
+static const unsigned cp_file_size = 64U, ap_file_size = 64U;
+static const struct api_guard look_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard look_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard sound_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard sound_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard custom_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+struct sound_ap_edit {unsigned offset, size; const unsigned char *before, *after, *previous, *previous2;};
+static const struct sound_ap_edit sound_lifecycle_edits[] = {{0, 1, (const unsigned char[]){0}, (const unsigned char[]){0}, 0, 0}};
+static const unsigned sound_variant_offset = 16;
+static const unsigned char sound_variant_before[] = {0,0,0,0};
+static const unsigned char sound_variant_after[] = {1,0,0,0};
+static const unsigned char sound_front_before[] = {0x11, 0x22};
+static const unsigned char sound_mechanical_before[] = {0x33, 0x44};
+static const unsigned table_offset = 0, table_magic = 0, table_layout = 0;
+static const unsigned photo_mask_offset = 0, photo_params_offset = 0;
+static const unsigned label_ids[] = {0x0200ab2d,0x0200ab2c,0x0200ab2e,0x0200ab2f,0x0200ab30,0x0200ab31};
+static const char *name_files[] = {"string_english_horizontal.uxc"};
+static const unsigned name_count = 1;
+#define SOUND_GATE_SIZE 4
+static const unsigned sound_table_offset = 24, sound_gate_offset = 32, sound_front_offset = 40, sound_mechanical_offset = 44;
+/* Rows 0..3: canonical muted/mechanical/electronic/both. Rows 4..5: stock (flag 1) and legacy (flag 3). */
+static const unsigned char sound_tables[][5] = {
+    {0,0,0,0,0}, {1,1,1,1,1}, {2,2,2,2,2}, {3,3,3,3,3},
+    {9,9,9,9,9}, {9,9,9,9,9},
+};
+static const unsigned char sound_gates[][SOUND_GATE_SIZE] = {
+    {0,0,0,0}, {1,1,1,1}, {2,2,2,2}, {3,3,3,3},
+    {8,8,8,8}, {7,7,7,7},
+};
+static const unsigned sound_flags[] = {0, 1, 2, 3, 1, 3};
+static const unsigned sound_states = 6;
+static const unsigned char sound_front[] = {0xAA, 0xBB};
+static const unsigned char sound_mechanical[] = {0xCC, 0xDD};
+''', encoding='ascii')
+    binary = tmp_path / 'a7c2-api-sound-canon'
+    done = subprocess.run([
+        cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-const-variable', '-Wno-unused-function',
+        '-I', str(tmp_path), '-I', str(ROOT / 'src/camera_api'),
+        '-DCAMERA_CONFIG="sound_canon_cfg.h"', '-DCAMERA_API_TEST=1',
+        str(ROOT / 'src/camera_api/command.c'), '-o', str(binary),
+    ], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+
+    for case_name, init_table, init_gate, init_front, init_mech, args, expect_idx in (
+        ('stock-to-canonical-mech', b'\x09'*5, b'\x08'*4, b'\x11\x22', b'\x33\x44', ['sound', 'mechanical', 'on'], 1),
+        ('legacy-to-canonical-both', b'\x09'*5, b'\x07'*4, b'\xaa\xbb', b'\xcc\xdd', ['sound', 'both', 'on'], 3),
+    ):
+        cam = tmp_path / case_name
+        for d in ('cp', 'usr/lib', 'usr/share/avsystemsound', 'setting', 'tmp_wbshd', 'proc/sys/kernel/random'):
+            (cam / d).mkdir(parents=True)
+        cp = bytearray(64)
+        cp[24:29] = init_table
+        cp[32:36] = init_gate
+        cp[40:42] = init_front
+        cp[44:46] = init_mech
+        (cam / 'cp/cpapp-b.bin').write_bytes(bytes(cp))
+        (cam / 'usr/lib/appFw.so').write_bytes(bytes(64))
+        (cam / 'proc/sys/kernel/random/boot_id').write_text('00000000-0000-0000-0000-000000000010\n', encoding='ascii')
+        env = dict(os.environ, A7C2_TEST_ROOT=str(cam.resolve()))
+
+        res = subprocess.run([str(binary)] + args, env=env, capture_output=True, text=True, timeout=5)
+        assert res.returncode == 0, f'{case_name}: {res.stdout} {res.stderr}'
+        body = json.loads(res.stdout)
+        assert body.get('state') == 'pending_reload', (case_name, body)
+        undo1 = cam / 'setting' / body['undo']
+        assert undo1.stat().st_size > 16, f'{case_name} should have recorded CP writes in undo journal'
+        after = (cam / 'cp/cpapp-b.bin').read_bytes()
+        assert after[24:29] == bytes([expect_idx]) * 5, case_name
+        assert after[32:36] == bytes([expect_idx]) * 4, case_name
+        assert after[40:42] == b'\xaa\xbb' and after[44:46] == b'\xcc\xdd', case_name
+
+        # Once canonical on a new boot, requesting the same state skips CP writes completely.
+        (cam / 'proc/sys/kernel/random/boot_id').write_text('00000000-0000-0000-0000-000000000011\n', encoding='ascii')
+        res2 = subprocess.run([str(binary)] + args, env=env, capture_output=True, text=True, timeout=5)
+        assert res2.returncode == 0, f'{case_name} repeat: {res2.stdout} {res2.stderr}'
+        body2 = json.loads(res2.stdout)
+        undo2 = cam / 'setting' / body2['undo']
+        assert undo2.stat().st_size == 16, f'{case_name} repeat should perform zero CP writes'
+        assert (cam / 'cp/cpapp-b.bin').read_bytes() == after
+
+
+def test_vectorized_fdat_decrypt_encrypt_and_chunked_file_parity(monkeypatch):
+    import io
+    from desktopapp import firmwaresign
+    from desktopapp.vendor.fwtool.io import ChunkedFile
+    from desktopapp.vendor.fwtool.sony import constants, fdat
+
+    # 1. ChunkedFile O(1) cursor reads & seek match exact reference bytes.
+    chunks = [bytes((i * 31 + j) & 0xff for j in range(137)) for i in range(60)]
+    expected = b''.join(chunks)
+
+    stream = ChunkedFile(lambda: iter(chunks))
+    out = bytearray()
+    for step in (1, 7, 136, 137, 138, 1024, 4096):
+        out.extend(stream.read(step))
+    out.extend(stream.read())
+    assert bytes(out) == expected
+    assert stream.tell() == len(expected)
+    stream.seek(0)
+    assert stream.read(len(expected)) == expected
+
+    # 2. Vectorized encrypt_stream & AesCbcCrypter.decrypt match pure-Python fallback across batch boundaries.
+    _, _, RSA, _, _ = firmwaresign.crypto()
+    rsa_key = RSA.generate(2048)
+    iv = bytes(range(16, 32))
+    batch_payload = 4096 * 1020
+    edge_sizes = (1, 1019, 1020, 1021, 2040, batch_payload - 1, batch_payload, batch_payload + 1, 2 * batch_payload + 777)
+
+    for size in edge_sizes:
+        plain = os.urandom(size)
+        vec_enc = io.BytesIO()
+        firmwaresign.encrypt_stream(io.BytesIO(plain), vec_enc, rsa_key, iv=iv)
+        vec_cipher = vec_enc.getvalue()
+
+        with monkeypatch.context() as mp:
+            mp.setattr(firmwaresign, '_np', None)
+            py_enc = io.BytesIO()
+            firmwaresign.encrypt_stream(io.BytesIO(plain), py_enc, rsa_key, iv=iv)
+            py_cipher = py_enc.getvalue()
+        assert vec_cipher == py_cipher, f'encrypt mismatch at size={size}'
+
+        crypter = fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8)
+        vec_plain = crypter.decrypt(io.BytesIO(vec_cipher)).read()
+        with monkeypatch.context() as mp:
+            mp.setattr(fdat, '_np', None)
+            py_plain = fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8).decrypt(io.BytesIO(vec_cipher)).read()
+        assert vec_plain == plain == py_plain, f'decrypt mismatch at size={size}'
+
+    # 3. Vectorized AesCbcCrypter rejects bad checksum, bad size, truncation, and missing/early end flag.
+    sample = os.urandom(20 * 1020 + 500)
+    enc_buf = io.BytesIO()
+    firmwaresign.encrypt_stream(io.BytesIO(sample), enc_buf, rsa_key, iv=iv)
+    good_cipher = enc_buf.getvalue()
+
+    # Wrong key fails fast on block 0.
+    with pytest.raises(fdat.BlockCryptException, match='Wrong checksum'):
+        fdat.AesCbcCrypter(constants.key_aes, bytes(16)).decrypt(io.BytesIO(good_cipher)).read()
+
+    # Corrupt a payload byte (past the first 16-byte AES block) in a non-zero block inside the first batch.
+    bad_mid = bytearray(good_cipher)
+    bad_mid[5 * 1024 + 40] ^= 0x01
+    with pytest.raises(fdat.BlockCryptException, match='Wrong checksum'):
+        fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8).decrypt(io.BytesIO(bytes(bad_mid))).read()
+
+    # Truncated ciphertext (non-multiple of 1024).
+    with pytest.raises(fdat.BlockCryptException, match='Invalid FDAT size'):
+        fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8).decrypt(io.BytesIO(good_cipher[:-10])).read()
+
+    # Missing terminal end flag (strip last ciphertext block, keeping IV+signature trailer).
+    no_end = good_cipher[:-0x110 - 1024] + good_cipher[-0x110:]
+    with pytest.raises(fdat.BlockCryptException, match='Wrong last block flag'):
+        fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8).decrypt(io.BytesIO(no_end)).read()
+
+    # Premature end flag & oversized payload in a mid-batch block (valid CBC + valid checksums).
+    AES, _, _, _, _ = firmwaresign.crypto()
+    def make_valid_stream(headers_and_payloads):
+        raw_blocks = bytearray()
+        for hdr, body in headers_and_payloads:
+            b = struct.pack('<H', hdr) + body + b'\xff' * (1020 - len(body))
+            csum = sum(struct.unpack('<511H', b)) & 0xffff
+            raw_blocks += struct.pack('<H', csum) + b
+        ecb = AES.new(constants.key_aes, AES.MODE_ECB)
+        cbc = AES.new(constants.key_cxd90057_k8, AES.MODE_CBC, iv)
+        enc = ecb.encrypt(bytes(raw_blocks[:512])) + cbc.encrypt(bytes(raw_blocks[512:]))
+        return enc + iv + bytes(256)
+
+    premature_end = make_valid_stream([(1020, b'a' * 1020), (1020 | 0x8000, b'b' * 1020), (500 | 0x8000, b'c' * 500)])
+    with pytest.raises(fdat.BlockCryptException, match='Wrong last block flag'):
+        fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8).decrypt(io.BytesIO(premature_end)).read()
+
+    oversized_mid = make_valid_stream([(1020, b'a' * 1020), (1021 | 0x8000, b'b' * 1020)])
+    with pytest.raises(fdat.BlockCryptException, match='Wrong block payload size'):
+        fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8).decrypt(io.BytesIO(oversized_mid)).read()

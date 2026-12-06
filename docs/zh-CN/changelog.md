@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 降低常驻 AP 进程唤醒与空闲功耗开销、修复原厂／旧版快门声音规范化跳过缺陷、为剩余 AArch64 worker 补齐有界 `EINTR` 重试并加速桌面端 FDAT 处理：`wifi_ssh.c` 增加 `netlink_needs_refresh()` 消息过滤（过滤 Broadcom `bcmdhd` 已就绪链路的扫描／RSSI 抖动以及环回／无关接口事件，不再频繁触发 `getifaddrs()` 与 `/sys` `stat()` 唤醒）、防护 `POLLERR`/`POLLHUP`/`POLLNVAL` 导致的 100% CPU 忙等风险，并在 `wait_child_bounded()` 中通过 `SIGCHLD` 自管道即时唤醒；`sshboot.py` 将 Dropbear 空闲会话超时由 `-I 0` 改为 `-I 300`（5 分钟空闲断开，保持 `-K 0` 零心跳包）；`command.c` 修复从原厂或旧版 CP 声音布局切换至相同标志位时 `sound_switch()` 误判不变而跳过写入规范化表／门控／前后帘字节的问题，并在 `/usr` 重挂只读前同步 `/usr/share/avsystemsound` 与 `/usr/lib`；`usb_command.c` 在写入 `a7c2.api.result` 后同步 `/tmp/jiritsu` 目录元数据；`probe.c`、`runtime.c`、`vertical_probe.c`、`vertical_ram.c`、`names.c`、`resource_files.c` 与 `dev/ssh/temporary.c` 补齐 `pread_exact_fd()`/`write_all()`、有界 `EINTR` 重试与 `/proc/mounts` 截断行防护（`vertical_ram.c` 保持单次不重放 4 字节 RAM 写入），并已用 Zig 0.13.0 重建对应 AArch64 `.so` 及两份 `manifest.json` 摘要；`fwtool/io` `ChunkedFile`、`fwtool/sony/fdat.py`、`firmwaresign.py` 与 `firmwarelocal.py` 将 O(N²) 切片与逐 1 KiB Python 循环优化为 O(1) 游标读取与 4 MiB NumPy 向量化 AES-CBC 帧校验／打包（保留纯 Python 回退）。离线 C、Python 与 AArch64 Unicorn 验证不替代实体机续航、发热或实拍验收。
 - 外观写入回滚后保留本次开机期间已有的待重启状态。桌面端保留结果未明的写入记录供核对，并另外记录相机当前的任务状态。
 - 机内外观及声音写入开始前确认进程已脱离调用方的进程组。如果无法脱离则停止，避免 Wi-Fi SSH 关停时中断已开始的写入。
 - `/usr` 切换为可写后重新校验全部竖屏帧资源，发现文件变化时在首次写入前停止。因共享映射拒绝操作时仅检查现有挂载状态。

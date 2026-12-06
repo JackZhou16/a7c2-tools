@@ -14,6 +14,11 @@ except ImportError:
  from Crypto.Hash import SHA
  from Crypto.Util.strxor import strxor
 
+try:
+ import numpy as _np
+except ImportError:
+ _np = None
+
 from . import constants
 from ..io import *
 from ..util import *
@@ -222,8 +227,75 @@ class AesCbcCrypter(AesCrypter):
   self._iv = file.read(0x10)
   if len(self._iv) != 0x10:
    raise BlockCryptException('Truncated FDAT IV')
-  file = FilePart(file, 0, size)
-  return super(AesCbcCrypter, self).decrypt(file)
+  part = FilePart(file, 0, size)
+  blockSize = self._decryptBlockSize
+  payloadMax = self._encryptBlockSize
+  if _np is None or blockSize != 1024:
+   return super(AesCbcCrypter, self).decrypt(part)
+  batchBytes = 4096 * blockSize
+
+  def readExact(stream, want):
+   buf = stream.read(want)
+   if len(buf) == want or not buf:
+    return buf
+   chunks = [buf]
+   got = len(buf)
+   while got < want:
+    more = stream.read(want - got)
+    if not more:
+     break
+    chunks.append(more)
+    got += len(more)
+   return b''.join(chunks)
+
+  def generateChunks():
+   part.seek(0)
+   remaining = size
+   # Decrypt block 0 alone so decryptFdat() rejects non-matching keys in 1 KiB.
+   first = readExact(part, blockSize)
+   if len(first) != blockSize:
+    raise BlockCryptException('Wrong block size')
+   remaining -= blockSize
+   self.isFirstBlock = True
+   self.isLastBlock = (remaining == 0)
+   yield self.unpackBlock(self.decryptBlock(first))
+   self.isFirstBlock = False
+   while remaining > 0:
+    want = batchBytes if remaining > batchBytes else remaining
+    chunk = readExact(part, want)
+    if len(chunk) != want or len(chunk) % blockSize != 0:
+     raise BlockCryptException('Wrong block size')
+    remaining -= len(chunk)
+    isFinalBatch = (remaining == 0)
+    plain = self._cipher2.decrypt(chunk)
+    nBlocks = len(plain) // blockSize
+    words = _np.frombuffer(plain, dtype='<u2').reshape(nBlocks, 512)
+    sizes = words[:, 1] & 0x7fff
+    if _np.any(sizes > payloadMax):
+     raise BlockCryptException('Wrong block payload size')
+    sums = words[:, 1:].sum(axis=1, dtype=_np.uint64) & 0xffff
+    if not _np.array_equal(sums, words[:, 0]):
+     raise BlockCryptException('Wrong checksum')
+    endFlags = (words[:, 1] & 0x8000) != 0
+    if nBlocks > 1 and _np.any(endFlags[:-1]):
+     raise BlockCryptException('Wrong last block flag')
+    if bool(endFlags[-1]) != isFinalBatch:
+     raise BlockCryptException('Wrong last block flag')
+    self.isLastBlock = isFinalBatch
+    if _np.all(sizes == payloadMax):
+     yield _np.frombuffer(plain, dtype=_np.uint8).reshape(nBlocks, blockSize)[:, 4:].tobytes()
+    elif nBlocks > 1 and _np.all(sizes[:-1] == payloadMax):
+     u8 = _np.frombuffer(plain, dtype=_np.uint8).reshape(nBlocks, blockSize)
+     yield u8[:-1, 4:].tobytes()
+     lastLen = int(sizes[-1])
+     yield plain[-blockSize + 4 : -blockSize + 4 + lastLen]
+    else:
+     yield b''.join(
+      plain[i * blockSize + 4 : i * blockSize + 4 + int(sizes[i])]
+      for i in range(nBlocks)
+     )
+
+  return ChunkedFile(generateChunks)
 
  def encrypt(self, file):
   raise Exception('Encryption not supported')
