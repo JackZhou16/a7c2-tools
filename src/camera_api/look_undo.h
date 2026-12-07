@@ -57,7 +57,9 @@ static int undo_begin(int whole_files) {
     undo_active=1;return 0;
 }
 
-static int undo_record(int fd,off_t at,size_t count) {
+/* Append one before-image without flushing. Callers flush with undo_sync()
+   before writing any target byte that a pending row describes. */
+static int undo_append(int fd,off_t at,size_t count) {
     if(!undo_active)return 0;
     if(undo_count>=UNDO_LIMIT||at<0||count>1024*1024)return bad("undo-bound");
     int id=undo_id(fd);struct stat file,journal;
@@ -79,7 +81,7 @@ static int undo_record(int fd,off_t at,size_t count) {
     }
     uint64_t header[4]={(uint64_t)id,(uint64_t)at,(uint64_t)file.st_size,(uint64_t)keep};
     if(transfer(undo_fd,header,sizeof header,journal.st_size,1)||
-       (keep&&transfer(undo_fd,old,keep,journal.st_size+sizeof header,1))||fsync(undo_fd)){
+       (keep&&transfer(undo_fd,old,keep,journal.st_size+sizeof header,1))){
         if(owns_fd)close(copy);free(old);return bad("undo-write");
     }
     undo_rows[undo_count++]=(struct undo_row){copy,at,file.st_size,keep,old,(unsigned)id,owns_fd};
@@ -90,6 +92,47 @@ static int undo_record(int fd,off_t at,size_t count) {
     return 0;
 }
 
+static int undo_sync(void) {
+    return undo_active&&fsync(undo_fd)?bad("undo-write"):0;
+}
+
+static int undo_record(int fd,off_t at,size_t count) {
+    return undo_append(fd,at,count)||undo_sync()?-1:0;
+}
+
+static int readback_bytes(int fd,off_t at,const void *data,size_t size) {
+    unsigned char check[4096];const unsigned char *p=data;
+    while(size){size_t n=size<sizeof(check)?size:sizeof(check);if(transfer(fd,check,n,at,0)||memcmp(check,p,n))return bad("readback");size-=n;p+=n;at+=n;}
+#ifdef CAMERA_API_TEST
+    const char *signal_at=getenv("A7C2_API_SIGNAL_AT");
+    if(signal_at&&strtoul(signal_at,NULL,10)==undo_count){raise(SIGHUP);raise(SIGTERM);}
+#endif
+    return 0;
+}
+/* The before-image must already be journaled and flushed. */
+static int write_verified(int fd,off_t at,const void *data,size_t size) {
+    if(transfer(fd,(void*)data,size,at,1)||fsync(fd))return bad("write");
+    return readback_bytes(fd,at,data,size);
+}
+struct edit {off_t at;const void *data;size_t size;};
+/* One journal flush covers every row; each row is still durable and read
+   back before the next is written, so writers keep their persistence order. */
+static int replace_ordered(int fd,const struct edit *rows,unsigned count) {
+    for(unsigned i=0;i<count;i++)if(undo_append(fd,rows[i].at,rows[i].size))return -1;
+    if(undo_sync())return -1;
+    for(unsigned i=0;i<count;i++)if(write_verified(fd,rows[i].at,rows[i].data,rows[i].size))return -1;
+    return 0;
+}
+/* Only for rows that no reader can observe until a later, separately
+   flushed publication step: one target flush for the whole set. */
+static int replace_unpublished(int fd,const struct edit *rows,unsigned count) {
+    for(unsigned i=0;i<count;i++)if(undo_append(fd,rows[i].at,rows[i].size))return -1;
+    if(undo_sync())return -1;
+    for(unsigned i=0;i<count;i++)if(transfer(fd,(void*)rows[i].data,rows[i].size,rows[i].at,1))return bad("write");
+    if(fsync(fd))return bad("write");
+    for(unsigned i=0;i<count;i++)if(readback_bytes(fd,rows[i].at,rows[i].data,rows[i].size))return -1;
+    return 0;
+}
 static int undo_snapshot_file(unsigned id) {
     if(!undo_active||undo_count>=UNDO_LIMIT)return bad("undo-bound");
     char p[640];if(undo_file_path(id,p,sizeof p))return -1;

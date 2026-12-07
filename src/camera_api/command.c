@@ -52,15 +52,7 @@ static int transfer(int fd,void *data,size_t size,off_t at,int writing) {
 }
 #include "look_undo.h"
 static int replace_bytes(int fd,off_t at,const void *data,size_t size) {
-    if(undo_record(fd,at,size))return -1;
-    unsigned char check[1024];if(transfer(fd,(void*)data,size,at,1)||fsync(fd))return bad("write");
-    const unsigned char *p=data;
-    while(size){size_t n=size<sizeof(check)?size:sizeof(check);if(transfer(fd,check,n,at,0)||memcmp(check,p,n))return bad("readback");size-=n;p+=n;at+=n;}
-#ifdef CAMERA_API_TEST
-    const char *signal_at=getenv("A7C2_API_SIGNAL_AT");
-    if(signal_at&&strtoul(signal_at,NULL,10)==undo_count){raise(SIGHUP);raise(SIGTERM);}
-#endif
-    return 0;
+    return undo_record(fd,at,size)||write_verified(fd,at,data,size)?-1:0;
 }
 static int writable(int index) {
     char p[640];path(p,sizeof(p),mounts[index]);struct statvfs s;
@@ -153,7 +145,10 @@ static int ready(int look,char pending_operation[32]) {
     }
     return 0;
 }
-static int name_file(const char *filename,int slot,const char *name,int writing) {
+struct name_edit {int fd;off_t end,index;size_t size;unsigned char record[72],pointer[2];};
+/* With an edit, the file stays open for names_publish(); otherwise it only validates. */
+static int name_file(const char *filename,int slot,const char *name,struct name_edit *edit) {
+    int writing=edit!=NULL;
     char p[640];snprintf(p,sizeof(p),"%s/usr/share/app/%s",root,filename);int fd=open(p,(writing?O_RDWR:O_RDONLY)|O_NOFOLLOW|O_CLOEXEC);
     if(fd<0)return bad("name-open");int result=-1;unsigned char header[16],pointer[2],tag[4];struct stat s;
     if(transfer(fd,header,16,0,0)||fstat(fd,&s))goto done;
@@ -175,12 +170,31 @@ static int name_file(const char *filename,int slot,const char *name,int writing)
     uint64_t next64=(uint64_t)(s.st_size-base)/4;if(next64>=65535){bad("name-space");goto done;}
     unsigned next=(unsigned)next64;
     if(writing){
-        unsigned char record[72]={0};put32(record,0x1e000000|(rid&0xffffff));memcpy(record+4,name,strlen(name));size_t size=(4+strlen(name)+1+3)&~3;
-        pointer[0]=next&255;pointer[1]=next>>8;
-        if(replace_bytes(fd,s.st_size,record,size)||replace_bytes(fd,index,pointer,2))goto done;
+        memset(edit->record,0,sizeof edit->record);put32(edit->record,0x1e000000|(rid&0xffffff));
+        memcpy(edit->record+4,name,strlen(name));edit->size=(4+strlen(name)+1+3)&~3;
+        edit->pointer[0]=next&255;edit->pointer[1]=next>>8;edit->end=s.st_size;edit->index=index;
+        edit->fd=fd;return 0;
     }
     result=0;
 done:if(close(fd)&&writing&&!result)result=bad("write");return result;
+}
+/* Journal every title row with one flush. Each file still gets its record
+   durable before the pointer that references it. */
+static int names_publish(int slot,const char *name) {
+    struct name_edit *edits=calloc(name_count?name_count:1,sizeof *edits);int result=-1;
+    if(!edits)return bad("memory");
+    for(unsigned i=0;i<name_count;i++)edits[i].fd=-1;
+    for(unsigned i=0;i<name_count;i++)if(name_file(name_files[i],slot,name,&edits[i]))goto done;
+    for(unsigned i=0;i<name_count;i++)if(edits[i].fd>=0&&
+        (undo_append(edits[i].fd,edits[i].end,edits[i].size)||undo_append(edits[i].fd,edits[i].index,2)))goto done;
+    if(undo_sync())goto done;
+    for(unsigned i=0;i<name_count;i++)if(edits[i].fd>=0&&
+        (write_verified(edits[i].fd,edits[i].end,edits[i].record,edits[i].size)||
+         write_verified(edits[i].fd,edits[i].index,edits[i].pointer,2)))goto done;
+    result=0;
+done:
+    for(unsigned i=0;i<name_count;i++)if(edits[i].fd>=0&&close(edits[i].fd)&&!result)result=bad("write");
+    free(edits);return result;
 }
 static int cp_open(void){char p[640];path(p,sizeof(p),"/cp/cpapp-b.bin");return open(p,O_RDWR|O_NOFOLLOW|O_CLOEXEC);}
 #include "full_look.h"
@@ -209,8 +223,7 @@ static int install_look(int slot,const char *name,const unsigned char *data,size
     (void)data;(void)input_size;
 #if API_FIXED_BANK
     if(writable(1)||writable(2)||fixed_install(slot))return -1;
-    for(unsigned i=0;i<name_count;i++)if(name_file(name_files[i],slot,name,1))return -1;
-    return 0;
+    return names_publish(slot,name);
 #else
 
     if(writable(1)||writable(2))return -1;int fd=cp_open();if(fd<0)return bad("cp-open");int result=-1;
@@ -225,17 +238,19 @@ static int install_look(int slot,const char *name,const unsigned char *data,size
     if(full_frame(data,input_size))grid=data+8;
 #endif
     uint32_t value=2166136261U;for(int i=0;i<1215;i++)value=(value^grid[i])*16777619U;put32(sum,value);
-    if(replace_bytes(fd,table_offset+32+(slot-1)*1215,grid,1215)||replace_bytes(fd,table_offset+8+(slot-1)*4,sum,4))goto done;
+    struct edit rows[5]={{table_offset+32+(slot-1)*1215,grid,1215},{table_offset+8+(slot-1)*4,sum,4}};unsigned count=2;
 #if API_FULL_NATIVE
-    if(replace_bytes(fd,F_PREFIX,prepared,F_CAPACITY)||replace_bytes(fd,F_TABLE,gamma_table,sizeof(gamma_table))||replace_bytes(fd,F_MASK,full_mask,4))goto done;
+    rows[2]=(struct edit){F_PREFIX,prepared,F_CAPACITY};rows[3]=(struct edit){F_TABLE,gamma_table,sizeof(gamma_table)};
+    rows[4]=(struct edit){F_MASK,full_mask,4};count=5;
 #else
     if(photo_available){
         if(transfer(fd,mask,4,photo_mask_offset,0))goto done;value=get32(mask);
         value=data[1215]?value|(1U<<(slot-1)):value&~(1U<<(slot-1));put32(mask,value);
-        if(replace_bytes(fd,photo_params_offset+(slot-1)*108,data+1216,108)||replace_bytes(fd,photo_mask_offset,mask,4))goto done;
+        rows[2]=(struct edit){photo_params_offset+(slot-1)*108,data+1216,108};rows[3]=(struct edit){photo_mask_offset,mask,4};count=4;
     }
 #endif
-    for(unsigned i=0;i<name_count;i++)if(name_file(name_files[i],slot,name,1))goto done;result=0;
+    if(replace_ordered(fd,rows,count))goto done;
+    if(names_publish(slot,name))goto done;result=0;
 done:
 #if API_FULL_NATIVE
     free(prepared);
@@ -265,13 +280,16 @@ static int sound_shutdown_fix(int apply) {
     if(apply&&writable(2))return -1;
     int fd=open(p,(apply?O_RDWR:O_RDONLY)|O_NOFOLLOW|O_CLOEXEC);
     if(fd<0)return bad("ap-open");int result=-1;
-    for(unsigned i=0;i<sizeof(sound_lifecycle_edits)/sizeof(sound_lifecycle_edits[0]);i++){
+    enum {EDITS=sizeof(sound_lifecycle_edits)/sizeof(sound_lifecycle_edits[0])};
+    struct edit rows[EDITS];unsigned count=0;
+    for(unsigned i=0;i<EDITS;i++){
         const struct sound_ap_edit *e=&sound_lifecycle_edits[i];
         if(e->size>sizeof code||transfer(fd,code,e->size,e->offset,0))goto done;
         if(!memcmp(code,e->after,e->size))continue;
         if(memcmp(code,e->before,e->size)&&(!e->previous||memcmp(code,e->previous,e->size))&&(!e->previous2||memcmp(code,e->previous2,e->size))){bad("sound-shutdown-layout");goto done;}
-        if(apply&&replace_bytes(fd,e->offset,e->after,e->size))goto done;
+        rows[count++]=(struct edit){e->offset,e->after,e->size};
     }
+    if(apply&&count&&replace_ordered(fd,rows,count))goto done;
     result=0;
 done:if(close(fd)&&apply&&!result)result=bad("write");return result;
 }
@@ -279,8 +297,9 @@ static int sound_switch(int selection,int enabled) {
     if(writable(1))return -1;int fd=cp_open();if(fd<0)return bad("cp-open");int canonical=0,result=-1,current=sound_state(fd,&canonical);if(current<0)goto done;
     int next=enabled?(current|selection):(current&~selection);
     if(next==current&&canonical){result=0;goto done;}
-    if(replace_bytes(fd,sound_table_offset,sound_tables[next],5)||replace_bytes(fd,sound_gate_offset,sound_gates[next],SOUND_GATE_SIZE)
-       ||replace_bytes(fd,sound_front_offset,sound_front,2)||replace_bytes(fd,sound_mechanical_offset,sound_mechanical,2))goto done;result=0;
+    const struct edit rows[]={{sound_table_offset,sound_tables[next],5},{sound_gate_offset,sound_gates[next],SOUND_GATE_SIZE},
+                              {sound_front_offset,sound_front,2},{sound_mechanical_offset,sound_mechanical,2}};
+    if(replace_ordered(fd,rows,4))goto done;result=0;
 done:if(close(fd)&&!result)result=bad("write");return result;
 }
 struct audio_row {unsigned present,file,size,offset;};
@@ -343,11 +362,10 @@ static int reset_audio(int selection,struct audio_row *rows){
     if(selection!=3)return bad("arguments");
     if(writable(2)||publish_audio_config((struct audio_row[AUDIO_ROWS]){{0}})||writable(1))return -1;
     int fd=cp_open();if(fd<0)return bad("cp-open");
-    int result=replace_bytes(fd,sound_table_offset,sound_tables[4],5)||
-        replace_bytes(fd,sound_gate_offset,sound_gates[4],SOUND_GATE_SIZE)||
-        replace_bytes(fd,sound_front_offset,sound_front_before,2)||
-        replace_bytes(fd,sound_mechanical_offset,sound_mechanical_before,2)||
-        replace_bytes(fd,sound_variant_offset,sound_variant_before,4);
+    const struct edit edits[]={{sound_table_offset,sound_tables[4],5},{sound_gate_offset,sound_gates[4],SOUND_GATE_SIZE},
+                               {sound_front_offset,sound_front_before,2},{sound_mechanical_offset,sound_mechanical_before,2},
+                               {sound_variant_offset,sound_variant_before,4}};
+    int result=replace_ordered(fd,edits,5);
     if(close(fd)&&!result)result=bad("write");return result?-1:0;
 }
 
@@ -427,7 +445,7 @@ int main(int argc,char **argv) {
 #if API_FIXED_BANK
     if(!checked&&is_look)checked=fixed_prepare(slot,data,size);
 #endif
-    if(!checked&&is_look)for(unsigned i=0;i<name_count;i++)if(name_file(name_files[i],slot,argv[3],0)){checked=1;break;}
+    if(!checked&&is_look)for(unsigned i=0;i<name_count;i++)if(name_file(name_files[i],slot,argv[3],NULL)){checked=1;break;}
     unsigned journal_bytes=icon_masks?200000:(custom||reset_sound)?110000:1024;
 #if API_FIXED_BANK
     if(is_look)journal_bytes+=FIXED_BYTES+32768;

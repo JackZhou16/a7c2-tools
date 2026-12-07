@@ -45,6 +45,12 @@ static int replace_bytes(int fd, off_t offset, const void *data, size_t size) {
     writes++;
     return transfer(fd, (void *)data, size, offset, 1);
 }
+struct edit {off_t at; const void *data; size_t size;};
+static int replace_ordered(int fd, const struct edit *rows, unsigned count) {
+    for (unsigned i = 0; i < count; i++)
+        if (replace_bytes(fd, rows[i].at, rows[i].data, rows[i].size)) return -1;
+    return 0;
+}
 
 #include "look_icons.h"
 

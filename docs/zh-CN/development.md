@@ -1,5 +1,9 @@
 # 开发说明
 
+## 相机 API 刷写合并（2026-12-07）
+
+`look_undo.h` 将日志记录拆分为 `undo_append()` 与 `undo_sync()`。`replace_ordered()` 先记录一次写入的全部行并只刷写一次日志，再按顺序对每行调用 `write_verified()`，因此每个目标行仍在下一行开始前完成刷写与读回。顺序规则保持不变：标题记录先于其指针，追加的图标数据先于引用它的窗口，CP 声音各行保持原有次序。`replace_unpublished()` 对多行只做一次目标刷写，仅可用于这些行被另一个单独刷写的发布字隐藏的情形；目前仅用于固定库的槽位、目录与掩码，它们在 `FIXED_ROOT` 已持久置零之后、`fixed_publish()` 之前写入。`names_publish()` 打开全部标题文件，批量记录日志后再写入。`dev/desktop/test_camera_api_flush.py` 在主机夹具上运行 `command.c`，检查结果、刷写次数上限（固定库滤镜在 N 个标题文件中为 2N+14，切换快门声音为 12）、写入顺序与回滚。日志仍只供进程内回滚与原始 `undo` 读回使用，格式不变。
+
 ## 稳定性、功耗与 FDAT 性能加固（2026-12-06）
 
 - **常驻 AP 守护进程唤醒与空闲 SSH 超时（`src/camera_api/wifi_ssh.c`、`src/desktopapp/sshboot.py`）**：`wifi-ssh` 是 `/sbin/init2` 拉起的唯一常驻进程。现通过 `netlink_needs_refresh()` 解析 netlink 消息头并记录 `active_ifindex`，过滤 Broadcom `bcmdhd` 已就绪链路的 `RTM_NEWLINK` 扫描／RSSI／省电抖动及环回／无关接口事件，避免无谓触发 `getifaddrs()` 与 `/sys/class/net/.../wireless` `stat()`；同时处理 `wake_pipe[0]` 与 netlink 套接字的 `POLLERR`/`POLLHUP`/`POLLNVAL` 防止 100% CPU 忙等，将非阻塞排空上限提高至 256 并配合 `MSG_PEEK` 溢出刷新，在 `wait_child_bounded()` 中等待 `wake_pipe[0]` 实现毫秒级 `SIGCHLD` 唤醒。`sshboot.py` 将 Dropbear 参数由 `-I 0` 改为 `-I 300`，同时保留 `-K 0`（零保活无线电唤醒）。

@@ -160,17 +160,23 @@ static int icons_publish(void) {
     for(unsigned i=0;i<4;i++){
         struct icon_bank *v=&icon_banks[i];if(v->length==v->size&&!v->count)continue;
         char p[640];snprintf(p,sizeof p,"%s/usr/share/app/%s",root,icon_names[i]);
-        int fd=open(p,O_RDWR|O_NOFOLLOW|O_CLOEXEC);struct stat st;int result=-1;unsigned char check[1024],expected[1024];
+        enum {CHUNK=64*1024};
+        int fd=open(p,O_RDWR|O_NOFOLLOW|O_CLOEXEC);struct stat st;int result=-1;
         if(fd<0)return bad("icon-publish-open");
+        unsigned char *check=malloc(2*CHUNK),*expected=check?check+CHUNK:NULL;
+        if(!check){bad("memory");goto done;}
         if(fstat(fd,&st)||st.st_dev!=v->device||st.st_ino!=v->inode||st.st_size!=(off_t)v->size){bad("icon-source-changed");goto done;}
         for(size_t at=0;at<v->size;){
-            size_t n=v->size-at;if(n>sizeof check)n=sizeof check;
+            size_t n=v->size-at;if(n>CHUNK)n=CHUNK;
             if(transfer(fd,check,n,(off_t)at,0)||memcmp(check,v->before+at,n)){bad("icon-source-changed");goto done;}at+=n;
         }
-        if(v->length>v->size&&replace_bytes(fd,(off_t)v->size,v->after,v->length-v->size))goto done;
-        for(unsigned j=0;j<v->count;j++)if(replace_bytes(fd,v->windows[j],v->window_after[j],8))goto done;
+        /* Appended artwork stays durable before any window that points at it. */
+        struct edit rows[4];unsigned count=0;
+        if(v->length>v->size)rows[count++]=(struct edit){(off_t)v->size,v->after,v->length-v->size};
+        for(unsigned j=0;j<v->count;j++)rows[count++]=(struct edit){v->windows[j],v->window_after[j],8};
+        if(replace_ordered(fd,rows,count))goto done;
         for(size_t at=0;at<v->length;){
-            size_t n=v->length-at;if(n>sizeof check)n=sizeof check;
+            size_t n=v->length-at;if(n>CHUNK)n=CHUNK;
             if(at<v->size&&n>v->size-at)n=v->size-at;
             memcpy(expected,at<v->size?v->before+at:v->after+at-v->size,n);
             for(unsigned j=0;j<v->count;j++)for(unsigned k=0;k<8;k++){
@@ -180,7 +186,7 @@ static int icons_publish(void) {
             if(transfer(fd,check,n,(off_t)at,0)||memcmp(check,expected,n)){bad("icon-readback");goto done;}at+=n;
         }
         result=0;
-done:if(close(fd)&&!result)result=bad("icon-close");if(result)return result;
+done:free(check);if(close(fd)&&!result)result=bad("icon-close");if(result)return result;
     }
     return 0;
 }
