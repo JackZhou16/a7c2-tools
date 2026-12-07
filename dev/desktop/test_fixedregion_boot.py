@@ -136,3 +136,72 @@ def test_fixedregion_copier_avoids_uncached_4mib_zeroing_and_preserves_state(nor
         assert bytes(cpu.mem_read(fixedlayout.DATA_START + data_len, data_tail)) == bytes(data_tail)
     assert bytes(cpu.mem_read(fixedlayout.STATE_START, 4096)) == bytes(4096)
     assert report['exact_inverse'] is True
+
+
+def _real_cp():
+    import os
+    from pathlib import Path
+    root = os.environ.get('A7C2_FIRMWARE_ROOT')
+    if not root:
+        pytest.skip('Set A7C2_FIRMWARE_ROOT to private official inputs')
+    path = Path(root) / 'a7c2-2.01/components/cpapp-b.bin'
+    if not path.is_file():
+        pytest.skip('Official 2.01 cpapp-b.bin is unavailable')
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize('nor_mode', [0, 1])
+@pytest.mark.parametrize('slots', [6, 18])
+def test_real_201_restart_copier_runs_sony_helpers_within_uncached_budget(nor_mode, slots):
+    """Run the copier through Sony's own 2.01 wait/memcpy/memset code.
+
+    The CP takes this path on every restart, including the DDR-retained power-switch
+    start. Count bus writes into A7_FIXED: they happen before 0x108070 enables the
+    MMU and caches, so each one is a serialized uncached access on hardware.
+    """
+    uc = pytest.importorskip('unicorn')
+    pytest.importorskip('keystone')
+    from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP
+    from looktool import fixedbankcode
+
+    cp = _real_cp()
+    code = fixedbankcode.generate()[0]
+    data = bytes((i * 53 + 7) & 0xff for i in range(0x2000 + slots * 0x3100))
+    target, _ = fixedregion.prepare(cp, code, data)
+
+    cpu = uc.Uc(uc.UC_ARCH_ARM, uc.UC_MODE_ARM)
+    cpu.mem_map(0x00100000, 0x01200000)
+    cpu.mem_write(fixedregion.BASE, target)
+    ram_data = fixedregion.BASE + fixedregion.SOURCE_DATA_START
+    nor_data = fixedregion.NOR_FILE_BASE + fixedregion.SOURCE_DATA_START
+    cpu.mem_map(nor_data & ~0xfffff, 0x00100000)
+    if nor_mode:
+        cpu.mem_write(nor_data, data)
+        cpu.mem_write(ram_data, b'\xee' * len(data))  # retained RAM is stale after restart
+    else:
+        cpu.mem_write(nor_data, b'\xdd' * len(data))
+    cpu.mem_map(0x03E42000, 0x1000)
+    cpu.mem_write(0x03E42000, bytes([nor_mode, 0]))  # source selector, transfer done
+    size = fixedlayout.REGION_END - fixedlayout.REGION_START
+    cpu.mem_map(fixedlayout.REGION_START, size)
+    cpu.mem_write(fixedlayout.REGION_START, b'\xa5' * size)
+    cpu.mem_map(0x00090000, 0x00010000)
+
+    written = [0]
+
+    def on_write(u, access, address, length, value, user_data):
+        if fixedlayout.REGION_START <= address < fixedlayout.REGION_END:
+            written[0] += length
+
+    cpu.hook_add(uc.UC_HOOK_MEM_WRITE, on_write)
+    cpu.reg_write(UC_ARM_REG_SP, 0x0009f000)
+    cpu.reg_write(UC_ARM_REG_LR, 0x001083A4)
+    cpu.emu_start(0x1083A0, 0x1083A4, count=5_000_000)
+
+    assert cpu.reg_read(UC_ARM_REG_PC) == 0x1083A4
+    assert bytes(cpu.mem_read(fixedlayout.CODE_START, len(code))) == code
+    assert bytes(cpu.mem_read(fixedlayout.DATA_START, len(data))) == data
+    assert bytes(cpu.mem_read(fixedlayout.STATE_START, 4096)) == bytes(4096)
+    # Only the payloads, their page tails and one state page; the previous
+    # copier wrote the whole 4 MiB region on every start.
+    assert written[0] <= len(code) + len(data) + 3 * 4096
