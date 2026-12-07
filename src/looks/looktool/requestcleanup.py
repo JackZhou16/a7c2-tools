@@ -23,14 +23,16 @@ def require_no_foreign_state(camera):
             raise ValueError('相机存在未处理的 API 或公钥安装临时文件（' + name + '）；保留现场，不覆盖工作文件')
 
 
-def supersede_temporary(camera, folder, record):
+def supersede_temporary(camera, folder, record, keep=()):
     """Archive inert project work files before planning a fresh device operation.
 
     This does not infer success of, or replay, the former operation. The caller
     captures current programs/settings/resources AFTER cleanup and builds new
     byte-checked writes from the requested target. Never replace libJit.so.
+    Names in ``keep`` belong to the caller's own transaction checks and are
+    neither archived nor removed here.
     """
-    names=namespace()
+    names=[name for name in namespace() if name not in set(keep)]
     if camera.temp_read('libJit.so',True) is not None:
         raise ValueError('相机执行插件仍存在，尚不能确认执行入口空闲；本次操作没有开始，请等待当前操作结束')
     if camera.read('/etc/ld.so.preload',True):
