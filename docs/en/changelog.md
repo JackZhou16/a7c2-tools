@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Issue #88: on macOS, building firmware into an SD-card folder could stop with `FileNotFoundError: '._…'` after `BODYDATA.DAT` was already written, or when replacing a previous build. On FAT/exFAT volumes macOS stores metadata in AppleDouble `._name` files and removes them together with `name`, so `shutil.rmtree` failed on the companion it had just lost. The same happened when job records were moved off the card (a cross-device move copies, then deletes). Build-output cleanup now ignores only already-missing `._` entries, and record moves skip AppleDouble files. Other errors still stop the build. Verified with simulated SD-card behavior on Python 3.11, 3.12 and 3.15; no real SD card or macOS app run.
+
 ## 3.11
 
 Fixed a known custom-look bug.

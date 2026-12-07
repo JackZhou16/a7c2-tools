@@ -4,8 +4,10 @@ No USB, SSH, block device or device updater operation occurs here.
 The FDAT model/header, auxiliary environment and unchanged TAR members retain
 their original identities. Signing and stock-device trust are separate stages.
 """
+import errno
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import stat
@@ -26,6 +28,40 @@ BUILD_OUTPUTS = (
 )
 
 
+def remove_tree(path):
+    """Remove a build folder, tolerating macOS AppleDouble companions.
+
+    On FAT/exFAT SD cards macOS stores metadata in `._name` files and deletes
+    them together with `name`; rmtree then fails on the already-gone `._name`.
+    """
+    def missing_companion(function, name, error):
+        error=error[1] if isinstance(error,tuple) else error
+        if isinstance(error,FileNotFoundError) and os.path.basename(os.fsdecode(name)).startswith('._'):return
+        raise error
+    if sys.version_info>=(3,12):shutil.rmtree(path,onexc=missing_companion)
+    else:shutil.rmtree(path,onerror=missing_companion)
+
+
+def move_output(source, target):
+    """Move a build record off the SD card without copying AppleDouble files."""
+    source,target=Path(source),Path(target)
+    try:
+        os.rename(source,target);return
+    except OSError as error:
+        if error.errno!=errno.EXDEV:raise
+    if source.is_dir() and not source.is_symlink():
+        shutil.copytree(source,target,symlinks=True,ignore=shutil.ignore_patterns('._*'))
+        remove_tree(source)
+    else:
+        shutil.copy2(source,target,follow_symlinks=False);source.unlink()
+
+
+def remove_output(target):
+    if target.is_symlink():target.unlink()
+    elif target.is_dir():remove_tree(target)
+    elif target.exists():target.unlink()
+
+
 def prepare_output(directory, *, inputs=()):
     """Build directly in the chosen folder, replacing only our own prior outputs."""
     if not str(directory).strip():raise ValueError('请选择固件保存位置')
@@ -40,10 +76,7 @@ def prepare_output(directory, *, inputs=()):
         if any(value==resolved or value.is_relative_to(resolved) for value in protected):
             raise ValueError('来源文件与构建产物重名，请将来源文件移到保存目录之外：'+str(target))
     out.mkdir(parents=True,exist_ok=True)
-    for target in targets:
-        if target.is_symlink():target.unlink()
-        elif target.is_dir():shutil.rmtree(target)
-        elif target.exists():target.unlink()
+    for target in targets:remove_output(target)
     return out
 
 
@@ -63,15 +96,12 @@ def finish_output(out, report, job):
                  'composition.private.json','capacity.private.json'):
         source=out/name
         if source.exists():
-            shutil.move(str(source),str(records/name))
+            move_output(source,records/name)
     if (records/'baseline').is_dir():
         report['baseline']=str(records/'baseline')
     report['build_record']=str(records/'build.private.json')
     write_json(records/'build.private.json',report)
-    for target in targets:
-        if target.is_symlink():target.unlink()
-        elif target.is_dir():shutil.rmtree(target)
-        elif target.exists():target.unlink()
+    for target in targets:remove_output(target)
     report['intermediate_files_removed']=True
     write_json(records/'build.private.json',report)
     return records

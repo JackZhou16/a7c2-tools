@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布
+
+- Issue #88：在 macOS 上把固件直接生成到 SD 卡目录时，可能在 `BODYDATA.DAT` 已写好后（或清理上一次构建时）以 `FileNotFoundError: '._…'` 中止。macOS 在 FAT／exFAT 卷上用 AppleDouble `._name` 文件保存元数据，删除 `name` 时会一并删掉它，`shutil.rmtree` 随后再删这个已消失的文件就会报错。把任务记录移出 SD 卡时也一样，因为跨设备移动是先复制再删除。现在清理构建产物时只忽略已消失的 `._` 文件，移动记录时也不再复制 AppleDouble 文件；其他错误仍会中止。已在 Python 3.11、3.12、3.15 上用模拟 SD 卡行为验证，未用真实 SD 卡或 macOS 应用运行。
+
 ## 3.11
 
 修复了已知自定义滤镜的bug
