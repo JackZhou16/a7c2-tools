@@ -210,6 +210,9 @@ unpacked images, unsigned FDAT and temporary TAR files, preserving unrelated use
 SSH baselines, host keys and build records remain in the tool's job directory; the connection
 page selects the retained baseline. Failed builds retain their evidence. An original input
 named `BODYDATA.DAT` is protected from output replacement before any cleanup starts.
+On FAT/exFAT cards macOS keeps AppleDouble `._name` files and deletes them with
+`name`; cleanup tolerates only such missing `._` entries, and moving job records
+off the card skips them instead of copying them.
 Version remains 3.10, with no new validation hashes or camera/SD access.
 
 
