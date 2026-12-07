@@ -516,6 +516,7 @@ class Window(W.QMainWindow):
         return dict(sony_firmware=self.text('firmware_source'),workspace=self.text('firmware_output'),
                     update_version=self.text('firmware_update_version'),
                     fl23=self.local_fl23.isChecked(),whitebalance=self.local_wb.isChecked(),
+                    histogram_level=self.local_histlevel.isChecked(),
                     sound=self.local_sound.isChecked(),ssh=self.local_ssh.isChecked(),
                     custom_looks=self.local_looks.isChecked(),vertical=self.local_vertical.isChecked(),
                     precapture=False,voice_cleanup=True,
@@ -546,6 +547,8 @@ class Window(W.QMainWindow):
         self.local_fl23=W.QCheckBox('加入 FL2／FL3');self.local_fl23.setChecked(True)
         self.local_wb=W.QCheckBox('加入自动白平衡优化');self.local_wb.setChecked(True)
         self.local_sound=W.QCheckBox('加入快门音效与自定义声音支持');self.local_sound.setChecked(True)
+        self.local_histlevel=W.QCheckBox('DISP 直方图页同时显示水平仪')
+        self.local_histlevel.setToolTip('取景器与背屏的直方图页改用索尼内置的“直方图和水平仪”布局；尚待实机验证。')
         self.local_looks=W.QCheckBox('应用自定义外观');self.local_looks.setChecked(True)
         self.local_vertical=W.QCheckBox('加入竖屏显示资源');self.local_vertical.setChecked(True)
         self.local_voice=W.QCheckBox('删除无障碍语音音频并禁用语音指南（必选，保留索引）')
@@ -597,7 +600,7 @@ class Window(W.QMainWindow):
         self.local_looks.toggled.connect(custom_changed)
         self.local_look_choices.idToggled.connect(lambda _index,_checked:refresh_looks())
         refresh_looks()
-        for item in (self.local_voice,self.local_fl23,self.local_wb,self.local_sound):layout.addWidget(item)
+        for item in (self.local_voice,self.local_fl23,self.local_wb,self.local_histlevel,self.local_sound):layout.addWidget(item)
         sound_layout=layout
         self.local_sound_panel=W.QFrame();self.local_sound_panel.setProperty('subpanel',True)
         sounds=W.QVBoxLayout(self.local_sound_panel);sounds.setContentsMargins(16,12,16,14);sounds.setSpacing(10)

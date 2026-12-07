@@ -1,5 +1,34 @@
 # Development guide
 
+## DISP histogram with digital level (2026-12-07)
+
+`looktool/histlevel.py` serves the optional `histogram_level` firmware feature
+(GUI checkbox off by default, `dev/firmware/build.py --histogram-level`). The
+2.01 shooting presenters already decide each layout node's visibility from Sony
+tables: monitor `0x20e3914` reads 565 five-byte rows at `0x41388d0` (all info,
+no info, level, histogram, histogram&level); viewfinder `0x20f4508` reads 383
+eight-byte rows at `0x413f040` (the same five plus custom 1-3). The A7C II
+uses the old DISP enums (monitor 0-5, viewfinder 0-3); only the split
+still/movie DISP capability (`0x3a7`/`0x3aa`), which this body does not report,
+reaches the combined column. In that column only the digital-level node
+(monitor 6, viewfinder 5) differs from the histogram column, so geometry is
+Sony's own: the normal histogram nodes start at x=500/502, right of the level
+box (x 147-493). With touch-function icons on, the monitor histogram variant
+(x 426-558, y 348-420) intersects the level box corner; check this physically.
+
+The patch retargets one jump-table byte per presenter (`0x413513a` 0x28→0x0a,
+`0x413cb7a` 0x24→0x18) to the existing combined-column load, and relabels DISP
+setting rows 0xb7d/0xb76 (`0x5a1c708`/`0x5a239d0`, +8) from 0x0204e0bc to Sony's
+existing localized 0x021c6e3b. Stored DISP values, enums, code, layout geometry
+and histogram detection stay unchanged; no mode-layer code tests the old Level
+page, so the level feed is not tied to that page by the code reviewed.
+Guards check the reader code, untouched jump entries, both tables' column
+relationship and the menu row ids. `test_histogram_level.py` executes both
+original presenter lookups in Unicorn for every node/DISP value before and after
+and compares them with Sony's own split H&L page. Physical acceptance is still
+required: monitor and viewfinder, each shooting mode, movie, vertical grip, and
+combination with portrait resources; also that the level moves on this page.
+
 ## Camera API flush batching (2026-12-07)
 
 `look_undo.h` splits journaling into `undo_append()` and `undo_sync()`. `replace_ordered()` journals every row of a write, flushes the journal once, then calls `write_verified()` for each row in order, so every target row is still flushed and read back before the next one starts. Ordering rules do not change: title records precede their pointers, appended artwork precedes its windows, and CP sound rows keep their sequence. `replace_unpublished()` writes several rows with one target flush. Use it only while a separately flushed publication word hides those rows; today that is the fixed-bank slot, directory and mask, written after `FIXED_ROOT` is durably zero and before `fixed_publish()`. `names_publish()` opens all title files, journals their rows in one batch and then writes them. `dev/desktop/test_camera_api_flush.py` runs `command.c` on a host fixture and checks results, the flush budget (2N+14 for a fixed-bank look across N title files, 12 for a sound switch), write order and rollback. Journals are still read only by in-process rollback and raw `undo` readback, and their format is unchanged.
