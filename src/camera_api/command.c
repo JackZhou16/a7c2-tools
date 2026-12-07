@@ -1,5 +1,6 @@
 /* Invocation-only fixed command; stdin contains data, never file offsets. */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -452,10 +453,11 @@ int main(int argc,char **argv) {
 #elif API_FULL_NATIVE
     if(is_look)journal_bytes+=F_CAPACITY+8192;
 #endif
-    if(checked||(is_look&&icons_prepare((unsigned)slot))||
-        space_for(0,journal_bytes,2,(icon_masks||(API_FIXED_BANK&&is_look))?2:1)||
+    if(checked||(is_look&&icons_prepare((unsigned)slot))||writable(0)){rmdir(p);goto answer;}
+    undo_prune();
+    if(space_for(0,journal_bytes,2,(icon_masks||(API_FIXED_BANK&&is_look))?2:1)||
         (is_look&&space_for(2,72*name_count+icon_growth,name_count+4,0))||
-        ((custom||reset_sound)&&space_for(2,custom?53248:4096,2,2))||writable(0)){rmdir(p);goto answer;}
+        ((custom||reset_sound)&&space_for(2,custom?53248:4096,2,2))){if(!restore_mounts())rmdir(p);goto answer;}
     int pre_write=0;
     if(undo_begin(custom||reset_sound)){pre_write=1;goto cleanup;}
     if(save_state("running",argv[1])){const char *saved=error;if(undo_active&&!undo_mark("ROLLBK01"))undo_rolled_back=1;error=saved;pre_write=1;goto cleanup;}

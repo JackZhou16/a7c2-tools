@@ -1862,6 +1862,9 @@ def test_command_protect_transaction_detaches_pgrp_and_undo_deduplicates_fds(tmp
     harness = tmp_path / 'p6_harness.c'
     harness.write_text(
         '#define _GNU_SOURCE\n'
+        '#ifdef __APPLE__\n'
+        '#define st_mtim st_mtimespec\n'
+        '#endif\n'
         '#include <errno.h>\n'
         '#include <fcntl.h>\n'
         '#include <signal.h>\n'
