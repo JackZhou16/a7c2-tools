@@ -14,6 +14,11 @@ except ImportError:
  from Crypto.Hash import SHA
  from Crypto.Util.strxor import strxor
 
+try:
+ import numpy as _np
+except ImportError:
+ _np = None
+
 from . import constants
 from ..io import *
 from ..util import *
@@ -116,11 +121,22 @@ class BlockCrypter(Crypter):
  def _calcSum(self, data):
   return sum(parse16leArr(data)) & 0xffff
 
+ def decrypt(self, file):
+  def decryptChecked(data):
+   if len(data) != self._decryptBlockSize:
+    raise BlockCryptException('Wrong block size')
+   return self.unpackBlock(self.decryptBlock(data))
+  return self._crypt(file, self._decryptBlockSize, decryptChecked)
+
  def unpackBlock(self, data):
+  if len(data) != self._decryptBlockSize:
+   raise BlockCryptException('Wrong block size')
   checksum = parse16le(data[:2])
   sizeAndEndFlag = parse16le(data[2:4])
   size = sizeAndEndFlag & 0x7fff
   endFlag = (sizeAndEndFlag & 0x8000) != 0
+  if size > self._encryptBlockSize:
+   raise BlockCryptException('Wrong block payload size')
   if self._calcSum(data[2:]) != checksum:
    raise BlockCryptException('Wrong checksum')
   if endFlag != self.isLastBlock:
@@ -202,11 +218,84 @@ class AesCbcCrypter(AesCrypter):
    return self._cipher2.decrypt(data)
 
  def decrypt(self, file):
-  file.seek(-0x110, 2)
-  size = file.tell()
+  file.seek(0, io.SEEK_END)
+  total = file.tell()
+  if total < 0x110 + self._decryptBlockSize or (total - 0x110) % self._decryptBlockSize != 0:
+   raise BlockCryptException('Invalid FDAT size')
+  size = total - 0x110
+  file.seek(size)
   self._iv = file.read(0x10)
-  file = FilePart(file, 0, size)
-  return super(AesCbcCrypter, self).decrypt(file)
+  if len(self._iv) != 0x10:
+   raise BlockCryptException('Truncated FDAT IV')
+  part = FilePart(file, 0, size)
+  blockSize = self._decryptBlockSize
+  payloadMax = self._encryptBlockSize
+  if _np is None or blockSize != 1024:
+   return super(AesCbcCrypter, self).decrypt(part)
+  batchBytes = 4096 * blockSize
+
+  def readExact(stream, want):
+   buf = stream.read(want)
+   if len(buf) == want or not buf:
+    return buf
+   chunks = [buf]
+   got = len(buf)
+   while got < want:
+    more = stream.read(want - got)
+    if not more:
+     break
+    chunks.append(more)
+    got += len(more)
+   return b''.join(chunks)
+
+  def generateChunks():
+   part.seek(0)
+   remaining = size
+   # Decrypt block 0 alone so decryptFdat() rejects non-matching keys in 1 KiB.
+   first = readExact(part, blockSize)
+   if len(first) != blockSize:
+    raise BlockCryptException('Wrong block size')
+   remaining -= blockSize
+   self.isFirstBlock = True
+   self.isLastBlock = (remaining == 0)
+   yield self.unpackBlock(self.decryptBlock(first))
+   self.isFirstBlock = False
+   while remaining > 0:
+    want = batchBytes if remaining > batchBytes else remaining
+    chunk = readExact(part, want)
+    if len(chunk) != want or len(chunk) % blockSize != 0:
+     raise BlockCryptException('Wrong block size')
+    remaining -= len(chunk)
+    isFinalBatch = (remaining == 0)
+    plain = self._cipher2.decrypt(chunk)
+    nBlocks = len(plain) // blockSize
+    words = _np.frombuffer(plain, dtype='<u2').reshape(nBlocks, 512)
+    sizes = words[:, 1] & 0x7fff
+    if _np.any(sizes > payloadMax):
+     raise BlockCryptException('Wrong block payload size')
+    sums = words[:, 1:].sum(axis=1, dtype=_np.uint64) & 0xffff
+    if not _np.array_equal(sums, words[:, 0]):
+     raise BlockCryptException('Wrong checksum')
+    endFlags = (words[:, 1] & 0x8000) != 0
+    if nBlocks > 1 and _np.any(endFlags[:-1]):
+     raise BlockCryptException('Wrong last block flag')
+    if bool(endFlags[-1]) != isFinalBatch:
+     raise BlockCryptException('Wrong last block flag')
+    self.isLastBlock = isFinalBatch
+    if _np.all(sizes == payloadMax):
+     yield _np.frombuffer(plain, dtype=_np.uint8).reshape(nBlocks, blockSize)[:, 4:].tobytes()
+    elif nBlocks > 1 and _np.all(sizes[:-1] == payloadMax):
+     u8 = _np.frombuffer(plain, dtype=_np.uint8).reshape(nBlocks, blockSize)
+     yield u8[:-1, 4:].tobytes()
+     lastLen = int(sizes[-1])
+     yield plain[-blockSize + 4 : -blockSize + 4 + lastLen]
+    else:
+     yield b''.join(
+      plain[i * blockSize + 4 : i * blockSize + 4 + int(sizes[i])]
+      for i in range(nBlocks)
+     )
+
+  return ChunkedFile(generateChunks)
 
  def encrypt(self, file):
   raise Exception('Encryption not supported')
@@ -260,10 +349,12 @@ def _calcCrc(file):
  return crc32(FilePart(file, 12, FdatHeader.size - 12))
 
 
-def readFdat(file):
- """Reads a decrypted FDAT file and returns its contents"""
+def readFdat(file, *, fileSize=None):
+ """Read a decrypted FDAT. Header-only callers supply the measured stream size."""
  header = FdatHeader.unpack(file)
 
+ if header is None:
+  raise ValueError('Truncated FDAT header')
  if header.magic != fdatHeaderMagic:
   raise Exception('Wrong magic')
 
@@ -279,12 +370,23 @@ def readFdat(file):
  if header.luwFlag != luwFlagNormal:
   raise Exception('Unsupported LUW flag')
 
+ if fileSize is None:
+  file.seek(0, io.SEEK_END)
+  fileSize = file.tell()
+
+ def checkExtent(offset, size):
+  if offset + size > fileSize or (size and offset < FdatHeader.size):
+   raise ValueError('FDAT section outside payload bounds')
+
+ checkExtent(header.firmwareOffset, header.firmwareSize)
+ if not 1 <= header.numFileSystems <= maxNumFileSystems:
+  raise ValueError('Invalid FDAT filesystem count')
  fileSystem = None
- for i in range(0, len(header.fileSystemHeaders), FdatFileSystemHeader.size):
-  fs = FdatFileSystemHeader.unpack(header.fileSystemHeaders, i)
-  if fs.modeType == fsModeTypeUser:
+ for i in range(header.numFileSystems):
+  fs = FdatFileSystemHeader.unpack(header.fileSystemHeaders, i * FdatFileSystemHeader.size)
+  checkExtent(fs.offset, fs.size)
+  if fileSystem is None and fs.modeType == fsModeTypeUser:
    fileSystem = fs
-   break
  if not fileSystem:
   raise Exception('No file system found')
 
@@ -312,7 +414,7 @@ def writeFdat(fdat, outFile):
  shutil.copyfileobj(fdat.firmware, outFile)
  endOffset = outFile.tell()
 
- version = re.match('^(\d)\.(\d{2})$', fdat.version)
+ version = re.match(r'^(\d)\.(\d{2})$', fdat.version)
  if not version:
   raise Exception('Cannot parse version string')
 

@@ -1,9 +1,9 @@
 /* Internal bounded undo records. Input never selects a file or an offset. */
 #define UNDO_LIMIT 256
-struct undo_row { int fd; off_t at, size; size_t count; unsigned char *before; unsigned file_id; };
+struct undo_row { int fd; off_t at, size; size_t count; unsigned char *before; unsigned file_id; int owns_fd; };
 static struct undo_row undo_rows[UNDO_LIMIT];
 static unsigned undo_count;
-static int undo_fd=-1,undo_active,undo_rolled_back;
+static int undo_fd=-1,undo_created,undo_active,undo_rolled_back;
 static char undo_path[640];
 static const char *icon_names[]={"image_00_32_IPSX.uxc","image_01_32_IPSX.uxc",
                                "image_00_23_IPSX.uxc","image_01_23_IPSX.uxc"};
@@ -12,6 +12,14 @@ static int undo_file_path(unsigned id,char *out,size_t size) {
     if(id<name_count+5||id>name_count+8)return bad("undo-target");
     snprintf(out,size,"%s/usr/share/avsystemsound/%s",root,
         id==name_count+8?"custom.txt":audio_names[id-name_count-5]);return 0;
+}
+static int sync_setting_dir(const char *open_err,const char *sync_err) {
+    char parent[640];path(parent,sizeof parent,"/setting");
+    int directory=open(parent,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if(directory<0)return bad(open_err);
+    int synced=fsync(directory);
+    if(close(directory))synced=-1;
+    return synced?bad(sync_err):0;
 }
 static int undo_sync_audio(void) {
     char p[640];path(p,sizeof p,"/usr/share/avsystemsound");int fd=open(p,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
@@ -42,11 +50,16 @@ static int undo_begin(int whole_files) {
     path(undo_path,sizeof undo_path,"/setting/a7c2-api.undo.XXXXXX");
     undo_fd=mkstemp(undo_path);
     if(undo_fd<0)return bad("undo-create");
+    fcntl(undo_fd,F_SETFD,FD_CLOEXEC);
+    undo_created=1;
     if(transfer(undo_fd,whole_files?"A7IUNDO2":"A7IUNDO1",8,0,1)||fsync(undo_fd))return bad("undo-create");
+    if(sync_setting_dir("undo-directory","undo-sync"))return -1;
     undo_active=1;return 0;
 }
 
-static int undo_record(int fd,off_t at,size_t count) {
+/* Append one before-image without flushing. Callers flush with undo_sync()
+   before writing any target byte that a pending row describes. */
+static int undo_append(int fd,off_t at,size_t count) {
     if(!undo_active)return 0;
     if(undo_count>=UNDO_LIMIT||at<0||count>1024*1024)return bad("undo-bound");
     int id=undo_id(fd);struct stat file,journal;
@@ -57,14 +70,21 @@ static int undo_record(int fd,off_t at,size_t count) {
     unsigned char *old=malloc(keep?keep:1);
     if(!old)return bad("undo-memory");
     if(keep&&transfer(fd,old,keep,at,0)){free(old);return -1;}
-    int copy=dup(fd);
-    if(copy<0){free(old);return bad("undo-descriptor");}
+    int copy=-1,owns_fd=0;
+    for(unsigned i=0;i<undo_count;i++){
+        if(undo_rows[i].at>=0&&undo_rows[i].file_id==(unsigned)id&&undo_rows[i].fd>=0){copy=undo_rows[i].fd;break;}
+    }
+    if(copy<0){
+        copy=fcntl(fd,F_DUPFD_CLOEXEC,0);
+        if(copy<0){free(old);return bad("undo-descriptor");}
+        owns_fd=1;
+    }
     uint64_t header[4]={(uint64_t)id,(uint64_t)at,(uint64_t)file.st_size,(uint64_t)keep};
     if(transfer(undo_fd,header,sizeof header,journal.st_size,1)||
-       (keep&&transfer(undo_fd,old,keep,journal.st_size+sizeof header,1))||fsync(undo_fd)){
-        close(copy);free(old);return bad("undo-write");
+       (keep&&transfer(undo_fd,old,keep,journal.st_size+sizeof header,1))){
+        if(owns_fd)close(copy);free(old);return bad("undo-write");
     }
-    undo_rows[undo_count++]=(struct undo_row){copy,at,file.st_size,keep,old,0};
+    undo_rows[undo_count++]=(struct undo_row){copy,at,file.st_size,keep,old,(unsigned)id,owns_fd};
 #ifdef CAMERA_API_TEST
     const char *fail=getenv("A7C2_API_FAIL_WRITE");
     if(fail&&strtoul(fail,NULL,10)==undo_count)return bad("injected-write-failure");
@@ -72,10 +92,51 @@ static int undo_record(int fd,off_t at,size_t count) {
     return 0;
 }
 
+static int undo_sync(void) {
+    return undo_active&&fsync(undo_fd)?bad("undo-write"):0;
+}
+
+static int undo_record(int fd,off_t at,size_t count) {
+    return undo_append(fd,at,count)||undo_sync()?-1:0;
+}
+
+static int readback_bytes(int fd,off_t at,const void *data,size_t size) {
+    unsigned char check[4096];const unsigned char *p=data;
+    while(size){size_t n=size<sizeof(check)?size:sizeof(check);if(transfer(fd,check,n,at,0)||memcmp(check,p,n))return bad("readback");size-=n;p+=n;at+=n;}
+#ifdef CAMERA_API_TEST
+    const char *signal_at=getenv("A7C2_API_SIGNAL_AT");
+    if(signal_at&&strtoul(signal_at,NULL,10)==undo_count){raise(SIGHUP);raise(SIGTERM);}
+#endif
+    return 0;
+}
+/* The before-image must already be journaled and flushed. */
+static int write_verified(int fd,off_t at,const void *data,size_t size) {
+    if(transfer(fd,(void*)data,size,at,1)||fsync(fd))return bad("write");
+    return readback_bytes(fd,at,data,size);
+}
+struct edit {off_t at;const void *data;size_t size;};
+/* One journal flush covers every row; each row is still durable and read
+   back before the next is written, so writers keep their persistence order. */
+static int replace_ordered(int fd,const struct edit *rows,unsigned count) {
+    for(unsigned i=0;i<count;i++)if(undo_append(fd,rows[i].at,rows[i].size))return -1;
+    if(undo_sync())return -1;
+    for(unsigned i=0;i<count;i++)if(write_verified(fd,rows[i].at,rows[i].data,rows[i].size))return -1;
+    return 0;
+}
+/* Only for rows that no reader can observe until a later, separately
+   flushed publication step: one target flush for the whole set. */
+static int replace_unpublished(int fd,const struct edit *rows,unsigned count) {
+    for(unsigned i=0;i<count;i++)if(undo_append(fd,rows[i].at,rows[i].size))return -1;
+    if(undo_sync())return -1;
+    for(unsigned i=0;i<count;i++)if(transfer(fd,(void*)rows[i].data,rows[i].size,rows[i].at,1))return bad("write");
+    if(fsync(fd))return bad("write");
+    for(unsigned i=0;i<count;i++)if(readback_bytes(fd,rows[i].at,rows[i].data,rows[i].size))return -1;
+    return 0;
+}
 static int undo_snapshot_file(unsigned id) {
     if(!undo_active||undo_count>=UNDO_LIMIT)return bad("undo-bound");
     char p[640];if(undo_file_path(id,p,sizeof p))return -1;
-    int fd=open(p,O_RDONLY|O_NOFOLLOW);struct stat file,journal;off_t size=-1;
+    int fd=open(p,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);struct stat file,journal;off_t size=-1;
     if(fd>=0){if(fstat(fd,&file)||!S_ISREG(file.st_mode)||file.st_size<0||file.st_size>51200){close(fd);return bad("undo-stat");}size=file.st_size;}
     else if(errno!=ENOENT)return bad("undo-open");
     size_t count=size<0?0:(size_t)size;unsigned char *before=malloc(count?count:1);
@@ -84,7 +145,7 @@ static int undo_snapshot_file(unsigned id) {
     uint64_t header[4]={id,UINT64_MAX,size<0?UINT64_MAX:(uint64_t)size,count};
     if(failed||fstat(undo_fd,&journal)||transfer(undo_fd,header,sizeof header,journal.st_size,1)||
         (count&&transfer(undo_fd,before,count,journal.st_size+sizeof header,1))||fsync(undo_fd)){free(before);return bad("undo-write");}
-    undo_rows[undo_count++]=(struct undo_row){-1,-1,size,count,before,id};
+    undo_rows[undo_count++]=(struct undo_row){-1,-1,size,count,before,id,0};
 #ifdef CAMERA_API_TEST
     const char *fail=getenv("A7C2_API_FAIL_WRITE");
     if(fail&&strtoul(fail,NULL,10)==undo_count)return bad("injected-write-failure");
@@ -94,19 +155,23 @@ static int undo_snapshot_file(unsigned id) {
 static int undo_replace_file(unsigned id,const unsigned char *data,size_t size,int restoring) {
     char p[640],temporary[680];if(undo_file_path(id,p,sizeof p))return -1;
     snprintf(temporary,sizeof temporary,"%s.a7c2-%s",p,restoring?"undo":"new");
-    int fd=open(temporary,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW,0644);if(fd<0)return bad("audio-stage");
-    int result=-1;
-    if(transfer(fd,(void*)data,size,0,1)||fsync(fd))goto done;
-    if(rename(temporary,p)||undo_sync_audio())goto done;
+    int fd=open(temporary,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0644);if(fd<0)return bad("audio-stage");
+    int result=-1,renamed=0;
+    if(transfer(fd,(void*)data,size,0,1)||fsync(fd)){bad("audio-write");goto done;}
     unsigned char check[1024];
     for(size_t at=0;at<size;){size_t n=size-at;if(n>sizeof check)n=sizeof check;
-        if(transfer(fd,check,n,(off_t)at,0)||memcmp(check,data+at,n))goto done;at+=n;}
+        if(transfer(fd,check,n,(off_t)at,0)||memcmp(check,data+at,n)){bad("audio-readback");goto done;}at+=n;}
+    if(close(fd)){fd=-1;bad("audio-close");goto done;}
+    fd=-1;
+    if(rename(temporary,p)){bad("audio-rename");goto done;}
+    renamed=1;
+    if(undo_sync_audio())goto done;
 #ifdef CAMERA_API_TEST
     if(!restoring){const char *signal_at=getenv("A7C2_API_SIGNAL_AT");
         if(signal_at&&strtoul(signal_at,NULL,10)==undo_count){raise(SIGHUP);raise(SIGTERM);}}
 #endif
     result=0;
-done:close(fd);if(result)unlink(temporary);return result?bad("audio-readback"):0;
+done:if(fd>=0)close(fd);if(result&&!renamed)unlink(temporary);return result;
 }
 
 static int undo_mark(const char *marker) {
@@ -126,7 +191,9 @@ static int undo_abort(void) {
             else if(undo_replace_file(r->file_id,r->before,r->count,1))failed=1;
             continue;
         }
-        if((r->count&&transfer(r->fd,r->before,r->count,r->at,1))||ftruncate(r->fd,r->size)||fsync(r->fd))failed=1;
+        int tr=0;
+        if(r->count&&transfer(r->fd,r->before,r->count,r->at,1))failed=1;
+        else {do{tr=ftruncate(r->fd,r->size);}while(tr&&errno==EINTR);if(tr||fsync(r->fd))failed=1;}
         unsigned char check[1024];
         for(size_t at=0;at<r->count&&!failed;){
             size_t n=r->count-at;if(n>sizeof check)n=sizeof check;
@@ -141,7 +208,12 @@ static int undo_abort(void) {
 }
 
 static void undo_close(void) {
-    for(unsigned i=0;i<undo_count;i++){close(undo_rows[i].fd);free(undo_rows[i].before);}
-    if(undo_fd>=0)close(undo_fd);
+    for(unsigned i=0;i<undo_count;i++){
+        if(undo_rows[i].owns_fd&&undo_rows[i].fd>=0){close(undo_rows[i].fd);}
+        undo_rows[i].fd=-1;undo_rows[i].owns_fd=0;
+        free(undo_rows[i].before);undo_rows[i].before=NULL;
+    }
+    undo_count=0;
+    if(undo_fd>=0){close(undo_fd);undo_fd=-1;}
     undo_active=0;
 }
