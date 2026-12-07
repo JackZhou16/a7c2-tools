@@ -63,9 +63,11 @@ def execute(worker, ap, fault='none', *, extra_headers=None, setup_native=None,
         elif no == 56:
             path, flags = string(a[1]), a[2]
             if path in output_flags:
-                assert flags == output_flags[path]; files[path] = bytearray()
+                # Workers may add O_NOFOLLOW|O_CLOEXEC (AArch64 0x8000|0x80000).
+                assert flags & ~0x88000 == output_flags[path]; files[path] = bytearray()
             elif allow_device_mapping and path == '/dev/mem': assert flags == 0x101002
-            else: assert flags == 0 and path in (*files, '/proc/self/mem')
+            # Read-only opens; workers may add O_CLOEXEC (AArch64 0x80000).
+            else: assert flags in (0, 0x80000) and path in (*files, '/proc/self/mem')
             result = 10 + len(handles); handles[result] = [path, 0, False]
         elif no in (63, 67):
             path, pos, closed = handles[a[0]]; assert not closed

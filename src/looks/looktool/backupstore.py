@@ -18,16 +18,18 @@ def write_json(path,value):
     try:
         with temporary.open('x',encoding='utf-8',newline='\n') as stream:
             json.dump(value,stream,sort_keys=True,separators=(',',':'));stream.write('\n');stream.flush();os.fsync(stream.fileno())
-        for attempt in range(6):
-            try:
-                os.replace(temporary,path)
-                return
-            except PermissionError:
-                if attempt==5:raise
-                time.sleep(.05*2**attempt)
     except BaseException:
+        # An incomplete temporary is never evidence.
         temporary.unlink(missing_ok=True)
         raise
+    # A complete file that the host will not publish stays as unpublished evidence (#44).
+    for attempt in range(6):
+        try:
+            os.replace(temporary,path)
+            return
+        except PermissionError:
+            if attempt==5:raise
+            time.sleep(.05*2**attempt)
 
 def body_key(identity):
     serial=identity.get('usb_serial_sha256') or identity.get('serial_sha256')
