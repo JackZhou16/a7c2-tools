@@ -444,10 +444,16 @@ int main(void) {
     setpgid(child, child);
     struct timespec brief = {0, 15000000L};
     nanosleep(&brief, NULL);
+    /* Time stop_service() itself: process launch latency (for example the
+       first-run code assessment of a new binary on macOS) is not under test. */
+    int64_t started = monotonic_ms();
     stop_service(&child);
+    int64_t elapsed = monotonic_ms() - started;
     close(wake_pipe[0]);
     close(wake_pipe[1]);
-    return child == 0 ? 0 : 5;
+    printf("elapsed_ms=%lld\n", (long long)elapsed);
+    if (child != 0) return 5;
+    return started < 0 || elapsed >= 350 ? 6 : 0;
 }
 ''', encoding='ascii')
     binary = tmp_path / 'wait-pipe-harness'
@@ -455,8 +461,219 @@ int main(void) {
                            '-I', str(ROOT / 'src/camera_api'), str(source), '-o', str(binary)],
                           capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
-    started = time.monotonic()
-    res = subprocess.run([str(binary)], capture_output=True, timeout=5)
-    elapsed = time.monotonic() - started
+    res = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
+    assert res.returncode == 0, f'expected fast SIGCHLD wake via pipe: {res.stdout.strip()}'
+
+
+def test_bootmode_gate_allows_norm_and_missing_but_blocks_non_norm(tmp_path):
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    mode_file = tmp_path / 'upm_bootmode'
+    missing_file = tmp_path / 'missing_bootmode'
+    source = tmp_path / 'bootmode_harness.c'
+    source.write_text(
+        '#define WIFI_SSH_TEST 1\n'
+        f'#define BOOTMODE_PATH "{mode_file.as_posix()}"\n'
+        '#include "wifi_ssh.c"\n'
+        'int main(int argc, char **argv) {\n'
+        '    if (argc < 2) return 2;\n'
+        '    return bootmode_allows_path(argv[1]) ? 0 : 1;\n'
+        '}\n',
+        encoding='ascii',
+    )
+    binary = tmp_path / 'bootmode-harness'
+    done = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function', '-Werror',
+                           '-I', str(ROOT / 'src/camera_api'), str(source), '-o', str(binary)],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+
+    for content, expected_rc in (
+        ('NORM', 0),
+        ('NORM\n', 0),
+        ('NORM\r\n', 0),
+        ('USB_CHARGE\n', 1),
+        ('ADJUST\n', 1),
+        ('BIS\n', 1),
+        ('UPDT\n', 1),
+        ('', 1),
+        ('NORMAL\n', 1),
+        ('NORM ' + 'X' * 40 + '\n', 1),
+    ):
+        mode_file.write_text(content, encoding='ascii')
+        res = subprocess.run([str(binary), str(mode_file)], capture_output=True, timeout=5)
+        assert res.returncode == expected_rc, f'bootmode {content!r} returned {res.returncode}'
+
+    # Non-Sony Linux test namespaces without /proc/udm/upm_bootmode remain allowed.
+    res = subprocess.run([str(binary), str(missing_file)], capture_output=True, timeout=5)
     assert res.returncode == 0
-    assert elapsed < 0.35, f'expected fast SIGCHLD wake via pipe, took {elapsed:.3f}s'
+
+
+def test_wait_child_bounded_does_not_busy_spin_on_closed_wake_pipe_or_spurious_writes(tmp_path):
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    source = tmp_path / 'wait_deadline_harness.c'
+    source.write_text(r'''
+#define WIFI_SSH_TEST 1
+#define STOP_TERM_STEPS 6
+#define STOP_KILL_STEPS 2
+#define STOP_STEP_MS 40
+#include "wifi_ssh.c"
+static long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    if (open_wake_pipe()) return 3;
+    pid_t child = fork();
+    if (child < 0) return 4;
+    if (!child) {
+        setpgid(0, 0);
+        signal(SIGTERM, SIG_IGN);
+        for (;;) pause();
+    }
+    setpgid(child, child);
+    struct timespec brief = {0, 15000000L};
+    nanosleep(&brief, NULL);
+    pid_t writer = 0;
+    if (!strcmp(argv[1], "closed-writer")) {
+        close(wake_pipe[1]);
+        wake_pipe[1] = -1;
+    } else if (!strcmp(argv[1], "spurious-writes")) {
+        writer = fork();
+        if (writer == 0) {
+            for (int i = 0; i < 10; i++) {
+                wake_write();
+                struct timespec t = {0, 5000000L};
+                nanosleep(&t, NULL);
+            }
+            _exit(0);
+        }
+    }
+    long long started = now_ms();
+    int r = wait_child_bounded(&child, STOP_TERM_STEPS);
+    long long elapsed = now_ms() - started;
+    if (writer > 0) waitpid(writer, NULL, 0);
+    kill(-child, SIGKILL);
+    waitpid(child, NULL, 0);
+    close(wake_pipe[0]);
+    if (wake_pipe[1] >= 0) close(wake_pipe[1]);
+    if (r != 0) return 5;
+    /* 6 * 40ms = 240ms deadline; busy-spin or dropped steps return well below 180ms. */
+    if (elapsed < 180) {
+        fprintf(stderr, "elapsed=%lldms\n", elapsed);
+        return 6;
+    }
+    return 0;
+}
+''', encoding='ascii')
+    binary = tmp_path / 'wait-deadline-harness'
+    done = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function', '-Werror',
+                           '-I', str(ROOT / 'src/camera_api'), str(source), '-o', str(binary)],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+
+    for mode in ('closed-writer', 'spurious-writes'):
+        res = subprocess.run([str(binary), mode], capture_output=True, text=True, timeout=5)
+        assert res.returncode == 0, f'{mode} rc={res.returncode} stderr={res.stderr}'
+
+
+def test_wait_child_bounded_reaps_immediately_on_pollin_pollhup(tmp_path):
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    source = tmp_path / 'wait_hup_harness.c'
+    source.write_text(r'''
+#define WIFI_SSH_TEST 1
+#define STOP_TERM_STEPS 4
+#define STOP_KILL_STEPS 2
+#define STOP_STEP_MS 400
+#include "wifi_ssh.c"
+static long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+int main(void) {
+    if (open_wake_pipe()) return 3;
+    pid_t child = fork();
+    if (child < 0) return 4;
+    if (!child) {
+        setpgid(0, 0);
+        close(wake_pipe[0]);
+        close(wake_pipe[1]);
+        struct timespec brief = {0, 15000000L};
+        nanosleep(&brief, NULL);
+        _exit(0);
+    }
+    setpgid(child, child);
+    pid_t helper = fork();
+    if (helper < 0) return 7;
+    if (!helper) {
+        close(wake_pipe[0]);
+        /* Wait until child is already a zombie, then deliver wake byte + EOF (POLLIN|POLLHUP). */
+        struct timespec delay = {0, 45000000L};
+        nanosleep(&delay, NULL);
+        wake_write();
+        close(wake_pipe[1]);
+        _exit(0);
+    }
+    /* Parent closes its own write end so helper holds the sole write end of wake_pipe[1]. */
+    close(wake_pipe[1]);
+    wake_pipe[1] = -1;
+    long long started = now_ms();
+    int r = wait_child_bounded(&child, STOP_TERM_STEPS);
+    long long elapsed = now_ms() - started;
+    waitpid(helper, NULL, 0);
+    close(wake_pipe[0]);
+    if (r != 1) return 5;
+    /* Must reap immediately on wake instead of sleeping a full 400ms STOP_STEP_MS after POLLHUP. */
+    if (elapsed >= 250) {
+        fprintf(stderr, "slept_after_hup=%lldms\n", elapsed);
+        return 6;
+    }
+    return 0;
+}
+''', encoding='ascii')
+    binary = tmp_path / 'wait-hup-harness'
+    done = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function', '-Werror',
+                           '-I', str(ROOT / 'src/camera_api'), str(source), '-o', str(binary)],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    res = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
+    assert res.returncode == 0, f'rc={res.returncode} stderr={res.stderr}'
+
+
+def test_detach_daemon_lowers_background_priority(tmp_path):
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    source = tmp_path / 'prio_harness.c'
+    source.write_text(
+        '#define WIFI_SSH_TEST 1\n'
+        '#include <sys/resource.h>\n'
+        'static int prio_calls = 0, prio_which = -1, prio_who = -1, prio_val = -1;\n'
+        'static int test_setpriority(int which, id_t who, int prio) {\n'
+        '    prio_calls++; prio_which = which; prio_who = (int)who; prio_val = prio;\n'
+        '    return setpriority(which, who, prio);\n'
+        '}\n'
+        '#define setpriority test_setpriority\n'
+        '#include "wifi_ssh.c"\n'
+        '#undef setpriority\n'
+        'int main(void) {\n'
+        '    detach_daemon();\n'
+        '    if (prio_calls != 1 || prio_which != PRIO_PROCESS || prio_who != 0 || prio_val != 10) return 5;\n'
+        '    return 0;\n'
+        '}\n',
+        encoding='ascii',
+    )
+    binary = tmp_path / 'prio-harness'
+    done = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function', '-Werror',
+                           '-I', str(ROOT / 'src/camera_api'), str(source), '-o', str(binary)],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    res = subprocess.run([str(binary)], capture_output=True, timeout=5)
+    assert res.returncode == 0

@@ -40,8 +40,11 @@ struct ifaddrmsg { unsigned char ifa_family, ifa_prefixlen, ifa_flags, ifa_scope
 #ifndef BUSYBOX
 #define BUSYBOX "/bin/busybox"
 #endif
+#ifndef BOOTMODE_PATH
+#define BOOTMODE_PATH "/proc/udm/upm_bootmode"
+#endif
 #ifndef STOP_TERM_STEPS
-#define STOP_TERM_STEPS 30
+#define STOP_TERM_STEPS 16
 #endif
 #ifndef STOP_KILL_STEPS
 #define STOP_KILL_STEPS 10
@@ -160,17 +163,65 @@ static int reap_child(pid_t *child) {
     cleanup_session_dir();
     return 1;
 }
+static int bootmode_allows_path(const char *path) {
+    int bfd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if(bfd<0)return errno==ENOENT||errno==ENOTDIR;
+    char buf[32];size_t used=0;int ok=1,eintr=0;
+    for(;;) {
+        ssize_t n=read(bfd,buf+used,sizeof(buf)-used);
+        if(n>0) {
+            used+=(size_t)n;
+            if(used>=sizeof(buf)){ok=0;break;}
+            continue;
+        }
+        if(n==0)break;
+        if(errno==EINTR&&eintr++<8)continue;
+        ok=0;break;
+    }
+    close(bfd);
+    if(!ok)return 0;
+    while(used>0&&(buf[used-1]=='\n'||buf[used-1]=='\r'||buf[used-1]==' '||buf[used-1]=='\t'))used--;
+    return used==4&&memcmp(buf,"NORM",4)==0;
+}
+static int64_t monotonic_ms(void) {
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC,&ts))return -1;
+    return (int64_t)ts.tv_sec*1000LL+(int64_t)(ts.tv_nsec/1000000L);
+}
+static void sleep_ms(int ms) {
+    if(ms<=0)return;
+    struct timespec ts={.tv_sec=ms/1000,.tv_nsec=(ms%1000)*1000000L};
+    nanosleep(&ts,NULL);
+}
 static int wait_child_bounded(pid_t *child,int steps) {
     if(wake_pipe[0]>=0)drain_wake();
-    for(int i=0;i<steps;i++) {
+    if(reap_child(child))return 1;
+    if(steps<=0)return 0;
+    int64_t total_ms=(int64_t)steps*(int64_t)STOP_STEP_MS;
+    int64_t start=monotonic_ms();
+    if(start<0) {
+        for(int i=0;i<steps;i++){if(reap_child(child))return 1;sleep_ms(STOP_STEP_MS);}
+        return reap_child(child);
+    }
+    int64_t deadline=start+total_ms;
+    int pipe_ok=wake_pipe[0]>=0;
+    for(;;) {
         if(reap_child(child))return 1;
-        if(wake_pipe[0]>=0) {
+        int64_t now=monotonic_ms();
+        if(now<0||now>=deadline)break;
+        int64_t rem=deadline-now;
+        int wait_ms=rem>1000?1000:(int)rem;
+        if(pipe_ok) {
             struct pollfd pfd={.fd=wake_pipe[0],.events=POLLIN};
-            int pr=poll(&pfd,1,STOP_STEP_MS);
-            if(pr>0&&(pfd.revents&POLLIN))drain_wake();
+            int pr=poll(&pfd,1,wait_ms);
+            if(pr>0) {
+                if(pfd.revents&POLLIN)drain_wake();
+                if(pfd.revents&(POLLERR|POLLHUP|POLLNVAL))pipe_ok=0;
+            } else if(pr<0&&errno!=EINTR) {
+                pipe_ok=0;
+            }
         } else {
-            struct timespec ts={.tv_sec=STOP_STEP_MS/1000,.tv_nsec=(STOP_STEP_MS%1000)*1000000L};
-            nanosleep(&ts,NULL);
+            sleep_ms(wait_ms>STOP_STEP_MS?STOP_STEP_MS:wait_ms);
         }
     }
     return reap_child(child);
@@ -178,6 +229,7 @@ static int wait_child_bounded(pid_t *child,int steps) {
 static void detach_daemon(void) {
     (void)setsid();
     if(chdir("/")){/* best-effort root cwd */}
+    (void)setpriority(PRIO_PROCESS,0,10);
     struct rlimit rl={.rlim_cur=1024,.rlim_max=1024};
     if(getrlimit(RLIMIT_NOFILE,&rl)||rl.rlim_cur>1024)rl.rlim_cur=1024;
     for(rlim_t fd=3;fd<rl.rlim_cur;fd++)close((int)fd);
@@ -192,6 +244,7 @@ static int stop_service(pid_t *child) {
 }
 #ifndef WIFI_SSH_TEST
 int main(void) {
+    if(!bootmode_allows_path(BOOTMODE_PATH))return 0;
     detach_daemon();
     int lock=open(STATE_ROOT "/a7c2-wifi-ssh.lock",O_CREAT|O_RDWR|O_NOFOLLOW|O_CLOEXEC,0600);
     if(lock<0||flock(lock,LOCK_EX|LOCK_NB)){if(lock>=0)close(lock);return 1;}

@@ -1489,6 +1489,7 @@ def test_fdat_block_and_filepart_bounds(monkeypatch):
 
 
 def test_devicelock_backupstore_and_imagebank_hardening(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / 'src/vertical'))
     from looktool import backupstore, devicelock
     from verticaltool import imagebank
 
@@ -1621,6 +1622,226 @@ def test_edit_ext2_catches_silent_debugfs_errors_and_verifies_metadata(tmp_path)
     assert db['/lib/a7c2-tools'] == {'kind': 'directory', 'mode': 0o755, 'uid': 0, 'gid': 0, 'size': 1024}
     assert db['/lib/a7c2-tools/ssh'] == {'kind': 'directory', 'mode': 0o755, 'uid': 0, 'gid': 0, 'size': 1024}
     assert db['/lib/a7c2-tools/ssh/wifi-ssh'] == {'kind': 'regular', 'mode': 0o755, 'uid': 0, 'gid': 0, 'size': len(b'ELF-payload')}
+
+
+def _build_minimal_ext2(path, *, files_spec):
+    """Build a valid minimal rev-1 1024-byte-block ext2 image with direct + single-indirect files.
+
+    files_spec: list of dicts with keys: name, data (bytes), mode (default 0o100755),
+                links (default 1), sparse_block (optional logical block index to zero-ptr).
+    All files are placed under /lib/<name>.
+    """
+    bsize = 1024
+    blocks_count = 256
+    inodes_count = 64
+    inode_size = 128
+    img = bytearray(blocks_count * bsize)
+    # Superblock at offset 1024 (block 1)
+    sb = 1024
+    struct.pack_into('<11I', img, sb,
+        inodes_count, blocks_count, 0, 100, 32,
+        1, 0, 0, 8192, 8192, inodes_count)
+    struct.pack_into('<H', img, sb + 56, 0xEF53)   # s_magic
+    struct.pack_into('<I', img, sb + 76, 1)        # s_rev_level = 1
+    struct.pack_into('<I', img, sb + 84, 11)       # s_first_ino
+    struct.pack_into('<H', img, sb + 88, inode_size)
+    struct.pack_into('<3I', img, sb + 92, 0x38, 0x2, 0x3)  # compat, incompat(FILETYPE), ro_compat
+    # Block group descriptor at block 2 (offset 2048): inode table at block 5 (blocks 5..12 = 8 KiB = 64*128B)
+    bgd = 2048
+    struct.pack_into('<3I', img, bgd, 3, 4, 5)
+    inode_table_off = 5 * bsize
+
+    def write_inode(ino, *, mode, size, links, blocks_ptrs, uid=0, gid=0, flags=0):
+        off = inode_table_off + (ino - 1) * inode_size
+        struct.pack_into('<HHII', img, off, mode, uid, size, 0)
+        struct.pack_into('<HH', img, off + 24, gid, links)
+        struct.pack_into('<I', img, off + 32, flags)
+        padded = list(blocks_ptrs) + [0] * (15 - len(blocks_ptrs))
+        struct.pack_into('<15I', img, off + 40, *padded[:15])
+
+    def pack_dir(entries):
+        buf = bytearray()
+        for idx, (ino, ftype, name) in enumerate(entries):
+            raw_name = name.encode('ascii')
+            rec_len = (8 + len(raw_name) + 3) & ~3
+            if idx == len(entries) - 1:
+                rec_len = bsize - len(buf)
+            buf += struct.pack('<IHBB', ino, rec_len, len(raw_name), ftype)
+            buf += raw_name + bytes(rec_len - 8 - len(raw_name))
+        assert len(buf) == bsize
+        return bytes(buf)
+
+    # Block 20: root dir ('/' -> inode 2), Block 21: '/lib' dir (inode 12)
+    img[20 * bsize:21 * bsize] = pack_dir([(2, 2, '.'), (2, 2, '..'), (12, 2, 'lib')])
+    write_inode(2, mode=0o040755, size=bsize, links=3, blocks_ptrs=[20])
+
+    lib_entries = [(12, 2, '.'), (2, 2, '..')]
+    next_blk = 22
+    meta = {}
+    for idx, spec in enumerate(files_spec):
+        ino = 13 + idx
+        name = spec['name']
+        data = spec['data']
+        mode = spec.get('mode', 0o100755)
+        links = spec.get('links', 1)
+        sparse_idx = spec.get('sparse_block')
+        needed = (len(data) + bsize - 1) // bsize
+        data_blks = []
+        for logical in range(needed):
+            if sparse_idx is not None and logical == sparse_idx:
+                data_blks.append(0)
+                continue
+            blk = next_blk
+            next_blk += 1
+            chunk = data[logical * bsize:(logical + 1) * bsize]
+            img[blk * bsize:blk * bsize + len(chunk)] = chunk
+            if len(chunk) < bsize:
+                # Non-zero slack sentinel past EOF to verify in-place overwrite stays strictly within size
+                img[blk * bsize + len(chunk):(blk + 1) * bsize] = b'\x5a' * (bsize - len(chunk))
+            data_blks.append(blk)
+        ptrs = [0] * 15
+        for i in range(min(12, len(data_blks))):
+            ptrs[i] = data_blks[i]
+        indirect_blk = None
+        if len(data_blks) > 12:
+            indirect_blk = next_blk
+            next_blk += 1
+            for j, blk in enumerate(data_blks[12:]):
+                struct.pack_into('<I', img, indirect_blk * bsize + j * 4, blk)
+            ptrs[12] = indirect_blk
+        write_inode(ino, mode=mode, size=len(data), links=links, blocks_ptrs=ptrs)
+        lib_entries.append((ino, 1, name))
+        meta['/lib/' + name] = dict(ino=ino, blocks=data_blks, indirect=indirect_blk, size=len(data), mode=mode & 0o7777)
+
+    img[21 * bsize:22 * bsize] = pack_dir(lib_entries)
+    write_inode(12, mode=0o040755, size=bsize, links=2, blocks_ptrs=[21])
+    path.write_bytes(img)
+    return meta
+
+
+def test_edit_ext2_inplace_preserves_layout_for_same_size_regular_file_and_falls_back_safely(tmp_path):
+    import importlib.util
+    import json
+    import sys
+
+    sys.path.insert(0, str(ROOT / 'src/desktopapp/vendor'))
+    from fwtool.archive import ext2
+
+    spec = importlib.util.spec_from_file_location('test_edit_ext2_inplace_mod', ROOT / 'dev/firmware/edit_ext2.py')
+    edit_ext2 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(edit_ext2)
+
+    orig_app = bytes((i * 19 + 3) & 0xff for i in range(18 * 1024 + 333))  # 19 blocks (direct + single-indirect + partial tail)
+    new_app = bytes((i * 41 + 9) & 0xff for i in range(len(orig_app)))
+    orig_hard = b'H' * 2048
+    new_hard = b'h' * 2048
+    orig_sparse = b'S' * 1024 + b'\x00' * 1024 + b'T' * 500
+    new_sparse = b'X' * len(orig_sparse)
+    orig_resize = b'R' * 1500
+    new_resize = b'Q' * 2500
+
+    img = tmp_path / 'usr.img'
+    layout = _build_minimal_ext2(img, files_spec=[
+        dict(name='appFw.so', data=orig_app, mode=0o100755, links=1),
+        dict(name='hardlink.bin', data=orig_hard, mode=0o100644, links=2),
+        dict(name='sparse.bin', data=orig_sparse, mode=0o100644, links=1, sparse_block=1),
+        dict(name='resized.bin', data=orig_resize, mode=0o100644, links=1),
+    ])
+    orig_img_bytes = img.read_bytes()
+
+    src_app = tmp_path / 'appFw.so'
+    src_app.write_bytes(new_app)
+    src_hard = tmp_path / 'hardlink.bin'
+    src_hard.write_bytes(new_hard)
+    src_sparse = tmp_path / 'sparse.bin'
+    src_sparse.write_bytes(new_sparse)
+    src_resize = tmp_path / 'resized.bin'
+    src_resize.write_bytes(new_resize)
+
+    log_file = tmp_path / 'debugfs_calls.json'
+    log_file.write_text('[]', encoding='utf-8')
+    state_file = tmp_path / 'debugfs_state.json'
+    state_file.write_text(json.dumps({
+        p: {'kind': 'regular', 'mode': info['mode'], 'uid': 0, 'gid': 0, 'size': info['size']}
+        for p, info in layout.items()
+    }), encoding='utf-8')
+
+    fake_debugfs = tmp_path / 'fake_debugfs_rec.py'
+    fake_debugfs.write_text(
+        f'#!{sys.executable}\n'
+        'import json, sys\n'
+        f'LOG = {str(log_file)!r}\n'
+        f'STATE = {str(state_file)!r}\n'
+        'args = sys.argv[1:]\n'
+        'cmd = args[args.index("-R") + 1]\n'
+        'calls = json.loads(open(LOG).read())\n'
+        'calls.append(cmd)\n'
+        'open(LOG, "w").write(json.dumps(calls))\n'
+        'db = json.loads(open(STATE).read())\n'
+        'if cmd.startswith("stat "):\n'
+        '    p = cmd.split(\'"\')[1]\n'
+        '    if p in db:\n'
+        '        e = db[p]\n'
+        '        print(f"Inode: 13   Type: {e[\'kind\']}    Mode:  {e[\'mode\']:04o}   Flags: 0x0")\n'
+        '        print(f"User:     {e[\'uid\']}   Group:     {e[\'gid\']}   Size: {e[\'size\']}")\n'
+        'elif cmd.startswith("rm "):\n'
+        '    p = cmd.split(\'"\')[1]\n'
+        '    db.pop(p, None)\n'
+        'elif cmd.startswith("write "):\n'
+        '    parts = cmd.split(\'"\')\n'
+        '    src_path, dst_path = parts[1], parts[3]\n'
+        '    db[dst_path] = {"kind": "regular", "mode": 0o600, "uid": 501, "gid": 20, "size": len(open(src_path, "rb").read())}\n'
+        'elif cmd.startswith("set_inode_field "):\n'
+        '    p = cmd.split(\'"\')[1]\n'
+        '    tail = cmd.split(\'"\')[2].strip().split()\n'
+        '    field, val = tail[0], int(tail[1])\n'
+        '    if field == "mode": db[p]["mode"] = val & 0o7777\n'
+        '    elif field == "uid": db[p]["uid"] = val\n'
+        '    elif field == "gid": db[p]["gid"] = val\n'
+        'open(STATE, "w").write(json.dumps(db))\n',
+        encoding='utf-8',
+    )
+    fake_debugfs.chmod(0o755)
+    ok_fsck = tmp_path / 'fake_e2fsck.sh'
+    ok_fsck.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
+    ok_fsck.chmod(0o755)
+
+    plan = tmp_path / 'plan_inplace.json'
+    plan.write_text(json.dumps({
+        'image': str(img),
+        'files': {
+            '/lib/appFw.so': {'source': str(src_app), 'mode': 0o755},
+            '/lib/hardlink.bin': {'source': str(src_hard), 'mode': 0o644},
+            '/lib/sparse.bin': {'source': str(src_sparse), 'mode': 0o644},
+            '/lib/resized.bin': {'source': str(src_resize), 'mode': 0o644},
+        },
+    }), encoding='utf-8')
+
+    edit_ext2.main(plan, debugfs=fake_debugfs, e2fsck=ok_fsck)
+
+    calls = json.loads(log_file.read_text(encoding='utf-8'))
+    # /lib/appFw.so must be overwritten in-place without debugfs rm/write/set_inode_field.
+    assert not any(c.startswith(('rm ', 'write ', 'set_inode_field ')) and '/lib/appFw.so' in c for c in calls), calls
+    # Hard-linked, sparse, and resized files MUST fall back to debugfs rm + write.
+    for fallback_target in ('/lib/hardlink.bin', '/lib/sparse.bin', '/lib/resized.bin'):
+        assert any(c.startswith('rm ') and fallback_target in c for c in calls), (fallback_target, calls)
+        assert any(c.startswith('write ') and fallback_target in c for c in calls), (fallback_target, calls)
+
+    # Independent ext2 readback must read exact new /lib/appFw.so bytes, and no other bytes in img changed!
+    after_img_bytes = img.read_bytes()
+    with img.open('rb') as stream:
+        entries = {e.path: e.contents.read() for e in ext2.readExt2(stream) if e.contents is not None}
+    assert entries['/lib/appFw.so'] == new_app
+    # Every byte outside /lib/appFw.so's exact data ranges (including partial-block slack) must be untouched.
+    app_blks = layout['/lib/appFw.so']['blocks']
+    allowed_changed = set()
+    rem = len(new_app)
+    for blk in app_blks:
+        n = min(1024, rem)
+        allowed_changed.update(range(blk * 1024, blk * 1024 + n))
+        rem -= n
+    changed_offsets = {i for i, (a, b) in enumerate(zip(orig_img_bytes, after_img_bytes)) if a != b}
+    assert changed_offsets and changed_offsets.issubset(allowed_changed)
 
 
 def test_command_protect_transaction_detaches_pgrp_and_undo_deduplicates_fds(tmp_path):
