@@ -1,5 +1,10 @@
 # Changelog
 
+## Development — DISP histogram with digital level (2026-12-07)
+
+- Optional local-firmware feature (GUI checkbox, off by default; CLI `--histogram-level`): the DISP Histogram page on monitor and viewfinder also shows the digital level, using Sony's built-in Histogram&Level layout column; the DISP setting row is labelled "Histogram&Level". Eight bytes in `appFw.so`, exactly reversible, included in the factory-reset regions.
+- Offline only: byte guards, composer ownership with all other firmware features, and Unicorn runs of both official presenter lookups. No physical camera acceptance yet; the version stays 3.11.
+
 ## 3.11
 
 Fixed a known custom-look bug.
