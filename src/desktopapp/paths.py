@@ -27,16 +27,18 @@ def write_json(path, value):
         with temporary.open('x',encoding='utf-8',newline='\n') as stream:
             json.dump(value,stream,ensure_ascii=False,indent=2)
             stream.write('\n');stream.flush();os.fsync(stream.fileno())
-        for attempt in range(6):
-            try:
-                temporary.replace(path)
-                return
-            except PermissionError:
-                if attempt==5:raise
-                time.sleep(.05*2**attempt)
     except BaseException:
+        # An incomplete temporary is never evidence.
         temporary.unlink(missing_ok=True)
         raise
+    # A complete file that the host will not publish stays as unpublished evidence (#44).
+    for attempt in range(6):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:
+            if attempt==5:raise
+            time.sleep(.05*2**attempt)
 
 
 def load_settings():
