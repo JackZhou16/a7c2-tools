@@ -132,7 +132,7 @@ def test_pruning_runs_after_the_lock_and_readiness_checks_but_before_space_check
     begin=source.index('if(undo_begin(')
     assert lock<ready<remount<pruned<space<begin
     # A failed space check after the remount restores read-only mounts first.
-    assert '(custom&&space_for(2,53248,2,2))){if(!restore_mounts())rmdir(p);goto answer;}' in source
+    assert '((custom||reset_sound)&&space_for(2,custom?53248:4096,2,2))){if(!restore_mounts())rmdir(p);goto answer;}' in source
 
 
 def test_undo_create_failure_explains_the_firmware_update():

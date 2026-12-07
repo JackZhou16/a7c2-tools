@@ -2844,7 +2844,7 @@ def test_pass10_sound_v2_to_v3_upgrade_and_factory_layout_completeness(tmp_path)
 
     for at, old, _ in boot_sound.expected_windows() + list(targeted_sound.EXTRA):
         assert covered(ap_rows, at, len(old)), f'Missing AP sound window {hex(at)}'
-    for at, old, _ in voicelock.WINDOWS + voicelock.MENU_WINDOWS:
+    for at, old, _ in voicelock.WINDOWS + voicelock.WB_PRESET_WINDOWS:
         assert covered(ap_rows, at, len(old)), f'Missing AP voicelock window {hex(at)}'
     for portrait, _, delta, _ in portraitlayout.PAIRS:
         assert covered(ap_rows, portrait + delta, 4), f'Missing AP portraitlayout window {hex(portrait + delta)}'
