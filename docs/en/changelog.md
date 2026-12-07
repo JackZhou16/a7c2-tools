@@ -27,6 +27,7 @@
 - Recovery rechecks the model and version of the decoded reference before extraction. The outer DAT reader rejects incomplete or duplicate required chunks, invalid descriptor tables, and data beyond the final checksum. The firmware builder stops before replacing a sparse TAR member.
 - Firmware generation and recovery now reject truncated FDAT sections during input validation. Seeking past a section boundary can no longer read bytes from an adjacent section.
 - Recovery jobs keep the original reference they selected, even after another import. A cancelled extraction leaves the previous reference available.
+- Desktop startup (issue #94): a stale or malformed saved look job (for example a job status with `result: null`, a non-object record, or missing slot lists) no longer stops the main window from opening. The look page shows the old record as unfinished or unreadable and never retries it automatically. A malformed journal is not treated as proof that writing never began. An unreadable `desktop.json` is renamed `desktop.invalid-*.json` and kept. If the window still cannot be built, a dialog shows the reason and the path of `startup-error.log` instead of exiting silently. Offline GUI tests only; no camera access.
 
 ## 3.11
 
