@@ -335,6 +335,10 @@ the official 2.01 body bytes, a 3.10 header and the current tool signature.
 Direct Sony-signed updates require restoring original updater trust separately;
 lowering the version does not restore trust. This fix has offline transaction and
 frozen-EXE routing coverage, with no camera access or complete card-recovery test.
+Neither the version-only preparation nor a card update changes saved settings, so
+vertical display (`02cf1906`, 0 = ON, 1 = OFF) stays ON after recovery. Pre-flash
+settings therefore write the selected state both ways: an unchecked vertical box
+saves OFF, and callers that omit the key leave it untouched.
 
 The firmware page separates the custom-look capability from its default-six
 or custom-file selection. Hidden custom drafts remain editable after switching

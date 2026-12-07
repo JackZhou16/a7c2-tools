@@ -164,7 +164,7 @@ class InstallGuide(W.QWidget):
         self.trust_button.setEnabled(idle and v.trust_install_button.isEnabled())
         self.trust_restore_button.setEnabled(idle)
         self.config_button.setEnabled(idle)
-        self.config_summary.setText('本次配置：'+('FL2／FL3、'if v.config_fl23.isChecked()else'')+('竖屏显示、'if v.config_vertical.isChecked()else'')+'关闭语音指南。')
+        self.config_summary.setText('本次配置：'+('FL2／FL3、'if v.config_fl23.isChecked()else'')+('开启竖屏显示、'if v.config_vertical.isChecked()else'关闭竖屏显示、')+'关闭语音指南。')
         if self.steps.layout() is not None:self.steps.layout().invalidate()
         self.steps.updateGeometry()
         if self.layout() is not None:self.layout().invalidate()
