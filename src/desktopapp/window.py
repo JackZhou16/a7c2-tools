@@ -439,7 +439,9 @@ class Window(W.QMainWindow):
         note=W.QLabel('3. 版本准备完成并按提示重开后，将生成的 BODYDATA.DAT 放到 SD 卡根目录，'
             '在相机菜单手动更新。完成后检查菜单、拍摄与回放。\n'
             '恢复包保留官方 2.01 的机身程序、资源与包头版本，使用当前工具签名。'
-            '单独修改版本号不会恢复原厂授信。')
+            '单独修改版本号不会恢复原厂授信。\n'
+            '卡刷不会改动已保存的相机设置：之前开启的竖屏显示会保留。如需关闭，'
+            '在“首次授信”页取消勾选“启用竖屏显示”后写入功能配置。')
         note.setWordWrap(True);layout.addWidget(note)
         layout.addStretch()
         self.recovery_transport.changed.connect(self.refresh_recovery_transport)
@@ -656,7 +658,7 @@ class Window(W.QMainWindow):
         self.trust_restore_button=self.trust_restore_control(layout)
         self.config_group=W.QGroupBox('刷前写入配置');config=W.QVBoxLayout(self.config_group)
         self.config_fl23=W.QCheckBox('启用 FL2／FL3')
-        self.config_vertical=W.QCheckBox('启用竖屏显示（不增加机内开关菜单）')
+        self.config_vertical=W.QCheckBox('启用竖屏显示（不增加机内开关菜单；不勾选则写入关闭）')
         self.config_voice=W.QCheckBox('关闭语音指南及快捷触发')
         for widget in (self.config_fl23,self.config_vertical,self.config_voice):
             widget.setChecked(True);config.addWidget(widget)
@@ -705,7 +707,7 @@ class Window(W.QMainWindow):
 
     def feature_settings_args(self):
         return dict(workspace=self.work('preflash-settings'),fl23=self.config_fl23.isChecked(),
-            vertical=self.config_vertical.isChecked(),voice_cleanup=self.config_voice.isChecked())
+            vertical=bool(self.config_vertical.isChecked()),voice_cleanup=self.config_voice.isChecked())
 
     def refresh_trust_controls(self):
         original=self.settings.get('trust_install_work','');origin=Path(original)

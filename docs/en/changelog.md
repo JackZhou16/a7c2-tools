@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Issue #99: vertical display is a saved Sony setting (`02cf1906`). Version-only recovery and card updates never change saved settings, and pre-flash settings could only switch it ON; leaving the box unchecked skipped it. So it stayed ON after restoring official 2.01. Pre-flash settings now save OFF when "Enable vertical display" is unchecked, and only write when the saved or live value differs. The recovery page says how to turn it off, and the install-guide summary states ON or OFF. Callers that omit the key still leave it untouched. Offline tests only; turning it off on a camera is untested.
+
 ## 3.11
 
 Fixed a known custom-look bug.

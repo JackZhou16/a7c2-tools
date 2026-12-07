@@ -11,8 +11,10 @@ def targets(args):
     fields = {}
     if args.get('fl23'):
         fields.update({0x02cf1287: b'\x0a', 0x02cf1289: b'\x0b'})
-    if args.get('vertical'):
-        fields[0x02cf1906] = b'\0'
+    # Vertical display is a saved Sony setting: card updates and version-only
+    # recovery keep it. An explicit False saves it OFF so it can be turned back off.
+    if args.get('vertical') is not None:
+        fields[0x02cf1906] = b'\0' if args['vertical'] else b'\1'
     if args.get('voice_cleanup'):
         fields.update({0x02cf0475: b'\1', 0x02cf13c5: b'\0'})
     if not fields:
@@ -30,8 +32,8 @@ def plan(args, ap, ram, saved):
             row = records[0].get(key)
             if row is None or row.attr != attr or len(row.data) != 1:
                 raise ValueError('功能配置的原厂字段格式不符：' + hex(key))
-    if args.get('vertical'):
-        verticalpersist.field(ap, ram, True)
+    if args.get('vertical') is not None:
+        verticalpersist.field(ap, ram, bool(args['vertical']))
     if args.get('voice_cleanup'):
         voicelock.settings(ap, ram)
     devicesettings.require_save_preserves_unsaved(ram, saved, fields)
