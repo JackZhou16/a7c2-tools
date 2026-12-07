@@ -16,9 +16,13 @@ def namespace():
     return sorted((TEMP_NAMES | TEMPS | {'a7c2-preview-staged.so'}) - {'libJit.so'} - set(PROTECTED_FOREIGN))
 
 
-def require_no_foreign_state(camera):
-    """Refuse to proceed when an unresolved USB API or first-trust worker owns /tmp/jiritsu."""
+def require_no_foreign_state(camera, own=()):
+    """Refuse to proceed when an unresolved USB API or first-trust worker owns /tmp/jiritsu.
+
+    ``own`` names belong to the caller's transaction, which checks them itself.
+    """
     for name in PROTECTED_FOREIGN:
+        if name in own:continue
         if camera.read('/tmp/jiritsu/' + name, True) is not None:
             raise ValueError('相机存在未处理的 API 或公钥安装临时文件（' + name + '）；保留现场，不覆盖工作文件')
 
@@ -37,7 +41,7 @@ def supersede_temporary(camera, folder, record, keep=()):
         raise ValueError('相机执行插件仍存在，尚不能确认执行入口空闲；本次操作没有开始，请等待当前操作结束')
     if camera.read('/etc/ld.so.preload',True):
         raise ValueError('相机存在启用中的 preload，尚未覆盖临时工作文件或开始写入')
-    require_no_foreign_state(camera)
+    require_no_foreign_state(camera,set(keep))
     actual={name:camera.temp_read(name,True) for name in names}
     actual={name:raw for name,raw in actual.items() if raw is not None}
     if not actual:return 0

@@ -5,6 +5,8 @@ import types
 import pytest
 from desktopapp import trustinstall
 from looktool import devicejob, devicesession
+# Import before tests patch devicesession.Camera: CheckpointCamera subclasses it.
+from looktool import checkpointjob  # noqa: F401
 
 
 class Camera:
@@ -16,6 +18,7 @@ class Camera:
     def __exit__(self, *exc): return False
     def read(self, path, missing=False):
         if path == '/etc/ld.so.preload': return self.files.get('ld.so.preload')
+        if path.startswith('/tmp/jiritsu/'): return self.files.get(path.rsplit('/', 1)[-1])
         return b'program:' + path.encode()
     def temp_read(self, name, missing=False):
         if name not in self.files and not missing: raise FileNotFoundError(name)
@@ -81,5 +84,15 @@ def test_active_loader_or_preload_still_stops_without_cleanup(tmp_path, monkeypa
     camera = Camera(files); monkeypatch.setattr(devicesession, 'Camera', camera)
     monkeypatch.setattr(devicejob.Job, '_invoke', staticmethod(lambda *a: pytest.fail('probe must not run')))
     with pytest.raises(ValueError, match=message):
+        with trustinstall.UsbPartition().session(Job(tmp_path)): pass
+    assert camera.files == files and not (tmp_path / 'evidence').exists()
+
+
+def test_unresolved_usb_api_state_still_stops_trust_without_cleanup(tmp_path, monkeypatch):
+    # The trust session exempts only its own a7c2.trust.* files from the foreign-state guard.
+    files = {'a7c2.api.request': b'pending', 'a7c2.trust.result': b'report', 'lut-runtime-staged.so': b'old'}
+    camera = Camera(files); monkeypatch.setattr(devicesession, 'Camera', camera)
+    monkeypatch.setattr(devicejob.Job, '_invoke', staticmethod(lambda *a: pytest.fail('probe must not run')))
+    with pytest.raises(ValueError, match='a7c2.api.request'):
         with trustinstall.UsbPartition().session(Job(tmp_path)): pass
     assert camera.files == files and not (tmp_path / 'evidence').exists()
