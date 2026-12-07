@@ -584,6 +584,9 @@ sound selections/operations and native-photo support; `task` reports `idle`,
 `pending_reload`, `active` or `failed` as JSON. `active` means a new boot ID was
 observed after a verified file update, not physical image/audio acceptance.
 One small task record lives under `/setting`; interrupted writes are reported.
+Each write also keeps an undo journal there. Before a new transaction the command
+removes completed journals (ending in `COMMIT01` or `ROLLBK01`) except the newest;
+unknown, failed-rollback and malformed journals stay for review.
 
 `look SLOT NAME` reads exactly 1324 bytes from stdin: the 1215 signed native-grid
 bytes, a native-stage present byte, then 54 little-endian int16 parameters

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Issue #102: the camera command never deleted its undo journals (`/setting/a7c2-api.undo.*`), one per look or sound save, so they piled up on the small VFAT `/setting` partition. The reported case, where every later save stopped with `undo-create` before writing, matches that partition no longer accepting new journals; the diagnostics do not include the exact errno. Before a new transaction, after the lock and readiness checks, the command now removes completed journals (structurally complete, ending in `COMMIT01` or `ROLLBK01`) except the newest. Unknown-outcome, `RBFAIL01`, truncated, malformed and symlinked journals are kept. A journal whose header cannot be written is removed, because nothing was journaled yet. The desktop explains `undo-create` and keeps the code. Affected cameras need regenerated firmware; the first save after flashing it removes the old journals. Verified with a host-compiled harness and an ARM64 build; not tested on a camera.
+
 ## 3.11
 
 Fixed a known custom-look bug.

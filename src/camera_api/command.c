@@ -1,5 +1,6 @@
 /* Invocation-only fixed command; stdin contains data, never file offsets. */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -378,10 +379,11 @@ int main(int argc,char **argv) {
 #if API_FIXED_BANK
     if(is_look)journal_bytes+=FIXED_BYTES+32768;
 #endif
-    if(checked||(is_look&&icons_prepare((unsigned)slot))||
-        space_for(0,journal_bytes,2,(icon_masks||(API_FIXED_BANK&&is_look))?2:1)||
+    if(checked||(is_look&&icons_prepare((unsigned)slot))||writable(0)){rmdir(p);goto answer;}
+    undo_prune();
+    if(space_for(0,journal_bytes,2,(icon_masks||(API_FIXED_BANK&&is_look))?2:1)||
         (is_look&&space_for(2,72*name_count+icon_growth,name_count+4,0))||
-        (custom&&space_for(2,53248,2,2))||writable(0)){rmdir(p);goto answer;}
+        (custom&&space_for(2,53248,2,2))){if(!restore_mounts())rmdir(p);goto answer;}
     if(undo_begin(custom||reset_sound)){rmdir(p);goto cleanup;}
     if(save_state("running",argv[1])){rmdir(p);goto cleanup;}
     if(!is_look&&custom_audio_available&&sound_shutdown_fix(1)){result=-1;goto operation_done;}
