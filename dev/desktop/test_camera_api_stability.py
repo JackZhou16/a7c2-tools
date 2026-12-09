@@ -1943,7 +1943,7 @@ def test_command_protect_transaction_detaches_pgrp_and_undo_deduplicates_fds(tmp
         '    for (int i = 0; i < 8; i++) {\n'
         '        if (undo_record(fd, i * 4, 4)) { close(fd); return 12; }\n'
         '        unsigned char patch[4] = {0xAA, 0xBB, 0xCC, (unsigned char)i};\n'
-        '        if (transfer(fd, patch, 4, i * 4, 1)) { close(fd); return 13; }\n'
+        '        if (write_verified((unsigned)i, fd, i * 4, patch, sizeof patch)) { close(fd); return 13; }\n'
         '    }\n'
         '    int owned = 0;\n'
         '    for (unsigned i = 0; i < undo_count; i++) if (undo_rows[i].owns_fd) owned++;\n'
@@ -2378,12 +2378,15 @@ def test_pass8_startup_short_circuit_and_ssh_disconnect_and_api_hardening(tmp_pa
 
     # 2. sshupdates._password_command fails fast when channel closes without exit status.
     class DroppedChannel:
+        eof_received = False
         def __init__(self, *, fail_during_send=False):
             self.closed = fail_during_send
             self._fail_during_send = fail_during_send
         def settimeout(self, _t): pass
         def recv_ready(self): return False
         def recv_stderr_ready(self): return False
+        def recv(self, _size): pytest.fail('Disconnected channel has no output')
+        recv_stderr = recv
         def exit_status_ready(self): return False
         def send_ready(self): return True
         def send(self, _chunk):

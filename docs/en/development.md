@@ -1,5 +1,9 @@
 # Development guide
 
+## Task publication and rollback (2026-12-09)
+
+If the initial task rename reaches the camera filesystem but its directory sync fails, restore the previous task and its boot identity before releasing the lock. Preserve the lock and a rollback-failure journal when that restoration cannot be confirmed. The in-process undo table marks a row immediately before its first target write or file replacement, so a failed journal batch leaves untouched rows alone. The password SSH transport drains both output streams through EOF even after receiving an exit status. Recovery references and shared backup objects only inflate to their validated sizes.
+
 ## Follow-up stability audit (2026-12-09)
 
 An unresolved SSH look or sound write stops a new desktop write before the new workspace replaces its reference. The current camera task is an observation of shared state. Title batches keep one writable undo descriptor per file, and rollback flushes restored pointers before trimming the appended data. A failed undo row stops the remaining rollback and retains the recovery lock and journal. The Wi-Fi daemon retries listener failures after 1–32 seconds on the same address, with no scheduled wakeup while the listener is healthy. ext2 image edits check allocation before any write and read back the edited image afterward. Checkpoint publication owns its staging file exclusively, including its cleanup.

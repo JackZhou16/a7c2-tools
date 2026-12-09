@@ -11,13 +11,12 @@ import json
 from pathlib import Path
 import struct
 import uuid
-import zlib
 from . import checkpoint, checkpointworker, device_layout, devicesettings, nameworker, resources
 from . import nativebuild, photoformat, photoio, six
 from .checkpointjob import CheckpointCamera, Rollback, program_difference
 from .devicesession import invoke, modules
 from .power import require_power
-from .backupstore import write_json
+from .backupstore import inflate_exact, write_json
 
 MENU_FLAGS = (0x59892ca, 0x5989382)
 ST_ADJUSTMENTS = (0, 0, 0, 0, 0, 4, 3, 1)
@@ -106,10 +105,10 @@ def plan(current, records, mode, *, factory=None, slot=None, look=None, name=Non
                 if program=='appFw.so' and fixedlooks.present(original):original=fixedlooks.restore(original)
                 result = bytearray(original)
                 for region in spec['regions']:
-                    raw = zlib.decompress(base64.b64decode(region['zlib_base64']))
                     at, size = region['offset'], region['bytes']
-                    if len(raw) != size or not 0 <= at <= at + size <= len(result):
+                    if not 0 <= at <= at + size <= len(result):
                         raise ValueError('Invalid original reference region')
+                    raw = inflate_exact(base64.b64decode(region['zlib_base64']), size)
                     result[at:at + size] = raw
                 target[program] = bytes(result)
             else:
@@ -136,9 +135,7 @@ def plan(current, records, mode, *, factory=None, slot=None, look=None, name=Non
             for start, size in spans:
                 if regional:
                     region = next(r for r in factory['color_units'][str(key)] if r['offset'] == start and r['bytes'] == size)
-                    raw = zlib.decompress(base64.b64decode(region['zlib_base64']))
-                    if len(raw) != size:
-                        raise ValueError('Original color-region length differs')
+                    raw = inflate_exact(base64.b64decode(region['zlib_base64']), size)
                     value[start:start + size] = raw
                 else:
                     value[start:start + size] = original_records[1][key].data[start:start + size]

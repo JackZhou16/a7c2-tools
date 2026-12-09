@@ -73,6 +73,7 @@ def regions(values,*,identity=None,settings=None):
 def load_restore(path):
     path=Path(path)
     if path.is_file() and path.suffix.lower()=='.json':
+        from looktool.backupstore import inflate_exact
         value=json.loads(path.read_text(encoding='utf-8'))
         if value.get('schema')!='a7c2-factory-regions/1':raise ValueError('Invalid local recovery reference')
         expected=layout()
@@ -83,8 +84,11 @@ def load_restore(path):
         for actual,rows in pairs:
             if len(actual)!=len(rows):raise ValueError('Local recovery source layout differs')
             for row,wanted in zip(actual,rows):
-                raw=zlib.decompress(base64.b64decode(row['zlib_base64']))
-                if (row['offset'],row['bytes'])!=(wanted['offset'],wanted['bytes']) or len(raw)!=wanted['bytes'] or sha256(raw).hexdigest()!=wanted['sha256']:
+                if (row['offset'],row['bytes'])!=(wanted['offset'],wanted['bytes']):
+                    raise ValueError('Local recovery source layout differs')
+                try:raw=inflate_exact(base64.b64decode(row['zlib_base64']),wanted['bytes'])
+                except ValueError as exc:raise ValueError('Local recovery source contents differ') from exc
+                if sha256(raw).hexdigest()!=wanted['sha256']:
                     raise ValueError('Local recovery source contents differ')
         return value
     return regions(load(path))

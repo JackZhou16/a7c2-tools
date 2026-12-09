@@ -57,7 +57,21 @@ static void a7c2_trace(char kind, int fd, long long at, size_t size) {
     if (getenv("A7C2_TRACE") && !fstat(fd, &st))
         fprintf(stderr, "%c %llu %lld %zu\n", kind, (unsigned long long)st.st_ino, at, size);
 }
-static int a7c2_fsync(int fd) { if (!a7c2_fsyncs++) atexit(a7c2_report); a7c2_trace('F', fd, 0, 0); return fsync(fd); }
+static int a7c2_fsync(int fd) {
+    static int directory_syncs;
+    const char *fail = getenv("A7C2_FAIL_TASK_DIRECTORY_SYNC");
+    struct stat st;
+    if (!a7c2_fsyncs++) atexit(a7c2_report);
+    a7c2_trace('F', fd, 0, 0);
+    if (fail && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+        ++directory_syncs;
+        if (directory_syncs == 2 || (directory_syncs > 2 && !strcmp(fail, "persist"))) {
+            errno = EIO;
+            return -1;
+        }
+    }
+    return fsync(fd);
+}
 static ssize_t a7c2_pwrite(int fd, const void *data, size_t size, off_t at) {
     static int matching_writes;
     const char *fail_at = getenv("A7C2_FAIL_SECOND_WRITE_AT");
@@ -271,6 +285,43 @@ def test_rollback_leaves_fixed_root_unpublished_if_slot_restore_fails(flush_api,
     journal, = (cam / 'setting').glob('a7c2-api.undo.*')
     assert journal.read_bytes().endswith(b'RBFAIL01')
     assert (cam / 'tmp_wbshd/a7c2-resource-update.lock').is_dir()
+
+
+@pytest.mark.parametrize('previous', [None, 'pending_reload', 'active'])
+def test_running_task_sync_failure_restores_the_previous_task(flush_api, tmp_path, previous):
+    camera, run, _, _ = flush_api
+    cam = camera(tmp_path / 'cam')
+    task = cam / 'setting/a7c2-api.task'
+    old = f'{previous} 00000000-0000-0000-0000-000000000001 sound\n'
+    if previous is not None:
+        task.write_text(old, encoding='ascii')
+    before = digests(cam)
+    code, body, _ = run(cam, ['look', '3', 'New'], bytes(1324), A7C2_FAIL_TASK_DIRECTORY_SYNC='once')
+    assert code == 1 and body == dict(state='failed', error='task-sync', rollback_complete=True)
+    assert (task.read_text(encoding='ascii') if task.exists() else None) == (old if previous else None)
+    assert not (cam / 'tmp_wbshd/a7c2-resource-update.lock').exists()
+    assert digests(cam) == before
+
+
+def test_running_task_restore_sync_failure_keeps_the_recovery_lock(flush_api, tmp_path):
+    camera, run, _, _ = flush_api
+    cam = camera(tmp_path / 'cam')
+    before = digests(cam)
+    code, body, _ = run(cam, ['look', '3', 'New'], bytes(1324), A7C2_FAIL_TASK_DIRECTORY_SYNC='persist')
+    assert code == 1 and body == dict(state='failed', error='task-restore-incomplete', rollback_complete=False)
+    journal, = (cam / 'setting').glob('a7c2-api.undo.*')
+    assert journal.read_bytes().endswith(b'RBFAIL01')
+    assert (cam / 'tmp_wbshd/a7c2-resource-update.lock').is_dir()
+    assert digests(cam) == before
+
+
+def test_failed_journal_batch_never_rolls_back_untouched_titles(flush_api, tmp_path):
+    camera, run, names, _ = flush_api
+    cam = camera(tmp_path / 'cam')
+    titles = {(cam / 'usr/share/app' / name).stat().st_ino for name in names}
+    code, body, _ = run(cam, ['look', '3', 'New'], bytes(1324), A7C2_TRACE='1', A7C2_API_FAIL_WRITE='8')
+    assert code == 1 and body['rollback_complete']
+    assert not [(kind, ino) for kind, ino, _, _ in run.trace if ino in titles and kind in ('W', 'T')]
 
 
 def test_title_rollback_flushes_old_pointer_before_truncating(flush_api, tmp_path):

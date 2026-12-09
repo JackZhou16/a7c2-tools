@@ -52,7 +52,8 @@ static int transfer(int fd,void *data,size_t size,off_t at,int writing) {
 }
 #include "look_undo.h"
 static int replace_bytes(int fd,off_t at,const void *data,size_t size) {
-    return undo_record(fd,at,size)||write_verified(fd,at,data,size)?-1:0;
+    unsigned row=undo_count;
+    return undo_record(fd,at,size)||write_verified(row,fd,at,data,size)?-1:0;
 }
 static int writable(int index) {
     char p[640];path(p,sizeof(p),mounts[index]);struct statvfs s;
@@ -97,8 +98,9 @@ static int boot_id(char *id) {
     if(len<8||strcspn(id," \t")!=len)return bad("boot-id");
     return 0;
 }
-static int save_state(const char *state,const char *operation) {
-    char p[640],to[640],id[40];if(boot_id(id))return -1;
+struct task_record {char state[32],id[40],operation[32];};
+static int publish_state(const char *state,const char *id,const char *operation,int *renamed) {
+    char p[640],to[640];
     path(p,sizeof(p),"/setting/a7c2-api.task.new");path(to,sizeof(to),"/setting/a7c2-api.task");
     int fd=open(p,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC,0644);
     if(fd<0)return bad("task-write");
@@ -106,6 +108,17 @@ static int save_state(const char *state,const char *operation) {
     int ok=fprintf(f,"%s %s %s\n",state,id,operation)>=0;
     if(fflush(f)||fsync(fileno(f)))ok=0;if(fclose(f))ok=0;
     if(!ok||rename(p,to)){unlink(p);return bad("task-write");}
+    if(renamed)*renamed=1;
+    return sync_setting_dir("task-directory","task-sync");
+}
+static int save_state(const char *state,const char *operation,int *renamed) {
+    char id[40];if(boot_id(id))return -1;
+    return publish_state(state,id,operation,renamed);
+}
+static int restore_task(const struct task_record *previous) {
+    if(previous->state[0])return publish_state(previous->state,previous->id,previous->operation,NULL);
+    char p[640];path(p,sizeof(p),"/setting/a7c2-api.task");
+    if(unlink(p)&&errno!=ENOENT)return bad("task-unlink");
     return sync_setting_dir("task-directory","task-sync");
 }
 static int read_state(char *state,char *id,char *operation) {
@@ -136,16 +149,18 @@ static int task(void) {
     if(!strcmp(op,"look"))printf(",\"restart_method\":\"battery_removal\",\"runtime_verified\":false,\"restart_observed\":%s",restarted?"true":"false");
     puts("}");return 0;
 }
-static int ready(int look,char pending_operation[32]) {
-    char state[32],saved[40],op[32],current[40];int n=read_state(state,saved,op);if(n<0)return -1;if(!n)return 0;
-    if(!strcmp(state,"running")||!strcmp(state,"failed"))return bad("previous-result-unknown");if(boot_id(current))return -1;
-    if(!strcmp(state,"pending_reload")&&!strcmp(saved,current)){
+static int ready(int look,char pending_operation[32],struct task_record *previous) {
+    char current[40];
+    int n=read_state(previous->state,previous->id,previous->operation);if(n<=0)return n;
+    if(!strcmp(previous->state,"running")||!strcmp(previous->state,"failed"))return bad("previous-result-unknown");
+    if(boot_id(current))return -1;
+    if(!strcmp(previous->state,"pending_reload")&&!strcmp(previous->id,current)){
         if(!look)return bad("pending-reload");
-        strcpy(pending_operation,op);
+        strcpy(pending_operation,previous->operation);
     }
     return 0;
 }
-struct name_edit {int fd;off_t end,index;size_t size;unsigned char record[72],pointer[2];};
+struct name_edit {int fd;unsigned undo_first;off_t end,index;size_t size;unsigned char record[72],pointer[2];};
 /* With an edit, the file stays open for names_publish(); otherwise it only validates. */
 static int name_file(const char *filename,int slot,const char *name,struct name_edit *edit) {
     int writing=edit!=NULL;
@@ -194,12 +209,16 @@ static int names_publish(int slot,const char *name) {
         if(close(edit->fd)&&!failed)failed=bad("write");
         if(failed)goto done;
         /* Reuse the journal's writable descriptor through publication. */
+        edit->undo_first=first;
         edit->fd=undo_rows[first].fd;
     }
     if(undo_sync())goto done;
-    for(unsigned i=0;i<name_count;i++)if(edits[i].fd>=0&&
-        (write_verified(edits[i].fd,edits[i].end,edits[i].record,edits[i].size)||
-         write_verified(edits[i].fd,edits[i].index,edits[i].pointer,2)))goto done;
+    for(unsigned i=0;i<name_count;i++){
+        const struct name_edit *edit=&edits[i];
+        if(edit->fd>=0&&
+           (write_verified(edit->undo_first,edit->fd,edit->end,edit->record,edit->size)||
+            write_verified(edit->undo_first+1,edit->fd,edit->index,edit->pointer,2)))goto done;
+    }
     result=0;
 done:free(edits);return result;
 }
@@ -440,6 +459,7 @@ int main(int argc,char **argv) {
     char p[640];path(p,sizeof(p),"/tmp_wbshd/a7c2-resource-update.lock");
     if(mkdir(p,0700)){bad("busy");goto answer;}
     char pending_operation[32]={0};
+    struct task_record previous={0};
 #define CHECK_FILE(file,bytes,rows) check_file(file,bytes,rows,sizeof(rows)/sizeof(rows[0]))
     int checked=is_look?(CHECK_FILE("/cp/cpapp-b.bin",cp_file_size,look_cp_guards)||CHECK_FILE("/usr/lib/appFw.so",ap_file_size,look_ap_guards)):
         (CHECK_FILE("/cp/cpapp-b.bin",cp_file_size,sound_cp_guards)||CHECK_FILE("/usr/lib/appFw.so",ap_file_size,sound_ap_guards));
@@ -448,7 +468,7 @@ int main(int argc,char **argv) {
     if(!checked&&custom)checked=CHECK_FILE("/usr/lib/appFw.so",ap_file_size,custom_ap_guards);
     if(!checked&&!is_look&&custom_audio_available)checked=sound_shutdown_fix(0);
     if(!checked&&(custom||reset_sound))checked=audio_config(rows);
-    if(!checked)checked=ready(is_look,pending_operation);
+    if(!checked)checked=ready(is_look,pending_operation,&previous);
 #if API_FIXED_BANK
     if(!checked&&is_look)checked=fixed_prepare(slot,data,size);
 #endif
@@ -467,7 +487,15 @@ int main(int argc,char **argv) {
         ((custom||reset_sound)&&space_for(2,custom?53248:4096,2,2))||writable(0)){rmdir(p);goto answer;}
     int pre_write=0;
     if(undo_begin(custom||reset_sound)){pre_write=1;goto cleanup;}
-    if(save_state("running",argv[1])){const char *saved=error;if(undo_active&&!undo_mark("ROLLBK01"))undo_rolled_back=1;error=saved;pre_write=1;goto cleanup;}
+    int task_renamed=0;
+    if(save_state("running",argv[1],&task_renamed)){
+        const char *saved=error;
+        if(task_renamed&&restore_task(&previous)){
+            undo_mark("RBFAIL01");error="task-restore-incomplete";goto cleanup;
+        }
+        if(!undo_mark("ROLLBK01"))undo_rolled_back=1;
+        error=saved;pre_write=1;goto cleanup;
+    }
     if(!is_look&&custom_audio_available&&sound_shutdown_fix(1)){result=-1;goto operation_done;}
     if(is_look)result=install_look(slot,argv[3],data,size);
     else if(custom){if(!install_audio(selection,data,size,rows))result=sound_switch(selection,1);}
@@ -482,11 +510,11 @@ operation_done:
 #if API_FIXED_BANK
     if(is_look){
         if(!result&&undo_active&&undo_mark("COMMIT01"))result=-1;
-        if(!result){fixed_commit_started=1;if(save_state("pending_reload",operation))result=-1;else fixed_task_done=1;}
+        if(!result){fixed_commit_started=1;if(save_state("pending_reload",operation,NULL))result=-1;else fixed_task_done=1;}
     }else
 #endif
     {
-        if(!result&&save_state("pending_reload",operation))result=-1;
+        if(!result&&save_state("pending_reload",operation,NULL))result=-1;
         if(!result&&undo_active&&undo_mark("COMMIT01"))result=-1;
     }
     if(result){
@@ -497,8 +525,8 @@ operation_done:
             const char *saved=error;int rollback=undo_active?undo_abort():0;
             int complete=undo_active&&!rollback;
             /* A clean rollback restores the earlier task's restart obligation. */
-            int state_error=complete&&pending_operation[0]?save_state("pending_reload",pending_operation):
-                save_state(complete?"rolled_back":"failed",operation);
+            int state_error=complete&&pending_operation[0]?save_state("pending_reload",pending_operation,NULL):
+                save_state(complete?"rolled_back":"failed",operation,NULL);
             if(state_error&&undo_active&&!rollback){rollback=1;undo_rolled_back=0;}
             error=rollback?"rollback-incomplete":saved;
         }

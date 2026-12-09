@@ -1,6 +1,6 @@
 /* Internal bounded undo records. Input never selects a file or an offset. */
 #define UNDO_LIMIT 256
-struct undo_row { int fd; off_t at, size; size_t count; unsigned char *before; unsigned file_id; int owns_fd, extended; };
+struct undo_row { int fd; off_t at, size; size_t count; unsigned char *before; unsigned file_id; int owns_fd, extended, attempted; };
 static struct undo_row undo_rows[UNDO_LIMIT];
 static unsigned undo_count;
 static int undo_fd=-1,undo_created,undo_active,undo_rolled_back;
@@ -84,7 +84,7 @@ static int undo_append(int fd,off_t at,size_t count) {
        (keep&&transfer(undo_fd,old,keep,journal.st_size+sizeof header,1))){
         if(owns_fd)close(copy);free(old);return bad("undo-write");
     }
-    undo_rows[undo_count++]=(struct undo_row){copy,at,file.st_size,keep,old,(unsigned)id,owns_fd,count>keep};
+    undo_rows[undo_count++]=(struct undo_row){copy,at,file.st_size,keep,old,(unsigned)id,owns_fd,count>keep,0};
 #ifdef CAMERA_API_TEST
     const char *fail=getenv("A7C2_API_FAIL_WRITE");
     if(fail&&strtoul(fail,NULL,10)==undo_count)return bad("injected-write-failure");
@@ -109,26 +109,33 @@ static int readback_bytes(int fd,off_t at,const void *data,size_t size) {
 #endif
     return 0;
 }
+/* Mark before attempting I/O, since a short write can still change the file. */
+static int write_row(unsigned row,int fd,off_t at,const void *data,size_t size) {
+    if(undo_active)undo_rows[row].attempted=1;
+    return transfer(fd,(void*)data,size,at,1)?bad("write"):0;
+}
 /* The before-image must already be journaled and flushed. */
-static int write_verified(int fd,off_t at,const void *data,size_t size) {
-    if(transfer(fd,(void*)data,size,at,1)||fsync(fd))return bad("write");
+static int write_verified(unsigned row,int fd,off_t at,const void *data,size_t size) {
+    if(write_row(row,fd,at,data,size)||fsync(fd))return bad("write");
     return readback_bytes(fd,at,data,size);
 }
 struct edit {off_t at;const void *data;size_t size;};
 /* One journal flush covers every row; each row is still durable and read
    back before the next is written, so writers keep their persistence order. */
 static int replace_ordered(int fd,const struct edit *rows,unsigned count) {
+    unsigned first=undo_count;
     for(unsigned i=0;i<count;i++)if(undo_append(fd,rows[i].at,rows[i].size))return -1;
     if(undo_sync())return -1;
-    for(unsigned i=0;i<count;i++)if(write_verified(fd,rows[i].at,rows[i].data,rows[i].size))return -1;
+    for(unsigned i=0;i<count;i++)if(write_verified(first+i,fd,rows[i].at,rows[i].data,rows[i].size))return -1;
     return 0;
 }
 /* Only for rows that no reader can observe until a later, separately
    flushed publication step: one target flush for the whole set. */
 static int replace_unpublished(int fd,const struct edit *rows,unsigned count) {
+    unsigned first=undo_count;
     for(unsigned i=0;i<count;i++)if(undo_append(fd,rows[i].at,rows[i].size))return -1;
     if(undo_sync())return -1;
-    for(unsigned i=0;i<count;i++)if(transfer(fd,(void*)rows[i].data,rows[i].size,rows[i].at,1))return bad("write");
+    for(unsigned i=0;i<count;i++)if(write_row(first+i,fd,rows[i].at,rows[i].data,rows[i].size))return -1;
     if(fsync(fd))return bad("write");
     for(unsigned i=0;i<count;i++)if(readback_bytes(fd,rows[i].at,rows[i].data,rows[i].size))return -1;
     return 0;
@@ -145,7 +152,7 @@ static int undo_snapshot_file(unsigned id) {
     uint64_t header[4]={id,UINT64_MAX,size<0?UINT64_MAX:(uint64_t)size,count};
     if(failed||fstat(undo_fd,&journal)||transfer(undo_fd,header,sizeof header,journal.st_size,1)||
         (count&&transfer(undo_fd,before,count,journal.st_size+sizeof header,1))||fsync(undo_fd)){free(before);return bad("undo-write");}
-    undo_rows[undo_count++]=(struct undo_row){-1,-1,size,count,before,id,0,0};
+    undo_rows[undo_count++]=(struct undo_row){-1,-1,size,count,before,id,0,0,0};
 #ifdef CAMERA_API_TEST
     const char *fail=getenv("A7C2_API_FAIL_WRITE");
     if(fail&&strtoul(fail,NULL,10)==undo_count)return bad("injected-write-failure");
@@ -163,6 +170,7 @@ static int undo_replace_file(unsigned id,const unsigned char *data,size_t size,i
         if(transfer(fd,check,n,(off_t)at,0)||memcmp(check,data+at,n)){bad("audio-readback");goto done;}at+=n;}
     if(close(fd)){fd=-1;bad("audio-close");goto done;}
     fd=-1;
+    if(!restoring&&undo_active)undo_rows[undo_count-1].attempted=1;
     if(rename(temporary,p)){bad("audio-rename");goto done;}
     renamed=1;
     if(undo_sync_audio())goto done;
@@ -188,6 +196,7 @@ static int undo_abort(void) {
     for(unsigned i=undo_count;i&&!failed;){
         --i;
         struct undo_row *r=&undo_rows[i];
+        if(!r->attempted)continue;
         if(r->at<0){
             char p[640];if(undo_file_path(r->file_id,p,sizeof p))failed=1;
             else if(r->size<0){if(unlink(p)&&errno!=ENOENT)failed=1;if(undo_sync_audio())failed=1;}
