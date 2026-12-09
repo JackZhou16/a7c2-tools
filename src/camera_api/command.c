@@ -181,20 +181,27 @@ done:if(close(fd)&&writing&&!result)result=bad("write");return result;
 /* Journal every title row with one flush. Each file still gets its record
    durable before the pointer that references it. */
 static int names_publish(int slot,const char *name) {
+    if(!undo_active)return bad("undo-inactive");
     struct name_edit *edits=calloc(name_count?name_count:1,sizeof *edits);int result=-1;
     if(!edits)return bad("memory");
-    for(unsigned i=0;i<name_count;i++)edits[i].fd=-1;
-    for(unsigned i=0;i<name_count;i++)if(name_file(name_files[i],slot,name,&edits[i]))goto done;
-    for(unsigned i=0;i<name_count;i++)if(edits[i].fd>=0&&
-        (undo_append(edits[i].fd,edits[i].end,edits[i].size)||undo_append(edits[i].fd,edits[i].index,2)))goto done;
+    for(unsigned i=0;i<name_count;i++){
+        struct name_edit *edit=&edits[i];
+        edit->fd=-1;
+        if(name_file(name_files[i],slot,name,edit))goto done;
+        if(edit->fd<0)continue;
+        unsigned first=undo_count;
+        int failed=undo_append(edit->fd,edit->end,edit->size)||undo_append(edit->fd,edit->index,2);
+        if(close(edit->fd)&&!failed)failed=bad("write");
+        if(failed)goto done;
+        /* Reuse the journal's writable descriptor through publication. */
+        edit->fd=undo_rows[first].fd;
+    }
     if(undo_sync())goto done;
     for(unsigned i=0;i<name_count;i++)if(edits[i].fd>=0&&
         (write_verified(edits[i].fd,edits[i].end,edits[i].record,edits[i].size)||
          write_verified(edits[i].fd,edits[i].index,edits[i].pointer,2)))goto done;
     result=0;
-done:
-    for(unsigned i=0;i<name_count;i++)if(edits[i].fd>=0&&close(edits[i].fd)&&!result)result=bad("write");
-    free(edits);return result;
+done:free(edits);return result;
 }
 static int cp_open(void){char p[640];path(p,sizeof(p),"/cp/cpapp-b.bin");return open(p,O_RDWR|O_NOFOLLOW|O_CLOEXEC);}
 #include "full_look.h"
@@ -451,6 +458,8 @@ int main(int argc,char **argv) {
     if(is_look)journal_bytes+=FIXED_BYTES+32768;
 #elif API_FULL_NATIVE
     if(is_look)journal_bytes+=F_CAPACITY+8192;
+#else
+    if(is_look)journal_bytes+=1215+108+66*name_count;
 #endif
     if(checked||(is_look&&icons_prepare((unsigned)slot))||
         space_for(0,journal_bytes,2,(icon_masks||(API_FIXED_BANK&&is_look))?2:1)||

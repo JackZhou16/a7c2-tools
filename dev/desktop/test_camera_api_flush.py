@@ -59,9 +59,22 @@ static void a7c2_trace(char kind, int fd, long long at, size_t size) {
 }
 static int a7c2_fsync(int fd) { if (!a7c2_fsyncs++) atexit(a7c2_report); a7c2_trace('F', fd, 0, 0); return fsync(fd); }
 static ssize_t a7c2_pwrite(int fd, const void *data, size_t size, off_t at) {
-    a7c2_trace('W', fd, (long long)at, size); return pwrite(fd, data, size, at); }
+    static int matching_writes;
+    const char *fail_at = getenv("A7C2_FAIL_SECOND_WRITE_AT");
+    a7c2_trace('W', fd, (long long)at, size);
+    if (fail_at && at == strtoll(fail_at, NULL, 10) && ++matching_writes == 2) {
+        errno = EIO;
+        return -1;
+    }
+    return pwrite(fd, data, size, at);
+}
+static int a7c2_ftruncate(int fd, off_t size) {
+    a7c2_trace('T', fd, (long long)size, 0);
+    return ftruncate(fd, size);
+}
 #define fsync(fd) a7c2_fsync(fd)
 #define pwrite(fd, data, size, at) a7c2_pwrite((fd), (data), (size), (at))
+#define ftruncate(fd, size) a7c2_ftruncate((fd), (size))
 #define API_FULL_NATIVE 1
 #define API_FIXED_BANK 1
 #define API_MENU_ICONS 0
@@ -175,13 +188,16 @@ def flush_api(tmp_path_factory):
                                                               encoding='ascii')
         return path
 
-    def run(path, args, data=b'', **extra):
-        done = subprocess.run([str(binary), *args], input=data, capture_output=True, timeout=30,
+    def run(path, args, data=b'', *, fd_limit=None, **extra):
+        command = [str(binary), *args]
+        if fd_limit is not None:
+            command = ['/bin/sh', '-c', 'ulimit -n "$1" || exit; shift; exec "$@"', 'sh', str(fd_limit), *command]
+        done = subprocess.run(command, input=data, capture_output=True, timeout=30,
                               env=dict(os.environ, A7C2_TEST_ROOT=str(path.resolve()), **extra))
         lines = done.stderr.decode().splitlines()
         flushes = [int(line.split()[1]) for line in lines if line.startswith('FSYNCS')]
         run.trace = [(kind, int(ino), int(at), int(size)) for kind, ino, at, size in
-                     (line.split() for line in lines if line[:2] in ('W ', 'F '))]
+                     (line.split() for line in lines if line[:2] in ('W ', 'F ', 'T '))]
         return done.returncode, json.loads(done.stdout), flushes[0] if flushes else 0
 
     return camera, run, names, image
@@ -221,6 +237,15 @@ def test_sound_switch_keeps_ordered_rows_with_one_journal_flush(flush_api, tmp_p
     assert flushes == 12, flushes  # previously 15: four rows each flushed the journal
 
 
+def test_title_batch_reuses_undo_descriptors(flush_api, tmp_path):
+    camera, run, names, _ = flush_api
+    cam = camera(tmp_path / 'cam')
+    code, body, _ = run(cam, ['look', '2', 'Limited'], bytes(1324), fd_limit=NAMES + 8)
+    assert code == 0 and body['state'] == 'pending_reload', body
+    for name in names:
+        assert read_title((cam / 'usr/share/app' / name).read_bytes(), LABELS[1]) == 'Limited'
+
+
 @pytest.mark.parametrize('fail_at', [1, 3, 5, 2 * NAMES + 4])
 def test_batched_journal_rolls_back_every_file(flush_api, tmp_path, fail_at):
     camera, run, _, _ = flush_api
@@ -230,6 +255,35 @@ def test_batched_journal_rolls_back_every_file(flush_api, tmp_path, fail_at):
     assert code == 1
     assert body == dict(state='failed', error='injected-write-failure', rollback_complete=True)
     assert digests(cam) == before
+
+
+def test_rollback_leaves_fixed_root_unpublished_if_slot_restore_fails(flush_api, tmp_path):
+    camera, run, _, _ = flush_api
+    cam = camera(tmp_path / 'cam')
+    slot_offset = FIXED_SOURCE + 0x2000 + 2 * 0x3100
+    code, body, _ = run(cam, ['look', '3', 'New'], bytes(1324),
+                        A7C2_API_FAIL_WRITE=str(2 * NAMES + 5),
+                        A7C2_FAIL_SECOND_WRITE_AT=str(slot_offset))
+    assert code == 1 and body == dict(state='failed', error='rollback-incomplete', rollback_complete=False)
+    with (cam / 'cp/cpapp-b.bin').open('rb') as cp:
+        cp.seek(FIXED_ROOT)
+        assert cp.read(4) == bytes(4)
+    journal, = (cam / 'setting').glob('a7c2-api.undo.*')
+    assert journal.read_bytes().endswith(b'RBFAIL01')
+    assert (cam / 'tmp_wbshd/a7c2-resource-update.lock').is_dir()
+
+
+def test_title_rollback_flushes_old_pointer_before_truncating(flush_api, tmp_path):
+    camera, run, names, _ = flush_api
+    cam = camera(tmp_path / 'cam')
+    code, body, _ = run(cam, ['look', '3', 'New'], bytes(1324), A7C2_TRACE='1',
+                        A7C2_API_FAIL_WRITE=str(2 * NAMES + 5))
+    assert code == 1 and body['rollback_complete']
+    for name in names:
+        title = cam / 'usr/share/app' / name
+        assert title.read_bytes() == title_file('ST')
+        kinds = [kind for kind, ino, _, _ in run.trace if ino == title.stat().st_ino]
+        assert kinds == ['W', 'F', 'W', 'F', 'W', 'F', 'T', 'F']
 
 
 def test_target_writes_follow_a_durable_journal_and_keep_title_order(flush_api, tmp_path):

@@ -8,8 +8,8 @@ import struct
 import subprocess
 import sys
 
-_EXT2_INCOMPAT_UNSUPPORTED = 0x0001 | 0x0040 | 0x0080 | 0x8000 | 0x10000
-_EXT2_RO_COMPAT_UNSUPPORTED = 0x0400
+_EXT2_INCOMPAT_SUPPORTED = 0x0002  # FILETYPE
+_EXT2_RO_COMPAT_SUPPORTED = 0x0001 | 0x0002 | 0x0004  # sparse super, large file, indexed dirs
 _EXT2_DIR_UNSUPPORTED_FLAGS = 0x00000004 | 0x00000200 | 0x00080000 | 0x10000000
 _EXT2_FILE_UNSUPPORTED_FLAGS = 0x00000004 | 0x00000010 | 0x00000020 | 0x00000200 | 0x00080000 | 0x10000000
 
@@ -40,7 +40,7 @@ def _try_inplace_replace(image,target,source,expected_size,expected_mode):
         if first_data_block!=(1 if bsize==1024 else 0):return False
         if inodes_count<2 or blocks_count<=first_data_block+1 or not blocks_per_group or not inodes_per_group:return False
         if blocks_count*bsize>image_size or inode_size<128:return False
-        if (incompat&_EXT2_INCOMPAT_UNSUPPORTED) or (ro_compat&_EXT2_RO_COMPAT_UNSUPPORTED):return False
+        if incompat&~_EXT2_INCOMPAT_SUPPORTED or ro_compat&~_EXT2_RO_COMPAT_SUPPORTED:return False
         gdt_offset=max(bsize,2048)
         num_groups=(blocks_count-first_data_block+blocks_per_group-1)//blocks_per_group
         if num_groups<=0 or gdt_offset+num_groups*32>image_size:return False
@@ -208,6 +208,18 @@ def main(plan_path=None,*,debugfs='debugfs',e2fsck='e2fsck'):
     image=Path(plan['image']).resolve()
     if not image.is_file() or image.suffix!='.img' or str(image).startswith('/dev/'):
         raise ValueError('Explicit regular .img file required')
+    def check_filesystem(label):
+        checked=subprocess.run([str(e2fsck),'-fn',tool_path(image)],capture_output=True,text=True,
+                               encoding='utf-8',errors='replace',
+                               env=dict(os.environ,LANG='C.UTF-8',LC_ALL='C.UTF-8'),
+                               creationflags=0x08000000 if os.name=='nt' else 0,timeout=120)
+        print(checked.stdout+checked.stderr,flush=True)
+        if checked.returncode:
+            raise ValueError(label+' image failed read-only filesystem check')
+
+    # A block can pass the local inode checks and still belong to another file.
+    # Validate the source allocation before using a writable tool on the copy.
+    check_filesystem('Source')
     def command(text,write=False,*,allow_errors=False):
         # Windows command-line quoting must not reinterpret debugfs's own quoted paths.
         arguments=([str(debugfs),*(['-w'] if write else []),tool_path(image)] if os.name=='nt'
@@ -282,12 +294,7 @@ def main(plan_path=None,*,debugfs='debugfs',e2fsck='e2fsck'):
         verified=stat_entry(target)
         if verified is None or verified['kind']!='regular' or (verified['size'],verified['mode'],verified['uid'],verified['gid'])!=(expected_size,mode,user,group):
             raise ValueError('Edited ext2 file metadata verification failed: '+target)
-    checked=subprocess.run([str(e2fsck),'-fn',tool_path(image)],capture_output=True,text=True,
-                           encoding='utf-8',errors='replace',
-                           env=dict(os.environ,LANG='C.UTF-8',LC_ALL='C.UTF-8'),
-                           creationflags=0x08000000 if os.name=='nt' else 0,timeout=120)
-    print(checked.stdout+checked.stderr,flush=True)
-    if checked.returncode:raise ValueError('Edited image failed read-only filesystem check')
+    check_filesystem('Edited')
 
 
 if __name__=='__main__':main()

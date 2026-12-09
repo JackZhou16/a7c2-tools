@@ -1,6 +1,6 @@
 /* Internal bounded undo records. Input never selects a file or an offset. */
 #define UNDO_LIMIT 256
-struct undo_row { int fd; off_t at, size; size_t count; unsigned char *before; unsigned file_id; int owns_fd; };
+struct undo_row { int fd; off_t at, size; size_t count; unsigned char *before; unsigned file_id; int owns_fd, extended; };
 static struct undo_row undo_rows[UNDO_LIMIT];
 static unsigned undo_count;
 static int undo_fd=-1,undo_created,undo_active,undo_rolled_back;
@@ -84,7 +84,7 @@ static int undo_append(int fd,off_t at,size_t count) {
        (keep&&transfer(undo_fd,old,keep,journal.st_size+sizeof header,1))){
         if(owns_fd)close(copy);free(old);return bad("undo-write");
     }
-    undo_rows[undo_count++]=(struct undo_row){copy,at,file.st_size,keep,old,(unsigned)id,owns_fd};
+    undo_rows[undo_count++]=(struct undo_row){copy,at,file.st_size,keep,old,(unsigned)id,owns_fd,count>keep};
 #ifdef CAMERA_API_TEST
     const char *fail=getenv("A7C2_API_FAIL_WRITE");
     if(fail&&strtoul(fail,NULL,10)==undo_count)return bad("injected-write-failure");
@@ -145,7 +145,7 @@ static int undo_snapshot_file(unsigned id) {
     uint64_t header[4]={id,UINT64_MAX,size<0?UINT64_MAX:(uint64_t)size,count};
     if(failed||fstat(undo_fd,&journal)||transfer(undo_fd,header,sizeof header,journal.st_size,1)||
         (count&&transfer(undo_fd,before,count,journal.st_size+sizeof header,1))||fsync(undo_fd)){free(before);return bad("undo-write");}
-    undo_rows[undo_count++]=(struct undo_row){-1,-1,size,count,before,id,0};
+    undo_rows[undo_count++]=(struct undo_row){-1,-1,size,count,before,id,0,0};
 #ifdef CAMERA_API_TEST
     const char *fail=getenv("A7C2_API_FAIL_WRITE");
     if(fail&&strtoul(fail,NULL,10)==undo_count)return bad("injected-write-failure");
@@ -183,24 +183,37 @@ static int undo_mark(const char *marker) {
 
 static int undo_abort(void) {
     int failed=0;
-    for(unsigned i=undo_count;i;i--){
-        struct undo_row *r=&undo_rows[i-1];
+    /* A later row can disarm a pointer to an earlier row's data. Finish
+       restoring and verifying it before truncating or re-publishing data. */
+    for(unsigned i=undo_count;i&&!failed;){
+        --i;
+        struct undo_row *r=&undo_rows[i];
         if(r->at<0){
             char p[640];if(undo_file_path(r->file_id,p,sizeof p))failed=1;
             else if(r->size<0){if(unlink(p)&&errno!=ENOENT)failed=1;if(undo_sync_audio())failed=1;}
             else if(undo_replace_file(r->file_id,r->before,r->count,1))failed=1;
             continue;
         }
-        int tr=0;
-        if(r->count&&transfer(r->fd,r->before,r->count,r->at,1))failed=1;
-        else {do{tr=ftruncate(r->fd,r->size);}while(tr&&errno==EINTR);if(tr||fsync(r->fd))failed=1;}
+        struct stat s;
+        if(fstat(r->fd,&s)){failed=1;break;}
+        off_t size=r->extended?r->size:s.st_size;
+        if(s.st_size<r->size||(r->count&&transfer(r->fd,r->before,r->count,r->at,1))){
+            failed=1;break;
+        }
+        /* Batched pointer rows were captured before the file grew. Only
+           the row that appended bytes may remove that tail on rollback. */
+        if(r->extended&&s.st_size!=size){
+            int tr;do{tr=ftruncate(r->fd,size);}while(tr&&errno==EINTR);
+            if(tr){failed=1;break;}
+        }
+        if(fsync(r->fd)){failed=1;break;}
         unsigned char check[1024];
         for(size_t at=0;at<r->count&&!failed;){
             size_t n=r->count-at;if(n>sizeof check)n=sizeof check;
             if(transfer(r->fd,check,n,r->at+(off_t)at,0)||memcmp(check,r->before+at,n))failed=1;
             at+=n;
         }
-        struct stat s;if(fstat(r->fd,&s)||s.st_size!=r->size)failed=1;
+        if(fstat(r->fd,&s)||s.st_size!=size)failed=1;
     }
     if(undo_mark(failed?"RBFAIL01":"ROLLBK01"))failed=1;
     undo_rolled_back=!failed;

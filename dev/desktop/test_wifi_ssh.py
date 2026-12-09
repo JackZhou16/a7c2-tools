@@ -26,6 +26,14 @@ def wifi_harness(tmp_path_factory):
 
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
+    if (!strcmp(argv[1], "restart-backoff")) {
+        int delay = RETRY_INITIAL_MS;
+        int64_t now = 10000;
+        for (int expected = RETRY_INITIAL_MS; expected < RETRY_MAX_MS; expected *= 2)
+            if (retry_listener(now, &delay) != now + expected) return 5;
+        if (retry_listener(now, &delay) != now + RETRY_MAX_MS) return 6;
+        return retry_listener(now, &delay) == now + RETRY_MAX_MS ? 0 : 7;
+    }
     int detached = !strcmp(argv[1], "detached-transaction");
     if (!strcmp(argv[1], "leader-exits") || !strcmp(argv[1], "stop-leader-first") || detached) {
         int ready[2], lifetime[2];
@@ -331,6 +339,11 @@ def test_detach_daemon_closes_inherited_fds_and_chdirs_root(tmp_path):
 def test_boot_script_sets_idle_timeout_without_keepalives():
     assert '-K 0 -I 300' in sshboot.BOOT
     assert '-I 0' not in sshboot.BOOT
+
+
+def test_listener_restart_backoff_is_bounded(wifi_harness):
+    done = subprocess.run([str(wifi_harness), 'restart-backoff'], capture_output=True, timeout=5)
+    assert done.returncode == 0, done.stderr
 
 
 def test_netlink_filter_suppresses_chatter_and_catches_real_transitions(tmp_path):

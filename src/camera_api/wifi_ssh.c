@@ -52,6 +52,8 @@ struct ifaddrmsg { unsigned char ifa_family, ifa_prefixlen, ifa_flags, ifa_scope
 #ifndef STOP_STEP_MS
 #define STOP_STEP_MS 50
 #endif
+#define RETRY_INITIAL_MS 1000
+#define RETRY_MAX_MS 32000
 static volatile sig_atomic_t quitting,child_changed;
 static int wake_pipe[2]={-1,-1};
 static void wake_write(void) {
@@ -188,6 +190,11 @@ static int64_t monotonic_ms(void) {
     if(clock_gettime(CLOCK_MONOTONIC,&ts))return -1;
     return (int64_t)ts.tv_sec*1000LL+(int64_t)(ts.tv_nsec/1000000L);
 }
+static int64_t retry_listener(int64_t now,int *delay) {
+    int64_t deadline=now+*delay;
+    if(*delay<RETRY_MAX_MS)*delay*=2;
+    return deadline;
+}
 static void sleep_ms(int ms) {
     if(ms<=0)return;
     struct timespec ts={.tv_sec=ms/1000,.tv_nsec=(ms%1000)*1000000L};
@@ -260,8 +267,17 @@ int main(void) {
     sigaction(SIGCHLD,&chld_act,NULL);
     signal(SIGPIPE,SIG_IGN);
     pid_t child=0;char active[INET_ADDRSTRLEN]={0};unsigned active_ifindex=0;int needs_refresh=1;
+    int retry_delay=RETRY_INITIAL_MS;
+    int64_t retry_at=0,started_at=0;
     while(!quitting) {
-        if(child_changed){child_changed=0;drain_wake();reap_child(&child);}
+        if(child_changed){child_changed=0;drain_wake();}
+        int64_t now=monotonic_ms();
+        if(now<0)break;
+        if(reap_child(&child)){
+            if(now-started_at>=RETRY_MAX_MS)retry_delay=RETRY_INITIAL_MS;
+            retry_at=retry_listener(now,&retry_delay);
+        }
+        if(retry_at&&now>=retry_at){retry_at=0;needs_refresh=1;}
         if(needs_refresh) {
             needs_refresh=0;
             char ready[INET_ADDRSTRLEN];unsigned ready_ifindex=0;
@@ -269,31 +285,31 @@ int main(void) {
             if(strcmp(ready,active)&&stop_service(&child)) {
                 snprintf(active,sizeof(active),"%s",ready);
                 active_ifindex=active[0]?ready_ifindex:0;
-                if(active[0]&&!quitting) {
-                    sigset_t blocked,previous;sigemptyset(&blocked);
-                    sigaddset(&blocked,SIGTERM);sigaddset(&blocked,SIGINT);
-                    sigaddset(&blocked,SIGHUP);sigaddset(&blocked,SIGCHLD);
-                    sigprocmask(SIG_BLOCK,&blocked,&previous);
-                    child=fork();
-                    if(!child){
-                        signal(SIGTERM,SIG_DFL);signal(SIGINT,SIG_DFL);signal(SIGHUP,SIG_DFL);
-                        signal(SIGCHLD,SIG_DFL);signal(SIGPIPE,SIG_DFL);
-                        setpgid(0,0);close(fd);close(lock);close(wake_pipe[0]);close(wake_pipe[1]);
-                        sigprocmask(SIG_SETMASK,&previous,NULL);
-                        execl(BUSYBOX,"busybox","sh",SERVICE_ROOT "/boot.sh",active,(char*)0);_exit(127);
-                    }
-                    if(child>0)setpgid(child,child);
-                    else {child=0;active[0]=0;active_ifindex=0;}
-                    sigprocmask(SIG_SETMASK,&previous,NULL);
-                }
+                retry_at=0;retry_delay=RETRY_INITIAL_MS;
             } else if(active[0]&&!strcmp(ready,active)&&ready_ifindex) {
                 active_ifindex=ready_ifindex;
             }
         }
         if(quitting)break;
-        reap_child(&child);
+        if(active[0]&&!child&&!retry_at){
+            sigset_t blocked,previous;sigemptyset(&blocked);
+            sigaddset(&blocked,SIGTERM);sigaddset(&blocked,SIGINT);
+            sigaddset(&blocked,SIGHUP);sigaddset(&blocked,SIGCHLD);
+            if(sigprocmask(SIG_BLOCK,&blocked,&previous))break;
+            child=fork();
+            if(!child){
+                signal(SIGTERM,SIG_DFL);signal(SIGINT,SIG_DFL);signal(SIGHUP,SIG_DFL);
+                signal(SIGCHLD,SIG_DFL);signal(SIGPIPE,SIG_DFL);
+                setpgid(0,0);close(fd);close(lock);close(wake_pipe[0]);close(wake_pipe[1]);
+                sigprocmask(SIG_SETMASK,&previous,NULL);
+                execl(BUSYBOX,"busybox","sh",SERVICE_ROOT "/boot.sh",active,(char*)0);_exit(127);
+            }
+            if(child>0){setpgid(child,child);started_at=now;}
+            else {child=0;retry_at=retry_listener(now,&retry_delay);}
+            sigprocmask(SIG_SETMASK,&previous,NULL);
+        }
         struct pollfd fds[2]={{.fd=fd,.events=POLLIN},{.fd=wake_pipe[0],.events=POLLIN}};
-        int pr=poll(fds,2,-1);
+        int pr=poll(fds,2,retry_at?(int)(retry_at-now):-1);
         if(pr<0){if(errno==EINTR)continue;break;}
         if(fds[1].revents&(POLLERR|POLLHUP|POLLNVAL))break;
         if(fds[1].revents&POLLIN)drain_wake();
@@ -323,7 +339,8 @@ int main(void) {
             if(fatal)break;
             if(!needs_refresh&&drained) {
                 unsigned char peek;
-                if(recv(fd,&peek,1,MSG_DONTWAIT|MSG_PEEK)>0)needs_refresh=1;
+                ssize_t pending=recv(fd,&peek,1,MSG_DONTWAIT|MSG_PEEK);
+                if(pending>0||(pending<0&&errno==ENOBUFS))needs_refresh=1;
             }
         }
     }

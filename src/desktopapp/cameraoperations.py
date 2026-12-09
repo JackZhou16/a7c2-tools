@@ -15,6 +15,23 @@ SWITCHES={
     'sound_restore_sound':('both','reset'),'direct_sound_reset':('both','reset'),
     'direct_sound_restore':('both','reset')}
 SOUND_ACTIONS={'sound_install','sound_verify','ssh_sound_custom','ssh_sound_switch','ssh_sound_task',*SWITCHES}
+SSH_WRITES={'ssh_save_looks','ssh_sound_custom','ssh_sound_switch'}
+UNRESOLVED_PHASES={'ATTEMPTED','REPLIED','NEEDS_REVIEW'}
+
+
+def require_resolved_previous_ssh(args):
+    for key in ('previous_look_update','previous_sound_update'):
+        if not args.get(key):
+            continue
+        record=Path(args[key])/'command.private.json'
+        try:
+            previous=json.loads(record.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            continue
+        if not isinstance(previous,dict):
+            raise ValueError('相机写入记录格式错误：'+str(record))
+        if previous.get('phase') in UNRESOLVED_PHASES:
+            raise RuntimeError('上次写入结果仍待核对。请保留原记录：'+str(record))
 
 
 def look_rows(action,args):
@@ -41,6 +58,8 @@ def look_rows(action,args):
 
 
 def run(action,args,job,*,connection=None):
+    if action in SSH_WRITES:
+        require_resolved_previous_ssh(args)
     look=action in LOOK_ACTIONS
     query=action in ('sound_verify','ssh_sound_task','api_task')
     rows=look_rows(action,args) if look else []
@@ -59,7 +78,7 @@ def run(action,args,job,*,connection=None):
     output=Path(args.get('workspace')or job);output.mkdir(parents=True,exist_ok=True)
     record=output/'command.private.json'
     previous=json.loads(record.read_text(encoding='utf-8')) if record.is_file() else {}
-    had_unknown=previous.get('phase') in ('ATTEMPTED','NEEDS_REVIEW')
+    had_unknown=previous.get('phase') in UNRESOLVED_PHASES
     if connection is None:
         if action.startswith('ssh_') or args.get('_api_transport')=='ssh':
             from .sshupdates import Connection

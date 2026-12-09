@@ -187,7 +187,7 @@ int main(int argc, char **argv) {
         icon_banks[0].after = malloc(16);
         icons_close();
         icons_close();
-        undo_rows[0] = (struct undo_row){-1, -1, 0, 0, malloc(8), 0, 0};
+        undo_rows[0] = (struct undo_row){.fd=-1, .at=-1, .before=malloc(8)};
         undo_count = 1;
         undo_close();
         undo_close();
@@ -1163,6 +1163,29 @@ def test_cameraoperations_preserves_unresolved_write_during_status_checks(tmp_pa
     assert json.loads(record.read_text(encoding='utf-8')) == result
 
 
+@pytest.mark.parametrize('phase', ['ATTEMPTED', 'REPLIED', 'NEEDS_REVIEW'])
+@pytest.mark.parametrize('previous_key', ['previous_look_update', 'previous_sound_update'])
+def test_unresolved_ssh_write_blocks_new_workspace_before_connect(tmp_path, monkeypatch, phase, previous_key):
+    import json
+    from desktopapp import cameraoperations, sshupdates
+
+    prior = tmp_path / 'previous'
+    prior.mkdir()
+    record = prior / 'command.private.json'
+    original = json.dumps(dict(schema='a7c2-camera-api-job/1', phase=phase))
+    record.write_text(original, encoding='utf-8')
+
+    def no_connection(*args, **kwargs):
+        pytest.fail('Evidently unresolved SSH writes must stop before connection')
+
+    monkeypatch.setattr(sshupdates, 'Connection', no_connection)
+    for action in ('ssh_save_looks', 'ssh_sound_switch'):
+        with pytest.raises(RuntimeError, match='上次写入结果仍待核对'):
+            cameraoperations.run(action, {previous_key: str(prior), 'workspace': str(tmp_path / 'new')}, tmp_path)
+    assert record.read_text(encoding='utf-8') == original
+    assert not (tmp_path / 'new').exists()
+
+
 def test_sshupdates_remounts_ro_on_staging_error_and_rejects_abnormal_api_exit(tmp_path, monkeypatch):
     import json
     from desktopapp import sshupdates
@@ -1575,6 +1598,13 @@ def test_edit_ext2_catches_silent_debugfs_errors_and_verifies_metadata(tmp_path)
     ok_fsck = tmp_path / 'fake_e2fsck.sh'
     ok_fsck.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
     ok_fsck.chmod(0o755)
+
+    bad_fsck = tmp_path / 'bad_e2fsck.sh'
+    bad_fsck.write_text('#!/bin/sh\nexit 4\n', encoding='ascii')
+    bad_fsck.chmod(0o755)
+    with pytest.raises(ValueError, match='Source image failed'):
+        edit_ext2.main(plan, debugfs=tmp_path / 'must-not-run', e2fsck=bad_fsck)
+    assert img.read_bytes() == b'stub-ext2'
 
     with pytest.raises(ValueError, match='No space left'):
         edit_ext2.main(plan, debugfs=bad_debugfs, e2fsck=ok_fsck)
@@ -2188,6 +2218,12 @@ def test_pass7_checkpoint_atomic_copy_and_duplicate_zip_guard(tmp_path, monkeypa
     with pytest.raises(ValueError, match='duplicate'):
         checkpoint.read(dup)
 
+    oversized = tmp_path / 'oversized.zip'
+    with ZipFile(oversized, 'w', compression=ZIP_DEFLATED) as zf:
+        zf.writestr('manifest.json', b' ' * (checkpoint.MAX_MANIFEST_BYTES + 1))
+    with pytest.raises(ValueError, match='manifest size'):
+        checkpoint.read(oversized)
+
     # 2. checkpoint.write cleans up its .new temp file on error so retry succeeds cleanly.
     vals = {name: b'data' for name in checkpoint.inventory()}
     identity = {'model': 'ILCE-7CM2', 'serial_sha256': 'a' * 64}
@@ -2206,6 +2242,17 @@ def test_pass7_checkpoint_atomic_copy_and_duplicate_zip_guard(tmp_path, monkeypa
     with pytest.raises(ValueError, match='duplicate'):
         checkpoint.copy(dup, bad_dst)
     assert not bad_dst.exists() and not bad_dst.with_name(bad_dst.name + '.new').exists()
+
+    # The loser of an exclusive open must not remove another writer's stage.
+    reserved = tmp_path / 'reserved.zip'
+    stage = reserved.with_name(reserved.name + '.new')
+    stage.write_bytes(b'another writer owns this stage')
+    with pytest.raises(FileExistsError):
+        checkpoint.write(reserved, vals, identity, provenance={'type': 'test'})
+    with pytest.raises(FileExistsError):
+        checkpoint.copy(target, reserved)
+    assert stage.read_bytes() == b'another writer owns this stage'
+    assert not reserved.exists()
 
 
 def test_pass7_runtime_core_archive_wbi_cramfs_lzpt_and_helpers(tmp_path, monkeypatch):
