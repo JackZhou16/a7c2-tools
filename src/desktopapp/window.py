@@ -739,7 +739,8 @@ class Window(W.QMainWindow):
         public=Path(baseline).parent/'ssh/host-public.json' if baseline else None
         args=dict(self.common(),workspace=self.work('ssh-update'),
                     host_public=str(public) if public and public.is_file() else None,bind_ip=self.text('ssh_update_ip'),
-                    client_private=None,previous_look_update=self.settings.get('look_ssh_work'))
+                    client_private=None,previous_look_update=self.settings.get('look_ssh_work'),
+                    previous_sound_update=self.settings.get('sound_ssh_work'))
         args.update(values)
         return args
 
@@ -1118,6 +1119,15 @@ class Window(W.QMainWindow):
     def launch(self, action, arguments):
         if self.process is not None:
             return
+        from .cameraoperations import SSH_WRITES,require_resolved_previous_ssh
+        if action in SSH_WRITES:
+            arguments=dict(arguments,previous_look_update=self.settings.get('look_ssh_work'),
+                           previous_sound_update=self.settings.get('sound_ssh_work'))
+            try:
+                require_resolved_previous_ssh(arguments)
+            except (OSError,ValueError,RuntimeError) as exc:
+                W.QMessageBox.warning(self,'上次 SSH 写入需要核对',str(exc))
+                return
         if action in ('firmware_build','firmware_factory_build'):
             source=str(arguments.get('sony_firmware')or'').strip()
             if not source or not Path(source).is_file():
@@ -1191,6 +1201,7 @@ class Window(W.QMainWindow):
             arguments = dict(arguments, power_confirmed=True)
             arguments.pop('battery', None)
         if action=='ssh_save_looks':self.settings['look_ssh_work']=arguments['workspace']
+        if action in ('ssh_sound_custom','ssh_sound_switch'):self.settings['sound_ssh_work']=arguments['workspace']
         if action=='ssh_restore_version':self.settings['factory_version_work']=arguments['workspace']
         if action=='usb_restore_version':self.settings['factory_usb_version_work']=arguments['workspace']
         if action=='firmware_trust_install':

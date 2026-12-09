@@ -73,17 +73,18 @@ class Connection:
             deadline=time.monotonic()+120
             def drain():
                 progressed=False
-                while channel.recv_ready():
-                    chunk=channel.recv(65536)
-                    if not chunk:break
-                    out_buf.extend(chunk);progressed=True
-                while channel.recv_stderr_ready():
-                    chunk=channel.recv_stderr(65536)
-                    if not chunk:break
-                    err_buf.extend(chunk);progressed=True
+                for ready,receive,buffer in ((channel.recv_ready,channel.recv,out_buf),
+                                             (channel.recv_stderr_ready,channel.recv_stderr,err_buf)):
+                    while ready():
+                        if time.monotonic()>=deadline:
+                            raise TimeoutError('SSH command timed out reading camera output')
+                        chunk=receive(65536)
+                        if not chunk:break
+                        buffer.extend(chunk);progressed=True
                 return progressed
+            sent=0
             if data is not None:
-                view=memoryview(data);sent=0
+                view=memoryview(data)
                 while sent<len(view) and not channel.closed and not channel.exit_status_ready():
                     drain()
                     if time.monotonic()>=deadline:raise TimeoutError('SSH command timed out while sending input')
@@ -100,17 +101,20 @@ class Connection:
             channel.shutdown_write()
             while True:
                 progressed=drain()
-                if channel.exit_status_ready():
-                    drain()
-                    if not channel.recv_ready() and not channel.recv_stderr_ready():break
-                elif channel.closed:
-                    drain()
-                    if not channel.exit_status_ready():
+                # Exit status and EOF are separate SSH messages. Buffered
+                # stdout or stderr can still arrive after the exit status.
+                if (channel.closed or channel.eof_received) and not (channel.recv_ready() or channel.recv_stderr_ready()):
+                    if channel.exit_status_ready():
+                        code=channel.recv_exit_status()
+                        if code==-1:
+                            raise RuntimeError('SSH connection closed before camera command exited')
+                        break
+                    if channel.closed:
                         raise RuntimeError('SSH connection closed before camera command exited')
-                    break
                 if time.monotonic()>=deadline:raise TimeoutError('SSH command timed out waiting for camera response')
                 if not progressed:time.sleep(.01)
-            code=channel.recv_exit_status()
+            if not code and data is not None and sent!=len(view):
+                raise RuntimeError('SSH command exited before receiving all input')
             return subprocess.CompletedProcess([],code,bytes(out_buf),bytes(err_buf))
         finally:client.close()
 

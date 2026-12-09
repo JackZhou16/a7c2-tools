@@ -109,6 +109,43 @@ def test_usbapi_collect_cleans_up_on_valid_response(tmp_path):
     assert 'a7c2.api.stdout' in conn.camera.link.deleted
 
 
+def test_usb_task_retains_the_recovered_reply_next_to_its_own_response(tmp_path, monkeypatch):
+    import json
+    from desktopapp import cameraapi
+
+    prior=dict(state='pending_reload',undo='a7c2-api.undo.Kept01')
+    current=dict(state='active',operation='look')
+    raw=struct.pack('<q',0)
+    conn=_connection(tmp_path,{'a7c2.api.result':raw,'a7c2.api.stdout':json.dumps(prior).encode()})
+    conn.camera.read=lambda *_:None
+    conn.blob=b'fixture'
+    monkeypatch.setattr(usbapi,'_other_temp_names',lambda:[])
+
+    def write(name,value):
+        conn.camera.link.files[name]=value
+        if name=='libJit.so':
+            conn.camera.link.files.update({'a7c2.api.result':raw,'a7c2.api.stdout':json.dumps(current).encode()})
+
+    monkeypatch.setattr(conn,'_write',write)
+    assert conn.execute_api(cameraapi.COMMAND+' task')==current
+    recovered,=tmp_path.glob('recovered-response-*.private.json')
+    assert json.loads(recovered.read_text(encoding='utf-8'))==prior
+    assert json.loads((tmp_path/'last-response.private.json').read_text(encoding='utf-8'))==current
+
+
+def test_usb_keeps_camera_receipt_when_local_archive_fails(tmp_path,monkeypatch):
+    raw=struct.pack('<q',0)
+    conn=_connection(tmp_path,{'a7c2.api.result':raw,'a7c2.api.stdout':b'{"state":"pending_reload"}'})
+
+    def unavailable(*_args):
+        raise PermissionError('cannot retain USB receipt')
+
+    monkeypatch.setattr(usbapi,'write_json',unavailable)
+    with pytest.raises(PermissionError,match='cannot retain'):
+        conn._collect(raw,recovered=True)
+    assert conn.camera.link.deleted==[]
+
+
 @pytest.fixture(scope='module')
 def native_stability_harness(tmp_path_factory):
     cc = shutil.which('cc')
@@ -187,7 +224,7 @@ int main(int argc, char **argv) {
         icon_banks[0].after = malloc(16);
         icons_close();
         icons_close();
-        undo_rows[0] = (struct undo_row){-1, -1, 0, 0, malloc(8), 0, 0};
+        undo_rows[0] = (struct undo_row){.fd=-1, .at=-1, .before=malloc(8)};
         undo_count = 1;
         undo_close();
         undo_close();
@@ -1163,6 +1200,74 @@ def test_cameraoperations_preserves_unresolved_write_during_status_checks(tmp_pa
     assert json.loads(record.read_text(encoding='utf-8')) == result
 
 
+@pytest.mark.parametrize('phase', ['ATTEMPTED', 'REPLIED', 'NEEDS_REVIEW'])
+@pytest.mark.parametrize('previous_key', ['previous_look_update', 'previous_sound_update'])
+def test_unresolved_ssh_write_blocks_new_workspace_before_connect(tmp_path, monkeypatch, phase, previous_key):
+    import json
+    from desktopapp import cameraoperations, sshupdates
+
+    prior = tmp_path / 'previous'
+    prior.mkdir()
+    record = prior / 'command.private.json'
+    original = json.dumps(dict(schema='a7c2-camera-api-job/1', phase=phase))
+    record.write_text(original, encoding='utf-8')
+
+    def no_connection(*args, **kwargs):
+        pytest.fail('Evidently unresolved SSH writes must stop before connection')
+
+    monkeypatch.setattr(sshupdates, 'Connection', no_connection)
+    for action in ('ssh_save_looks', 'ssh_sound_switch'):
+        with pytest.raises(RuntimeError, match='上次写入结果仍待核对'):
+            cameraoperations.run(action, {previous_key: str(prior), 'workspace': str(tmp_path / 'new')}, tmp_path)
+    assert record.read_text(encoding='utf-8') == original
+    assert not (tmp_path / 'new').exists()
+
+
+@pytest.mark.parametrize('legacy_record',[False,True])
+def test_ssh_busy_allows_a_new_explicit_write(tmp_path,legacy_record):
+    import json
+    from desktopapp import cameraoperations
+
+    calls=[]
+    responses=[{'state':'failed','error':'busy'},{'state':'pending_reload'}]
+
+    class Channel:
+        def execute_api(self,command,data=None):
+            operation=command.split()[1]
+            calls.append(operation)
+            if operation=='info':
+                return dict(state='idle',api_protocol=2,sound_operations=['on'])
+            return responses.pop(0)
+
+    args=dict(workspace=tmp_path/'previous',selection='electronic',enabled=True)
+    with pytest.raises(RuntimeError,match='busy'):
+        cameraoperations.run('ssh_sound_switch',args,tmp_path,connection=Channel())
+    assert calls==['info','sound']
+    record=args['workspace']/'command.private.json'
+    saved=json.loads(record.read_text(encoding='utf-8'))
+    assert saved['phase']=='NOT_STARTED'
+    if legacy_record:
+        saved['phase']='NEEDS_REVIEW'
+        record.write_text(json.dumps(saved),encoding='utf-8')
+    result=cameraoperations.run('ssh_sound_switch',
+        dict(args,workspace=tmp_path/'next',previous_sound_update=args['workspace']),tmp_path,connection=Channel())
+    assert result['phase']=='AWAITING_RELOAD'
+    assert calls==['info','sound','info','sound']
+
+
+def test_ssh_busy_does_not_release_a_partially_written_batch(tmp_path):
+    import json
+    from desktopapp import cameraoperations
+
+    record=tmp_path/'command.private.json'
+    record.write_text(json.dumps(dict(phase='NEEDS_REVIEW',pending=None,partial_commits=1,results=[
+        dict(response=dict(state='pending_reload')),
+        dict(response=dict(state='failed',error='busy')),
+    ])),encoding='utf-8')
+    with pytest.raises(RuntimeError,match='仍待核对'):
+        cameraoperations.require_resolved_previous_ssh(dict(previous_look_update=tmp_path))
+
+
 def test_sshupdates_remounts_ro_on_staging_error_and_rejects_abnormal_api_exit(tmp_path, monkeypatch):
     import json
     from desktopapp import sshupdates
@@ -1489,6 +1594,7 @@ def test_fdat_block_and_filepart_bounds(monkeypatch):
 
 
 def test_devicelock_backupstore_and_imagebank_hardening(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / 'src/vertical'))
     from looktool import backupstore, devicelock
     from verticaltool import imagebank
 
@@ -1575,6 +1681,13 @@ def test_edit_ext2_catches_silent_debugfs_errors_and_verifies_metadata(tmp_path)
     ok_fsck.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
     ok_fsck.chmod(0o755)
 
+    bad_fsck = tmp_path / 'bad_e2fsck.sh'
+    bad_fsck.write_text('#!/bin/sh\nexit 4\n', encoding='ascii')
+    bad_fsck.chmod(0o755)
+    with pytest.raises(ValueError, match='Source image failed'):
+        edit_ext2.main(plan, debugfs=tmp_path / 'must-not-run', e2fsck=bad_fsck)
+    assert img.read_bytes() == b'stub-ext2'
+
     with pytest.raises(ValueError, match='No space left'):
         edit_ext2.main(plan, debugfs=bad_debugfs, e2fsck=ok_fsck)
 
@@ -1621,6 +1734,226 @@ def test_edit_ext2_catches_silent_debugfs_errors_and_verifies_metadata(tmp_path)
     assert db['/lib/a7c2-tools'] == {'kind': 'directory', 'mode': 0o755, 'uid': 0, 'gid': 0, 'size': 1024}
     assert db['/lib/a7c2-tools/ssh'] == {'kind': 'directory', 'mode': 0o755, 'uid': 0, 'gid': 0, 'size': 1024}
     assert db['/lib/a7c2-tools/ssh/wifi-ssh'] == {'kind': 'regular', 'mode': 0o755, 'uid': 0, 'gid': 0, 'size': len(b'ELF-payload')}
+
+
+def _build_minimal_ext2(path, *, files_spec):
+    """Build a valid minimal rev-1 1024-byte-block ext2 image with direct + single-indirect files.
+
+    files_spec: list of dicts with keys: name, data (bytes), mode (default 0o100755),
+                links (default 1), sparse_block (optional logical block index to zero-ptr).
+    All files are placed under /lib/<name>.
+    """
+    bsize = 1024
+    blocks_count = 256
+    inodes_count = 64
+    inode_size = 128
+    img = bytearray(blocks_count * bsize)
+    # Superblock at offset 1024 (block 1)
+    sb = 1024
+    struct.pack_into('<11I', img, sb,
+        inodes_count, blocks_count, 0, 100, 32,
+        1, 0, 0, 8192, 8192, inodes_count)
+    struct.pack_into('<H', img, sb + 56, 0xEF53)   # s_magic
+    struct.pack_into('<I', img, sb + 76, 1)        # s_rev_level = 1
+    struct.pack_into('<I', img, sb + 84, 11)       # s_first_ino
+    struct.pack_into('<H', img, sb + 88, inode_size)
+    struct.pack_into('<3I', img, sb + 92, 0x38, 0x2, 0x3)  # compat, incompat(FILETYPE), ro_compat
+    # Block group descriptor at block 2 (offset 2048): inode table at block 5 (blocks 5..12 = 8 KiB = 64*128B)
+    bgd = 2048
+    struct.pack_into('<3I', img, bgd, 3, 4, 5)
+    inode_table_off = 5 * bsize
+
+    def write_inode(ino, *, mode, size, links, blocks_ptrs, uid=0, gid=0, flags=0):
+        off = inode_table_off + (ino - 1) * inode_size
+        struct.pack_into('<HHII', img, off, mode, uid, size, 0)
+        struct.pack_into('<HH', img, off + 24, gid, links)
+        struct.pack_into('<I', img, off + 32, flags)
+        padded = list(blocks_ptrs) + [0] * (15 - len(blocks_ptrs))
+        struct.pack_into('<15I', img, off + 40, *padded[:15])
+
+    def pack_dir(entries):
+        buf = bytearray()
+        for idx, (ino, ftype, name) in enumerate(entries):
+            raw_name = name.encode('ascii')
+            rec_len = (8 + len(raw_name) + 3) & ~3
+            if idx == len(entries) - 1:
+                rec_len = bsize - len(buf)
+            buf += struct.pack('<IHBB', ino, rec_len, len(raw_name), ftype)
+            buf += raw_name + bytes(rec_len - 8 - len(raw_name))
+        assert len(buf) == bsize
+        return bytes(buf)
+
+    # Block 20: root dir ('/' -> inode 2), Block 21: '/lib' dir (inode 12)
+    img[20 * bsize:21 * bsize] = pack_dir([(2, 2, '.'), (2, 2, '..'), (12, 2, 'lib')])
+    write_inode(2, mode=0o040755, size=bsize, links=3, blocks_ptrs=[20])
+
+    lib_entries = [(12, 2, '.'), (2, 2, '..')]
+    next_blk = 22
+    meta = {}
+    for idx, spec in enumerate(files_spec):
+        ino = 13 + idx
+        name = spec['name']
+        data = spec['data']
+        mode = spec.get('mode', 0o100755)
+        links = spec.get('links', 1)
+        sparse_idx = spec.get('sparse_block')
+        needed = (len(data) + bsize - 1) // bsize
+        data_blks = []
+        for logical in range(needed):
+            if sparse_idx is not None and logical == sparse_idx:
+                data_blks.append(0)
+                continue
+            blk = next_blk
+            next_blk += 1
+            chunk = data[logical * bsize:(logical + 1) * bsize]
+            img[blk * bsize:blk * bsize + len(chunk)] = chunk
+            if len(chunk) < bsize:
+                # Non-zero slack sentinel past EOF to verify in-place overwrite stays strictly within size
+                img[blk * bsize + len(chunk):(blk + 1) * bsize] = b'\x5a' * (bsize - len(chunk))
+            data_blks.append(blk)
+        ptrs = [0] * 15
+        for i in range(min(12, len(data_blks))):
+            ptrs[i] = data_blks[i]
+        indirect_blk = None
+        if len(data_blks) > 12:
+            indirect_blk = next_blk
+            next_blk += 1
+            for j, blk in enumerate(data_blks[12:]):
+                struct.pack_into('<I', img, indirect_blk * bsize + j * 4, blk)
+            ptrs[12] = indirect_blk
+        write_inode(ino, mode=mode, size=len(data), links=links, blocks_ptrs=ptrs)
+        lib_entries.append((ino, 1, name))
+        meta['/lib/' + name] = dict(ino=ino, blocks=data_blks, indirect=indirect_blk, size=len(data), mode=mode & 0o7777)
+
+    img[21 * bsize:22 * bsize] = pack_dir(lib_entries)
+    write_inode(12, mode=0o040755, size=bsize, links=2, blocks_ptrs=[21])
+    path.write_bytes(img)
+    return meta
+
+
+def test_edit_ext2_inplace_preserves_layout_for_same_size_regular_file_and_falls_back_safely(tmp_path):
+    import importlib.util
+    import json
+    import sys
+
+    sys.path.insert(0, str(ROOT / 'src/desktopapp/vendor'))
+    from fwtool.archive import ext2
+
+    spec = importlib.util.spec_from_file_location('test_edit_ext2_inplace_mod', ROOT / 'dev/firmware/edit_ext2.py')
+    edit_ext2 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(edit_ext2)
+
+    orig_app = bytes((i * 19 + 3) & 0xff for i in range(18 * 1024 + 333))  # 19 blocks (direct + single-indirect + partial tail)
+    new_app = bytes((i * 41 + 9) & 0xff for i in range(len(orig_app)))
+    orig_hard = b'H' * 2048
+    new_hard = b'h' * 2048
+    orig_sparse = b'S' * 1024 + b'\x00' * 1024 + b'T' * 500
+    new_sparse = b'X' * len(orig_sparse)
+    orig_resize = b'R' * 1500
+    new_resize = b'Q' * 2500
+
+    img = tmp_path / 'usr.img'
+    layout = _build_minimal_ext2(img, files_spec=[
+        dict(name='appFw.so', data=orig_app, mode=0o100755, links=1),
+        dict(name='hardlink.bin', data=orig_hard, mode=0o100644, links=2),
+        dict(name='sparse.bin', data=orig_sparse, mode=0o100644, links=1, sparse_block=1),
+        dict(name='resized.bin', data=orig_resize, mode=0o100644, links=1),
+    ])
+    orig_img_bytes = img.read_bytes()
+
+    src_app = tmp_path / 'appFw.so'
+    src_app.write_bytes(new_app)
+    src_hard = tmp_path / 'hardlink.bin'
+    src_hard.write_bytes(new_hard)
+    src_sparse = tmp_path / 'sparse.bin'
+    src_sparse.write_bytes(new_sparse)
+    src_resize = tmp_path / 'resized.bin'
+    src_resize.write_bytes(new_resize)
+
+    log_file = tmp_path / 'debugfs_calls.json'
+    log_file.write_text('[]', encoding='utf-8')
+    state_file = tmp_path / 'debugfs_state.json'
+    state_file.write_text(json.dumps({
+        p: {'kind': 'regular', 'mode': info['mode'], 'uid': 0, 'gid': 0, 'size': info['size']}
+        for p, info in layout.items()
+    }), encoding='utf-8')
+
+    fake_debugfs = tmp_path / 'fake_debugfs_rec.py'
+    fake_debugfs.write_text(
+        f'#!{sys.executable}\n'
+        'import json, sys\n'
+        f'LOG = {str(log_file)!r}\n'
+        f'STATE = {str(state_file)!r}\n'
+        'args = sys.argv[1:]\n'
+        'cmd = args[args.index("-R") + 1]\n'
+        'calls = json.loads(open(LOG).read())\n'
+        'calls.append(cmd)\n'
+        'open(LOG, "w").write(json.dumps(calls))\n'
+        'db = json.loads(open(STATE).read())\n'
+        'if cmd.startswith("stat "):\n'
+        '    p = cmd.split(\'"\')[1]\n'
+        '    if p in db:\n'
+        '        e = db[p]\n'
+        '        print(f"Inode: 13   Type: {e[\'kind\']}    Mode:  {e[\'mode\']:04o}   Flags: 0x0")\n'
+        '        print(f"User:     {e[\'uid\']}   Group:     {e[\'gid\']}   Size: {e[\'size\']}")\n'
+        'elif cmd.startswith("rm "):\n'
+        '    p = cmd.split(\'"\')[1]\n'
+        '    db.pop(p, None)\n'
+        'elif cmd.startswith("write "):\n'
+        '    parts = cmd.split(\'"\')\n'
+        '    src_path, dst_path = parts[1], parts[3]\n'
+        '    db[dst_path] = {"kind": "regular", "mode": 0o600, "uid": 501, "gid": 20, "size": len(open(src_path, "rb").read())}\n'
+        'elif cmd.startswith("set_inode_field "):\n'
+        '    p = cmd.split(\'"\')[1]\n'
+        '    tail = cmd.split(\'"\')[2].strip().split()\n'
+        '    field, val = tail[0], int(tail[1])\n'
+        '    if field == "mode": db[p]["mode"] = val & 0o7777\n'
+        '    elif field == "uid": db[p]["uid"] = val\n'
+        '    elif field == "gid": db[p]["gid"] = val\n'
+        'open(STATE, "w").write(json.dumps(db))\n',
+        encoding='utf-8',
+    )
+    fake_debugfs.chmod(0o755)
+    ok_fsck = tmp_path / 'fake_e2fsck.sh'
+    ok_fsck.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
+    ok_fsck.chmod(0o755)
+
+    plan = tmp_path / 'plan_inplace.json'
+    plan.write_text(json.dumps({
+        'image': str(img),
+        'files': {
+            '/lib/appFw.so': {'source': str(src_app), 'mode': 0o755},
+            '/lib/hardlink.bin': {'source': str(src_hard), 'mode': 0o644},
+            '/lib/sparse.bin': {'source': str(src_sparse), 'mode': 0o644},
+            '/lib/resized.bin': {'source': str(src_resize), 'mode': 0o644},
+        },
+    }), encoding='utf-8')
+
+    edit_ext2.main(plan, debugfs=fake_debugfs, e2fsck=ok_fsck)
+
+    calls = json.loads(log_file.read_text(encoding='utf-8'))
+    # /lib/appFw.so must be overwritten in-place without debugfs rm/write/set_inode_field.
+    assert not any(c.startswith(('rm ', 'write ', 'set_inode_field ')) and '/lib/appFw.so' in c for c in calls), calls
+    # Hard-linked, sparse, and resized files MUST fall back to debugfs rm + write.
+    for fallback_target in ('/lib/hardlink.bin', '/lib/sparse.bin', '/lib/resized.bin'):
+        assert any(c.startswith('rm ') and fallback_target in c for c in calls), (fallback_target, calls)
+        assert any(c.startswith('write ') and fallback_target in c for c in calls), (fallback_target, calls)
+
+    # Independent ext2 readback must read exact new /lib/appFw.so bytes, and no other bytes in img changed!
+    after_img_bytes = img.read_bytes()
+    with img.open('rb') as stream:
+        entries = {e.path: e.contents.read() for e in ext2.readExt2(stream) if e.contents is not None}
+    assert entries['/lib/appFw.so'] == new_app
+    # Every byte outside /lib/appFw.so's exact data ranges (including partial-block slack) must be untouched.
+    app_blks = layout['/lib/appFw.so']['blocks']
+    allowed_changed = set()
+    rem = len(new_app)
+    for blk in app_blks:
+        n = min(1024, rem)
+        allowed_changed.update(range(blk * 1024, blk * 1024 + n))
+        rem -= n
+    changed_offsets = {i for i, (a, b) in enumerate(zip(orig_img_bytes, after_img_bytes)) if a != b}
+    assert changed_offsets and changed_offsets.issubset(allowed_changed)
 
 
 def test_command_protect_transaction_detaches_pgrp_and_undo_deduplicates_fds(tmp_path):
@@ -1692,7 +2025,7 @@ def test_command_protect_transaction_detaches_pgrp_and_undo_deduplicates_fds(tmp
         '    for (int i = 0; i < 8; i++) {\n'
         '        if (undo_record(fd, i * 4, 4)) { close(fd); return 12; }\n'
         '        unsigned char patch[4] = {0xAA, 0xBB, 0xCC, (unsigned char)i};\n'
-        '        if (transfer(fd, patch, 4, i * 4, 1)) { close(fd); return 13; }\n'
+        '        if (write_verified((unsigned)i, fd, i * 4, patch, sizeof patch)) { close(fd); return 13; }\n'
         '    }\n'
         '    int owned = 0;\n'
         '    for (unsigned i = 0; i < undo_count; i++) if (undo_rows[i].owns_fd) owned++;\n'
@@ -1967,6 +2300,12 @@ def test_pass7_checkpoint_atomic_copy_and_duplicate_zip_guard(tmp_path, monkeypa
     with pytest.raises(ValueError, match='duplicate'):
         checkpoint.read(dup)
 
+    oversized = tmp_path / 'oversized.zip'
+    with ZipFile(oversized, 'w', compression=ZIP_DEFLATED) as zf:
+        zf.writestr('manifest.json', b' ' * (checkpoint.MAX_MANIFEST_BYTES + 1))
+    with pytest.raises(ValueError, match='manifest size'):
+        checkpoint.read(oversized)
+
     # 2. checkpoint.write cleans up its .new temp file on error so retry succeeds cleanly.
     vals = {name: b'data' for name in checkpoint.inventory()}
     identity = {'model': 'ILCE-7CM2', 'serial_sha256': 'a' * 64}
@@ -1985,6 +2324,17 @@ def test_pass7_checkpoint_atomic_copy_and_duplicate_zip_guard(tmp_path, monkeypa
     with pytest.raises(ValueError, match='duplicate'):
         checkpoint.copy(dup, bad_dst)
     assert not bad_dst.exists() and not bad_dst.with_name(bad_dst.name + '.new').exists()
+
+    # The loser of an exclusive open must not remove another writer's stage.
+    reserved = tmp_path / 'reserved.zip'
+    stage = reserved.with_name(reserved.name + '.new')
+    stage.write_bytes(b'another writer owns this stage')
+    with pytest.raises(FileExistsError):
+        checkpoint.write(reserved, vals, identity, provenance={'type': 'test'})
+    with pytest.raises(FileExistsError):
+        checkpoint.copy(target, reserved)
+    assert stage.read_bytes() == b'another writer owns this stage'
+    assert not reserved.exists()
 
 
 def test_pass7_runtime_core_archive_wbi_cramfs_lzpt_and_helpers(tmp_path, monkeypatch):
@@ -2110,12 +2460,15 @@ def test_pass8_startup_short_circuit_and_ssh_disconnect_and_api_hardening(tmp_pa
 
     # 2. sshupdates._password_command fails fast when channel closes without exit status.
     class DroppedChannel:
+        eof_received = False
         def __init__(self, *, fail_during_send=False):
             self.closed = fail_during_send
             self._fail_during_send = fail_during_send
         def settimeout(self, _t): pass
         def recv_ready(self): return False
         def recv_stderr_ready(self): return False
+        def recv(self, _size): pytest.fail('Disconnected channel has no output')
+        recv_stderr = recv
         def exit_status_ready(self): return False
         def send_ready(self): return True
         def send(self, _chunk):
@@ -2828,3 +3181,257 @@ static const unsigned char sound_mechanical[] = {{0,0}};
         assert denied.returncode == 1 and json.loads(denied.stdout) == dict(state='failed', error='pending-reload')
         (cam / 'proc/sys/kernel/random/boot_id').write_text('00000000-0000-0000-0000-000000000003\n', encoding='ascii')
         subprocess.run(another_sound, env=env, check=True, capture_output=True, timeout=5)
+
+
+def test_sound_switch_canonicalizes_stock_and_legacy_cp_states(tmp_path):
+    import json
+    cc = shutil.which('cc')
+    if os.name != 'posix' or not cc:
+        pytest.skip('A POSIX host C compiler is required')
+    (tmp_path / 'sound_canon_cfg.h').write_text(r'''
+#ifdef __APPLE__
+#define st_mtim st_mtimespec
+#ifndef MS_REMOUNT
+#define MS_REMOUNT 32
+#endif
+#ifndef MS_RDONLY
+#define MS_RDONLY 1
+#endif
+#ifndef MS_NOSUID
+#define MS_NOSUID 2
+#endif
+#ifndef MS_NODEV
+#define MS_NODEV 4
+#endif
+#ifndef MS_NOEXEC
+#define MS_NOEXEC 8
+#endif
+#ifndef MS_SYNCHRONOUS
+#define MS_SYNCHRONOUS 16
+#endif
+#ifndef MS_MANDLOCK
+#define MS_MANDLOCK 64
+#endif
+#ifndef MS_NOATIME
+#define MS_NOATIME 1024
+#endif
+#ifndef MS_NODIRATIME
+#define MS_NODIRATIME 2048
+#endif
+#ifndef MS_RELATIME
+#define MS_RELATIME (1UL << 21)
+#endif
+#ifndef ST_NODEV
+#define ST_NODEV 4
+#endif
+#ifndef ST_NOEXEC
+#define ST_NOEXEC 8
+#endif
+#ifndef ST_SYNCHRONOUS
+#define ST_SYNCHRONOUS 16
+#endif
+#ifndef ST_MANDLOCK
+#define ST_MANDLOCK 64
+#endif
+#ifndef ST_NOATIME
+#define ST_NOATIME 1024
+#endif
+#ifndef ST_NODIRATIME
+#define ST_NODIRATIME 2048
+#endif
+#ifndef ST_RELATIME
+#define ST_RELATIME (1UL << 21)
+#endif
+#define mount(s, t, fs, f, d) ((void)(s), (void)(t), (void)(fs), (void)(f), (void)(d), 0)
+static ssize_t a7c2_test_readlink(const char *p, char *buf, size_t sz) {
+    int fd_num = -1;
+    if (sscanf(p, "/proc/self/fd/%d", &fd_num) == 1 && fd_num >= 0) {
+        char tmp[1024];
+        if (fcntl(fd_num, F_GETPATH, tmp) == 0) {
+            size_t n = strlen(tmp);
+            if (n > sz) n = sz;
+            memcpy(buf, tmp, n);
+            return (ssize_t)n;
+        }
+    }
+    return readlink(p, buf, sz);
+}
+#define readlink(p, b, s) a7c2_test_readlink((p), (b), (s))
+#endif
+#define API_FULL_NATIVE 0
+#define API_FIXED_BANK 0
+#define API_MENU_ICONS 0
+static const unsigned slot_mask = 63, photo_available = 0, sound_available = 1, custom_audio_available = 1;
+static const unsigned cp_file_size = 64U, ap_file_size = 64U;
+static const struct api_guard look_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard look_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard sound_cp_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard sound_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+static const struct api_guard custom_ap_guards[] = {{0, 1, (const unsigned char[]){0}}};
+struct sound_ap_edit {unsigned offset, size; const unsigned char *before, *after, *previous, *previous2;};
+static const struct sound_ap_edit sound_lifecycle_edits[] = {{0, 1, (const unsigned char[]){0}, (const unsigned char[]){0}, 0, 0}};
+static const unsigned sound_variant_offset = 16;
+static const unsigned char sound_variant_before[] = {0,0,0,0};
+static const unsigned char sound_variant_after[] = {1,0,0,0};
+static const unsigned char sound_front_before[] = {0x11, 0x22};
+static const unsigned char sound_mechanical_before[] = {0x33, 0x44};
+static const unsigned table_offset = 0, table_magic = 0, table_layout = 0;
+static const unsigned photo_mask_offset = 0, photo_params_offset = 0;
+static const unsigned label_ids[] = {0x0200ab2d,0x0200ab2c,0x0200ab2e,0x0200ab2f,0x0200ab30,0x0200ab31};
+static const char *name_files[] = {"string_english_horizontal.uxc"};
+static const unsigned name_count = 1;
+#define SOUND_GATE_SIZE 4
+static const unsigned sound_table_offset = 24, sound_gate_offset = 32, sound_front_offset = 40, sound_mechanical_offset = 44;
+/* Rows 0..3: canonical muted/mechanical/electronic/both. Rows 4..5: stock (flag 1) and legacy (flag 3). */
+static const unsigned char sound_tables[][5] = {
+    {0,0,0,0,0}, {1,1,1,1,1}, {2,2,2,2,2}, {3,3,3,3,3},
+    {9,9,9,9,9}, {9,9,9,9,9},
+};
+static const unsigned char sound_gates[][SOUND_GATE_SIZE] = {
+    {0,0,0,0}, {1,1,1,1}, {2,2,2,2}, {3,3,3,3},
+    {8,8,8,8}, {7,7,7,7},
+};
+static const unsigned sound_flags[] = {0, 1, 2, 3, 1, 3};
+static const unsigned sound_states = 6;
+static const unsigned char sound_front[] = {0xAA, 0xBB};
+static const unsigned char sound_mechanical[] = {0xCC, 0xDD};
+''', encoding='ascii')
+    binary = tmp_path / 'a7c2-api-sound-canon'
+    done = subprocess.run([
+        cc, '-std=c11', '-Wall', '-Wextra', '-Wno-unused-const-variable', '-Wno-unused-function',
+        '-I', str(tmp_path), '-I', str(ROOT / 'src/camera_api'),
+        '-DCAMERA_CONFIG="sound_canon_cfg.h"', '-DCAMERA_API_TEST=1',
+        str(ROOT / 'src/camera_api/command.c'), '-o', str(binary),
+    ], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+
+    for case_name, init_table, init_gate, init_front, init_mech, args, expect_idx in (
+        ('stock-to-canonical-mech', b'\x09'*5, b'\x08'*4, b'\x11\x22', b'\x33\x44', ['sound', 'mechanical', 'on'], 1),
+        ('legacy-to-canonical-both', b'\x09'*5, b'\x07'*4, b'\xaa\xbb', b'\xcc\xdd', ['sound', 'both', 'on'], 3),
+    ):
+        cam = tmp_path / case_name
+        for d in ('cp', 'usr/lib', 'usr/share/avsystemsound', 'setting', 'tmp_wbshd', 'proc/sys/kernel/random'):
+            (cam / d).mkdir(parents=True)
+        cp = bytearray(64)
+        cp[24:29] = init_table
+        cp[32:36] = init_gate
+        cp[40:42] = init_front
+        cp[44:46] = init_mech
+        (cam / 'cp/cpapp-b.bin').write_bytes(bytes(cp))
+        (cam / 'usr/lib/appFw.so').write_bytes(bytes(64))
+        (cam / 'proc/sys/kernel/random/boot_id').write_text('00000000-0000-0000-0000-000000000010\n', encoding='ascii')
+        env = dict(os.environ, A7C2_TEST_ROOT=str(cam.resolve()))
+
+        res = subprocess.run([str(binary)] + args, env=env, capture_output=True, text=True, timeout=5)
+        assert res.returncode == 0, f'{case_name}: {res.stdout} {res.stderr}'
+        body = json.loads(res.stdout)
+        assert body.get('state') == 'pending_reload', (case_name, body)
+        undo1 = cam / 'setting' / body['undo']
+        assert undo1.stat().st_size > 16, f'{case_name} should have recorded CP writes in undo journal'
+        after = (cam / 'cp/cpapp-b.bin').read_bytes()
+        assert after[24:29] == bytes([expect_idx]) * 5, case_name
+        assert after[32:36] == bytes([expect_idx]) * 4, case_name
+        assert after[40:42] == b'\xaa\xbb' and after[44:46] == b'\xcc\xdd', case_name
+
+        # Once canonical on a new boot, requesting the same state skips CP writes completely.
+        (cam / 'proc/sys/kernel/random/boot_id').write_text('00000000-0000-0000-0000-000000000011\n', encoding='ascii')
+        res2 = subprocess.run([str(binary)] + args, env=env, capture_output=True, text=True, timeout=5)
+        assert res2.returncode == 0, f'{case_name} repeat: {res2.stdout} {res2.stderr}'
+        body2 = json.loads(res2.stdout)
+        undo2 = cam / 'setting' / body2['undo']
+        assert undo2.stat().st_size == 16, f'{case_name} repeat should perform zero CP writes'
+        assert (cam / 'cp/cpapp-b.bin').read_bytes() == after
+
+
+def test_vectorized_fdat_decrypt_encrypt_and_chunked_file_parity(monkeypatch):
+    import io
+    from desktopapp import firmwaresign
+    from desktopapp.vendor.fwtool.io import ChunkedFile
+    from desktopapp.vendor.fwtool.sony import constants, fdat
+
+    # 1. ChunkedFile O(1) cursor reads & seek match exact reference bytes.
+    chunks = [bytes((i * 31 + j) & 0xff for j in range(137)) for i in range(60)]
+    expected = b''.join(chunks)
+
+    stream = ChunkedFile(lambda: iter(chunks))
+    out = bytearray()
+    for step in (1, 7, 136, 137, 138, 1024, 4096):
+        out.extend(stream.read(step))
+    out.extend(stream.read())
+    assert bytes(out) == expected
+    assert stream.tell() == len(expected)
+    stream.seek(0)
+    assert stream.read(len(expected)) == expected
+
+    # 2. Vectorized encrypt_stream & AesCbcCrypter.decrypt match pure-Python fallback across batch boundaries.
+    _, _, RSA, _, _ = firmwaresign.crypto()
+    rsa_key = RSA.generate(2048)
+    iv = bytes(range(16, 32))
+    batch_payload = 4096 * 1020
+    edge_sizes = (1, 1019, 1020, 1021, 2040, batch_payload - 1, batch_payload, batch_payload + 1, 2 * batch_payload + 777)
+
+    for size in edge_sizes:
+        plain = os.urandom(size)
+        vec_enc = io.BytesIO()
+        firmwaresign.encrypt_stream(io.BytesIO(plain), vec_enc, rsa_key, iv=iv)
+        vec_cipher = vec_enc.getvalue()
+
+        with monkeypatch.context() as mp:
+            mp.setattr(firmwaresign, '_np', None)
+            py_enc = io.BytesIO()
+            firmwaresign.encrypt_stream(io.BytesIO(plain), py_enc, rsa_key, iv=iv)
+            py_cipher = py_enc.getvalue()
+        assert vec_cipher == py_cipher, f'encrypt mismatch at size={size}'
+
+        crypter = fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8)
+        vec_plain = crypter.decrypt(io.BytesIO(vec_cipher)).read()
+        with monkeypatch.context() as mp:
+            mp.setattr(fdat, '_np', None)
+            py_plain = fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8).decrypt(io.BytesIO(vec_cipher)).read()
+        assert vec_plain == plain == py_plain, f'decrypt mismatch at size={size}'
+
+    # 3. Vectorized AesCbcCrypter rejects bad checksum, bad size, truncation, and missing/early end flag.
+    sample = os.urandom(20 * 1020 + 500)
+    enc_buf = io.BytesIO()
+    firmwaresign.encrypt_stream(io.BytesIO(sample), enc_buf, rsa_key, iv=iv)
+    good_cipher = enc_buf.getvalue()
+
+    # Wrong key fails fast on block 0.
+    with pytest.raises(fdat.BlockCryptException, match='Wrong checksum'):
+        fdat.AesCbcCrypter(constants.key_aes, bytes(16)).decrypt(io.BytesIO(good_cipher)).read()
+
+    # Corrupt a payload byte (past the first 16-byte AES block) in a non-zero block inside the first batch.
+    bad_mid = bytearray(good_cipher)
+    bad_mid[5 * 1024 + 40] ^= 0x01
+    with pytest.raises(fdat.BlockCryptException, match='Wrong checksum'):
+        fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8).decrypt(io.BytesIO(bytes(bad_mid))).read()
+
+    # Truncated ciphertext (non-multiple of 1024).
+    with pytest.raises(fdat.BlockCryptException, match='Invalid FDAT size'):
+        fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8).decrypt(io.BytesIO(good_cipher[:-10])).read()
+
+    # Missing terminal end flag (strip last ciphertext block, keeping IV+signature trailer).
+    no_end = good_cipher[:-0x110 - 1024] + good_cipher[-0x110:]
+    with pytest.raises(fdat.BlockCryptException, match='Wrong last block flag'):
+        fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8).decrypt(io.BytesIO(no_end)).read()
+
+    # Premature end flag & oversized payload in a mid-batch block (valid CBC + valid checksums).
+    AES, _, _, _, _ = firmwaresign.crypto()
+    def make_valid_stream(headers_and_payloads):
+        raw_blocks = bytearray()
+        for hdr, body in headers_and_payloads:
+            b = struct.pack('<H', hdr) + body + b'\xff' * (1020 - len(body))
+            csum = sum(struct.unpack('<511H', b)) & 0xffff
+            raw_blocks += struct.pack('<H', csum) + b
+        ecb = AES.new(constants.key_aes, AES.MODE_ECB)
+        cbc = AES.new(constants.key_cxd90057_k8, AES.MODE_CBC, iv)
+        enc = ecb.encrypt(bytes(raw_blocks[:512])) + cbc.encrypt(bytes(raw_blocks[512:]))
+        return enc + iv + bytes(256)
+
+    premature_end = make_valid_stream([(1020, b'a' * 1020), (1020 | 0x8000, b'b' * 1020), (500 | 0x8000, b'c' * 500)])
+    with pytest.raises(fdat.BlockCryptException, match='Wrong last block flag'):
+        fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8).decrypt(io.BytesIO(premature_end)).read()
+
+    oversized_mid = make_valid_stream([(1020, b'a' * 1020), (1021 | 0x8000, b'b' * 1020)])
+    with pytest.raises(fdat.BlockCryptException, match='Wrong block payload size'):
+        fdat.AesCbcCrypter(constants.key_aes, constants.key_cxd90057_k8).decrypt(io.BytesIO(oversized_mid)).read()

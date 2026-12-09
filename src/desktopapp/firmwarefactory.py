@@ -3,17 +3,18 @@ import os
 from pathlib import Path
 import shutil
 from .paths import write_json
-from .firmwarelocal import MODEL,decode,tools,version_bytes,finish_signing,prepare_output,finish_output
+from .firmwarelocal import MODEL,decode,tools,version_bytes,finish_signing,stage_output,finish_output
 OFFICIAL_VERSION = '2.01'
 
 
 def build(args,job):
-    out=prepare_output(args['workspace'],inputs=(args.get('sony_firmware'),args.get('signing_container'),
-        args.get('signing_private_key'),args.get('signing_public_key')))
+    inputs=(args.get('sony_firmware'),args.get('signing_container'),
+        args.get('signing_private_key'),args.get('signing_public_key'))
+    out,destination=stage_output(args['workspace'],job,inputs=inputs)
     report=dict(schema='a7c2-original-body-recovery/1',phase='PREPARING',camera_io=False,signed=False,
         card_flash_ready=False,physical_tested=False,updater_trust_restored=False,
         source=str(Path(args['sony_firmware']).resolve()),update_header_version=OFFICIAL_VERSION,
-        same_version_card_update_verified=False)
+        same_version_card_update_verified=False,workspace=str(out))
     status=out/'build.private.json';write_json(status,report)
     try:
         original=out/'original.FDAT.private.bin';decode(args['sony_firmware'],original)
@@ -37,9 +38,7 @@ def build(args,job):
             original_body_byte_exact=True,voice_audio_restored_in_candidate=True,
             note='Original body recovery candidate. Updater trust and physical restoration remain unverified.')
         finish_signing(dict(args,automatic_identity=True),candidate,out,report)
-        records=finish_output(out,report,job)
-        if records is None:write_json(status,report)
-        write_json(Path(job)/'backend-workspace.private.json',dict(workspace=str(records or out)))
+        finish_output(out,report,job,destination=destination,inputs=inputs)
         return report
     except BaseException as exc:
         report.update(phase='FAILED',error=type(exc).__name__+': '+str(exc));write_json(status,report);raise

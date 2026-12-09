@@ -24,10 +24,15 @@ static void sync_file(const char *path){
     i64 fd=op(path,0x88000);
     if(fd>=0){sc(82,fd,0,0,0,0,0);cl(fd);}
 }
+static void sync_dir(const char *path){
+    /* Linux AArch64: O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC = 0x8c000. */
+    i64 fd=op(path,0x8c000);
+    if(fd>=0){sc(82,fd,0,0,0,0,0);cl(fd);}
+}
 static void finish(i64 status){
     /* Linux AArch64: O_CLOEXEC=0x80000, O_NOFOLLOW=0x8000, O_WRONLY|O_CREAT|O_TRUNC=0x241. */
     i64 fd=op(USB_API_DIR "a7c2.api.result",0x88241);
-    if(fd>=0){write_all(fd,&status,8);sc(82,fd,0,0,0,0,0);cl(fd);}
+    if(fd>=0){write_all(fd,&status,8);sc(82,fd,0,0,0,0,0);cl(fd);sync_dir(USB_API_DIR);}
 }
 static int equal(const u8 *a,const char *b){u32 i=0;while(b[i]&&a[i]==(u8)b[i])i++;return !b[i]&&!a[i];}
 __attribute__((visibility("default"))) void USB_API_ENTRY(void){

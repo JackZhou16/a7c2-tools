@@ -15,6 +15,33 @@ SWITCHES={
     'sound_restore_sound':('both','reset'),'direct_sound_reset':('both','reset'),
     'direct_sound_restore':('both','reset')}
 SOUND_ACTIONS={'sound_install','sound_verify','ssh_sound_custom','ssh_sound_switch','ssh_sound_task',*SWITCHES}
+SSH_WRITES={'ssh_save_looks','ssh_sound_custom','ssh_sound_switch'}
+UNRESOLVED_PHASES={'ATTEMPTED','REPLIED','NEEDS_REVIEW'}
+
+
+def _rejected_before_write(state):
+    rows=state.get('results')
+    # The camera emits this exact reply when it cannot take the resource lock.
+    # A later busy reply in a partially committed batch still needs review.
+    return (state.get('phase') in ('REPLIED','NEEDS_REVIEW','NOT_STARTED')
+            and state.get('pending') is None and not state.get('partial_commits')
+            and isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict)
+            and rows[0].get('response')=={'state':'failed','error':'busy'})
+
+
+def require_resolved_previous_ssh(args):
+    for key in ('previous_look_update','previous_sound_update'):
+        if not args.get(key):
+            continue
+        record=Path(args[key])/'command.private.json'
+        try:
+            previous=json.loads(record.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            continue
+        if not isinstance(previous,dict):
+            raise ValueError('相机写入记录格式错误：'+str(record))
+        if previous.get('phase') in UNRESOLVED_PHASES and not _rejected_before_write(previous):
+            raise RuntimeError('上次写入结果仍待核对。请保留原记录：'+str(record))
 
 
 def look_rows(action,args):
@@ -41,6 +68,8 @@ def look_rows(action,args):
 
 
 def run(action,args,job,*,connection=None):
+    if action in SSH_WRITES:
+        require_resolved_previous_ssh(args)
     look=action in LOOK_ACTIONS
     query=action in ('sound_verify','ssh_sound_task','api_task')
     rows=look_rows(action,args) if look else []
@@ -59,7 +88,8 @@ def run(action,args,job,*,connection=None):
     output=Path(args.get('workspace')or job);output.mkdir(parents=True,exist_ok=True)
     record=output/'command.private.json'
     previous=json.loads(record.read_text(encoding='utf-8')) if record.is_file() else {}
-    had_unknown=previous.get('phase') in ('ATTEMPTED','NEEDS_REVIEW')
+    known_rejection=_rejected_before_write(previous)
+    had_unknown=previous.get('phase') in UNRESOLVED_PHASES and not known_rejection
     if connection is None:
         if action.startswith('ssh_') or args.get('_api_transport')=='ssh':
             from .sshupdates import Connection
@@ -73,10 +103,11 @@ def run(action,args,job,*,connection=None):
         camera_io=True,physical_tested=False,mode='install_all' if look else 'sound_update')
     if query and previous.get('schema')=='a7c2-camera-api-job/1':state.update(previous,action=action)
     with session as channel:
-        if had_unknown:
+        if had_unknown or (query and known_rejection):
             # The shared task record cannot identify a particular write attempt.
             observation=cameraapi.call(channel,'task')
-            retained=dict(previous,phase='NEEDS_REVIEW',observed_task=observation)
+            retained=dict(previous,phase='NOT_STARTED' if known_rejection else 'NEEDS_REVIEW',
+                          observed_task=observation)
             write_json(record,retained)
             if query:return retained
             raise RuntimeError('上次写入结果仍待核对，本次没有重发。')
@@ -105,7 +136,9 @@ def run(action,args,job,*,connection=None):
                 replied=state.get('phase')=='REPLIED'
                 committed=sum(1 for row in results if isinstance(row.get('response'),dict) and row['response'].get('state')=='pending_reload')
                 rolled_back=replied and committed==0 and bool(response.get('rollback_complete'))
-                state.update(phase='ROLLED_BACK' if rolled_back else 'NEEDS_REVIEW',error=str(exc))
+                phase='ROLLED_BACK' if rolled_back else 'NEEDS_REVIEW'
+                if _rejected_before_write(state):phase='NOT_STARTED'
+                state.update(phase=phase,error=str(exc))
                 if committed:state['partial_commits']=committed
                 if not replied:
                     try:state['observed_task']=cameraapi.call(channel,'task')

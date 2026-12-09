@@ -98,19 +98,31 @@ def prepare(cp, code, data):
 
     # This entry resides in the already loaded BOOT prefix, including NOR/XIP
     # configurations where the later text is not yet mapped at its final VA.
+    # CP executes 0x1083A0 with MMU/I-cache/D-cache off (Strongly-Ordered DDR
+    # stores before 0x108070 enables caches at 0x108728). Copy only the active
+    # code/data payloads and zero only their 4 KiB page tails plus the initial
+    # 4 KiB STATE_START header page rather than zeroing all 4 MiB uncached.
     copy_at = BASE+BOOT_STUB_FILE
     save = ['mrs r4,apsr','push {r0,r1,r2,r3,r4,r12}']
     restore = ['pop {r0,r1,r2,r3,r4,r12}','msr APSR_nzcvq,r4','pop {r4,pc}']
+    code_tail = min((-len(code)) & 4095, STATE_START - (CODE_START + len(code)))
+    state_header = min(4096, DATA_START - STATE_START)
+    data_tail = min((-len(data)) & 4095, REGION_END - (DATA_START + len(data)))
     copier = ['push {r4,lr}','bl 0x108974',*save,
-              *_value('r0',REGION_START),*_value('r1',REGION_END-REGION_START),
-              'bl 0x108c54',
               *_value('r0',CODE_START),*_value('r1',BASE+SOURCE_CODE_START),
-              *_value('r2',len(code)),'bl 0x108a04',
-              *_value('r0',DATA_START),*_value('r1',BASE+SOURCE_DATA_START),
-              *_value('r3',0x03E42000),'ldrb r3,[r3]','cmp r3,#0',
-              f'movwne r1,#{(NOR_FILE_BASE+SOURCE_DATA_START)&65535}',
-              f'movtne r1,#{(NOR_FILE_BASE+SOURCE_DATA_START)>>16}',
-              *_value('r2',len(data)),'bl 0x108a04','dsb sy','isb sy',*restore]
+              *_value('r2',len(code)),'bl 0x108a04']
+    if code_tail:
+        copier += [*_value('r0',CODE_START+len(code)),*_value('r1',code_tail),'bl 0x108c54']
+    if state_header:
+        copier += [*_value('r0',STATE_START),*_value('r1',state_header),'bl 0x108c54']
+    copier += [*_value('r0',DATA_START),*_value('r1',BASE+SOURCE_DATA_START),
+               *_value('r3',0x03E42000),'ldrb r3,[r3]','cmp r3,#0',
+               f'movwne r1,#{(NOR_FILE_BASE+SOURCE_DATA_START)&65535}',
+               f'movtne r1,#{(NOR_FILE_BASE+SOURCE_DATA_START)>>16}',
+               *_value('r2',len(data)),'bl 0x108a04']
+    if data_tail:
+        copier += [*_value('r0',DATA_START+len(data)),*_value('r1',data_tail),'bl 0x108c54']
+    copier += ['dsb sy','isb sy',*restore]
     copy_bytes = asm(copier,copy_at)
     map_at = (copy_at+len(copy_bytes)+3)&~3
     mapper = ['push {r4,lr}','bl 0x108768',*save]

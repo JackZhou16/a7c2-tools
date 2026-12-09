@@ -54,17 +54,33 @@ class ChunkedFile(object):
    self._chunks = self._generateChunks()
 
   try:
-   while n < 0 or len(self._buffer) < n:
-    self._buffer += next(self._chunks)
+   while n < 0 or len(self._buffer) - self._bufPos < n:
+    chunk = next(self._chunks)
+    if self._bufPos and self._bufPos == len(self._buffer):
+     self._buffer.clear()
+     self._bufPos = 0
+    self._buffer.extend(chunk)
   except StopIteration:
-   if self._size >= 0 and self._pos + len(self._buffer) < self._size:
+   if self._size >= 0 and self._pos + (len(self._buffer) - self._bufPos) < self._size:
     raise Exception('Not enough bytes returned')
-  if self._size >= 0 and self._pos + len(self._buffer) > self._size:
+  if self._size >= 0 and self._pos + (len(self._buffer) - self._bufPos) > self._size:
    raise Exception('Too many bytes returned')
 
-  contents = self._buffer if n < 0 else self._buffer[:n]
+  if n < 0:
+   contents = bytes(self._buffer[self._bufPos:])
+   self._buffer.clear()
+   self._bufPos = 0
+  else:
+   end = min(len(self._buffer), self._bufPos + n)
+   contents = bytes(self._buffer[self._bufPos:end])
+   self._bufPos = end
+   if self._bufPos == len(self._buffer):
+    self._buffer.clear()
+    self._bufPos = 0
+   elif self._bufPos >= 65536 and self._bufPos * 2 >= len(self._buffer):
+    del self._buffer[:self._bufPos]
+    self._bufPos = 0
   self._pos += len(contents)
-  self._buffer = self._buffer[len(contents):]
   return contents
 
  def seekable(self):
@@ -74,11 +90,13 @@ class ChunkedFile(object):
   if whence == os.SEEK_SET and pos == 0:
    self._chunks = None
    self._pos = 0
-   self._buffer = b''
+   self._buffer = bytearray()
+   self._bufPos = 0
   elif whence == os.SEEK_END and pos == 0 and self._size >= 0:
    self._chunks = iter(())
    self._pos = self._size
-   self._buffer = b''
+   self._buffer = bytearray()
+   self._bufPos = 0
   else:
    raise Exception('Seeking is not supported')
 

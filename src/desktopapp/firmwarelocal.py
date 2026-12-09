@@ -13,68 +13,89 @@ import stat
 import struct
 import sys
 import tarfile
+import tempfile
 import zlib
 
 from .paths import ROOT, write_json
 from . import VERSION
 
 MODEL = 0x20030014
-BUILD_OUTPUTS = (
-    'build.private.json','original.FDAT.private.bin','original-images','overlays',
-    'default-menu-icons','composition.private.json','baseline','fixed-look-source','custom-sound',
-    'ssh','api','startup','edited-images','capacity.private.json','candidate-firmware.private.tar',
-    'candidate.FDAT.UNSIGNED.bin','candidate.RESEARCH.DAT','BODYDATA.DAT','firmware-public.pem','signature.private.json',
-)
+CARD_FILE = 'BODYDATA.DAT'
+UNSIGNED_FILE = 'candidate.FDAT.UNSIGNED.bin'
+STAGE_PREFIX = '.a7c2-build-'
 
 
-def prepare_output(directory, *, inputs=()):
-    """Build directly in the chosen folder, replacing only our own prior outputs."""
+def _candidate_target(directory, name, inputs):
+    target=directory/name
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise ValueError('构建产物目标必须是普通文件：'+str(target))
+    if any(Path(value).resolve()==target for value in inputs if value):
+        raise ValueError('来源文件与构建产物重名，请将来源文件移到保存目录之外：'+str(target))
+    return target
+
+
+def prepare_output(directory, *, inputs=(), candidate_name=CARD_FILE):
+    """Reserve no existing file. The staged build owns a fresh subdirectory."""
     if not str(directory).strip():raise ValueError('请选择固件保存位置')
     out=Path(directory).resolve()
     if out.exists() and not out.is_dir():raise ValueError('固件保存位置必须是文件夹')
-    protected=[Path(value).resolve() for value in inputs if value]
-    targets=[out/name for name in BUILD_OUTPUTS]
-    # Resolve all recursive targets before touching any prior output.
-    for target in targets:
-        resolved=target.resolve()
-        if not resolved.is_relative_to(out):raise ValueError('构建输出指向保存目录之外：'+str(target))
-        if any(value==resolved or value.is_relative_to(resolved) for value in protected):
-            raise ValueError('来源文件与构建产物重名，请将来源文件移到保存目录之外：'+str(target))
+    _candidate_target(out,candidate_name,inputs)
     out.mkdir(parents=True,exist_ok=True)
-    for target in targets:
-        if target.is_symlink():target.unlink()
-        elif target.is_dir():shutil.rmtree(target)
-        elif target.exists():target.unlink()
     return out
 
 
-def finish_output(out, report, job):
-    """Remove successful build intermediates; keep update baselines with the job."""
-    if not report.get('signed'):
-        return None
-    out=Path(out).resolve()
-    records=Path(job).resolve()/'firmware-output'
-    targets=[out/name for name in BUILD_OUTPUTS if name!='BODYDATA.DAT']
-    for target in targets:
-        resolved=target.resolve()
-        if not resolved.is_relative_to(out) or records.is_relative_to(resolved):
-            raise ValueError('构建清理目录超出保存位置或包含任务记录：'+str(target))
-    records.mkdir(parents=True,exist_ok=False)
-    for name in ('baseline','ssh','firmware-public.pem','signature.private.json',
-                 'composition.private.json','capacity.private.json'):
-        source=out/name
-        if source.exists():
-            shutil.move(str(source),str(records/name))
-    if (records/'baseline').is_dir():
-        report['baseline']=str(records/'baseline')
-    report['build_record']=str(records/'build.private.json')
-    write_json(records/'build.private.json',report)
-    for target in targets:
-        if target.is_symlink():target.unlink()
-        elif target.is_dir():shutil.rmtree(target)
-        elif target.exists():target.unlink()
-    report['intermediate_files_removed']=True
-    write_json(records/'build.private.json',report)
+def stage_output(directory, job, *, inputs=(), candidate_name=CARD_FILE):
+    destination=prepare_output(directory,inputs=inputs,candidate_name=candidate_name)
+    out=Path(tempfile.mkdtemp(prefix=STAGE_PREFIX,dir=destination))
+    write_json(Path(job)/'backend-workspace.private.json',dict(workspace=str(out)))
+    return out,destination
+
+
+def finish_output(out, report, job, *, destination, inputs=()):
+    """Publish the verified candidate as the last step on the output filesystem."""
+    destination=Path(destination).resolve()
+    if out.is_symlink() or out.parent!=destination or not out.name.startswith(STAGE_PREFIX):
+        raise ValueError('构建暂存目录不属于当前输出目录：'+str(out))
+    signed=bool(report.get('signed'))
+    name=CARD_FILE if signed else UNSIGNED_FILE
+    candidate=out/name
+    if candidate.is_symlink() or not candidate.is_file() or Path(report['candidate'])!=candidate:
+        raise ValueError('已校验的固件产物不在暂存目录')
+    final=_candidate_target(destination,name,inputs)
+    published=dict(report,candidate=str(final),workspace=str(destination))
+    records=out
+    if signed:
+        job=Path(job).resolve()
+        job.mkdir(parents=True,exist_ok=True)
+        records=Path(tempfile.mkdtemp(prefix='firmware-output-',dir=job))
+        for name in ('baseline','ssh','firmware-public.pem','composition.private.json','capacity.private.json'):
+            source=out/name
+            if source.exists():
+                shutil.move(str(source),str(records/name))
+        if (records/'baseline').is_dir():
+            published['baseline']=str(records/'baseline')
+        if 'signature_validation' in report:
+            published['signature_validation']=dict(report['signature_validation'],candidate=str(final))
+            write_json(records/'signature.private.json',published['signature_validation'])
+        for target in out.iterdir():
+            if target in (candidate,out/'build.private.json'):continue
+            if target.is_symlink() or not target.is_dir():target.unlink()
+            else:shutil.rmtree(target)
+        published['intermediate_files_removed']=True
+    else:
+        published['workspace']=str(out)
+    published['build_record']=str(records/'build.private.json')
+    write_json(Path(job)/'backend-workspace.private.json',dict(workspace=str(records)))
+    write_json(records/'build.private.json',published)
+    try:
+        candidate.replace(_candidate_target(destination,final.name,inputs))
+    except (OSError,ValueError) as exc:
+        if signed:
+            write_json(records/'build.private.json',dict(report,phase='FAILED',error=str(exc)))
+        raise
+    report.update(published)
+    if signed:
+        shutil.rmtree(out,ignore_errors=True)
     return records
 
 
@@ -110,9 +131,7 @@ def decode(source,destination):
             original.seek(0);outer=dat.readDat(original)
             cipher,plain=fdat.decryptFdat(outer.firmwareData)
         plain.seek(0)
-        # fwtool's chunk reader concatenates bytes; small reads avoid quadratic
-        # copies without changing its original decrypt/checksum behavior.
-        while block:=plain.read(65536):target.write(block)
+        while block:=plain.read(4<<20):target.write(block)
     with Path(destination).open('rb') as stream:
         contents=fdat.readFdat(stream)
         if (contents.model,contents.version)!=(MODEL,'2.01'):
@@ -237,12 +256,16 @@ def build(args,job):
     if bool(signing_private)!=bool(signing_public):
         raise ValueError('签名时请同时选择配对的 RSA 私钥和公钥')
     check_environment()
-    out=prepare_output(args['workspace'],inputs=(args.get('sony_firmware'),args.get('signing_container'),
+    inputs=(args.get('sony_firmware'),args.get('signing_container'),
         args.get('signing_private_key'),args.get('signing_public_key'),(args.get('custom_sound')or{}).get('source'),
-        *(row.get('path') for row in args.get('looks',[]))))
+        *(row.get('path') for row in args.get('looks',[])))
+    candidate_name=CARD_FILE if signing_private or args.get('automatic_identity') else UNSIGNED_FILE
+    out,destination=stage_output(args['workspace'],job,inputs=inputs,candidate_name=candidate_name)
+    args=dict(args,workspace=str(out))
     report=dict(schema='a7c2-local-firmware/1',phase='PREPARING',camera_io=False,
                 signed=False,card_flash_ready=False,physical_tested=False,
                 model='ILCE-7CM2',base_version='2.01',update_header_version=update_version,
+                workspace=str(out),
                 version_rollback_implemented=True,version_rollback_verified=False,
                 source=str(Path(args['sony_firmware']).resolve()))
     status=out/'build.private.json';write_json(status,report)
@@ -438,9 +461,7 @@ def build(args,job):
                       capacity=capacity,
                       note='Plaintext FDAT for offline/VM validation. No trusted signature, no stock-device card-flash acceptance.')
         finish_signing(args,candidate,out,report)
-        records=finish_output(out,report,job)
-        if records is None:write_json(status,report)
-        write_json(Path(job)/'backend-workspace.private.json',dict(workspace=str(records or out)))
+        finish_output(out,report,job,destination=destination,inputs=inputs)
         return report
     except BaseException as exc:
         report.update(phase='FAILED',error=type(exc).__name__+': '+str(exc));write_json(status,report);raise
@@ -470,4 +491,3 @@ def finish_signing(args,candidate,out,report):
     report.update(phase=signed['phase'],signed=True,plaintext_candidate=str(candidate),
                   candidate=signed['candidate'],signature_validation=signed,
                   note='Owner-signed offline DAT candidate. First trust installation, boot and physical card update remain unverified.')
-    print('固件已生成：'+str(final)+'。SD 卡只需要这份 BODYDATA.DAT。',flush=True)

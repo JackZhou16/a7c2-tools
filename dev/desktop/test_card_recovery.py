@@ -38,7 +38,7 @@ class Camera:
 
 
 def execute(tmp_path,camera,*,normal=True):
-    transport=SimpleNamespace(wait_normal_return=lambda seconds:normal)
+    transport=SimpleNamespace(SERVICE_ATTEMPTS=3,wait_normal_return=lambda seconds:normal)
     with patch.object(devicesession,'modules',return_value=(transport,None)):
         return usbrecovery.run(dict(workspace=str(tmp_path/'version'),power_confirmed=True),
             tmp_path/'job',factory=lambda expected:camera)

@@ -36,9 +36,9 @@ static u32 length(const char*s) {u32 n=0;while(s[n])n++;return n;}
 static i64 openat(i64 dir,const char*p,i64 flags,u32 mode) {return sc(56,dir,(i64)p,flags|0x8000,mode,0,0);}
 static i64 closefd(i64 fd) {return fd<0?0:sc(57,fd,0,0,0,0,0);}
 static i64 exact(i64 fd,void*out,u32 count,u64 offset,int write) {
-    u32 done=0;while(done<count) {
+    u32 done=0,retries=0;while(done<count) {
         i64 n=sc(write?68:67,fd,(i64)((u8*)out+done),count-done,offset+done,0,0);
-        if(n==-4)continue;if(n<=0||(u64)n>count-done)return n<0?n:-5;done+=n;
+        if(n==-4&&retries++<8)continue;if(n<=0||(u64)n>count-done)return n<0?n:-5;done+=n;
     }return 0;
 }
 static i64 regular(i64 fd,struct Stat*s) {
@@ -59,9 +59,9 @@ static i64 absent(const char*p) {i64 fd=openat(dirfd,p,0,0);if(fd==-2)return 0;i
 static i64 snapshot(void) {
     for(u32 i=0;i<7;i++) {
         i64 fd=openat(-100,proc_paths[i],0,0);if(fd<0)return fd;
-        u32 count=0;while(count<proc_limits[i]) {
+        u32 count=0,retries=0;while(count<proc_limits[i]) {
             i64 n=sc(63,fd,(i64)(proc_data+proc_total+count),proc_limits[i]-count,0,0,0);
-            if(n==-4)continue;if(n<0){closefd(fd);return n;}if(!n)break;count+=n;
+            if(n==-4&&retries++<8)continue;if(n<0){closefd(fd);return n;}if(!n)break;count+=n;
         }
         if(count==proc_limits[i]){closefd(fd);return -75;}
         closefd(fd);proc_lengths[i]=count;proc_total+=count;
@@ -123,10 +123,10 @@ failed:
     struct {int fd;short events,revents;} pollfd={pipes[0],1,0};i64 timeout[2]={3,0};
     int tries=0;do{v=sc(73,(i64)&pollfd,1,(i64)timeout,0,0,0);}while(v==-4&&++tries<8);
     if(v>0){
-        i64 status=0;u32 got=0;
+        i64 status=0;u32 got=0,retries=0;
         while(got<sizeof(status)){
             i64 n=sc(63,pipes[0],(i64)((u8*)&status+got),sizeof(status)-got,0,0,0);
-            if(n==-4)continue;if(n<=0){if(n<0)v=n;else v=got==0?0:-5;break;}
+            if(n==-4&&retries++<8)continue;if(n<=0){if(n<0)v=n;else v=got==0?0:-5;break;}
             got+=(u32)n;if(got==sizeof(status))v=status;
         }
     }

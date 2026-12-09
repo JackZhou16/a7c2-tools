@@ -15,6 +15,11 @@ import zlib
 
 from .firmwarelocal import MODEL, tools
 
+try:
+    import numpy as _np
+except ImportError:
+    _np = None
+
 
 def crypto():
     try:
@@ -32,11 +37,27 @@ def crypto():
     return AES, SHA256, RSA, pkcs1_15, get_random_bytes
 
 
+def _read_batch(source, limit):
+    chunk = source.read(limit)
+    if not chunk or len(chunk) == limit:
+        return chunk
+    parts = [chunk]
+    got = len(chunk)
+    while got < limit:
+        more = source.read(limit - got)
+        if not more:
+            break
+        parts.append(more)
+        got += len(more)
+    return b''.join(parts)
+
+
 def encrypt_stream(source, destination, private_key, *, iv=None):
     """CXD90057 k8: 1020-byte payloads, native sums/end flag, CBC, IV, signature."""
     AES, SHA256, _, pkcs1_15, random_bytes = crypto()
     tools()
     from fwtool.sony import constants
+    np = _np
     iv = random_bytes(16) if iv is None else iv
     if len(iv) != 16:
         raise ValueError('AES IV must contain 16 bytes')
@@ -45,29 +66,51 @@ def encrypt_stream(source, destination, private_key, *, iv=None):
     digest = SHA256.new()
     plaintext_bytes = 0
     first = True
-    batch = bytearray()
-    data = source.read(1020)
-    if not data:
+    batch_plain = 4096 * 1020
+    raw = _read_batch(source, batch_plain)
+    if not raw:
         raise ValueError('Empty FDAT')
-    while data:
-        following = source.read(1020)
-        plaintext_bytes += len(data)
-        block = struct.pack('<H', len(data) | (0 if following else 0x8000)) + data
-        block += b'\xff' * (1022-len(block))
-        words = array('H', block)
-        if sys.byteorder != 'little':
-            words.byteswap()
-        batch += struct.pack('<H', sum(words) & 0xffff) + block
-        if len(batch) >= 1024*4096 or not following:
-            if first:
-                encrypted = ecb.encrypt(bytes(batch[:512])) + cbc.encrypt(bytes(batch[512:]))
-                first = False
-            else:
-                encrypted = cbc.encrypt(bytes(batch))
-            destination.write(encrypted)
-            digest.update(encrypted)
-            batch.clear()
-        data = following
+    while raw:
+        following = _read_batch(source, batch_plain)
+        is_last = not following
+        plaintext_bytes += len(raw)
+        full, rem = divmod(len(raw), 1020)
+        n_blocks = full + (1 if rem else 0)
+        if np is not None and n_blocks >= 4:
+            frames = np.full((n_blocks, 1024), 0xff, dtype=np.uint8)
+            if full:
+                frames[:full, 4:] = np.frombuffer(raw, dtype=np.uint8, count=full * 1020).reshape(full, 1020)
+            if rem:
+                frames[full, 4:4 + rem] = np.frombuffer(raw, dtype=np.uint8, offset=full * 1020, count=rem)
+            words = frames.view('<u2')
+            words[:, 1] = 1020
+            if rem:
+                words[full, 1] = rem
+            if is_last:
+                words[-1, 1] |= 0x8000
+            words[:, 0] = words[:, 1:].sum(axis=1, dtype=np.uint64) & 0xffff
+            batch_bytes = frames.tobytes()
+        else:
+            batch = bytearray()
+            for idx in range(n_blocks):
+                part = raw[idx * 1020 : (idx + 1) * 1020]
+                last_block = is_last and idx == n_blocks - 1
+                block = struct.pack('<H', len(part) | (0x8000 if last_block else 0)) + part
+                if len(block) < 1022:
+                    block += b'\xff' * (1022 - len(block))
+                words = array('H', block)
+                if sys.byteorder != 'little':
+                    words.byteswap()
+                batch += struct.pack('<H', sum(words) & 0xffff) + block
+            batch_bytes = bytes(batch)
+        if first:
+            encrypted = ecb.encrypt(batch_bytes[:512]) + cbc.encrypt(batch_bytes[512:])
+            first = False
+        else:
+            encrypted = cbc.encrypt(batch_bytes)
+        destination.write(encrypted)
+        digest.update(encrypted)
+        raw = following
     destination.write(iv)
     digest.update(iv)
     signature = pkcs1_15.new(private_key).sign(digest)
@@ -108,7 +151,7 @@ def verify_container(path, public_bytes, *, expected_plaintext=None):
         try:
             if expected is not None and expected.read(len(prefix)) != prefix:
                 raise ValueError('Signed candidate plaintext readback differs')
-            while block := decoded.read(65536):
+            while block := decoded.read(4 << 20):
                 plaintext_bytes += len(block)
                 if expected is not None and expected.read(len(block)) != block:
                     raise ValueError('Signed candidate plaintext readback differs')
