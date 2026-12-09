@@ -1,5 +1,9 @@
 # Development guide
 
+## Firmware output and transport evidence (2026-12-09)
+
+Normal and recovery builds create a private stage on the selected output volume. The verified result replaces just the destination file after signing, readback and preparation of host records. A failed build leaves the old result and the selected directory’s other files in place. A sole `busy` response from the camera resource-lock check records `NOT_STARTED`; an incomplete reply or a partially written batch still needs review. USB reconciliation archives each recovered command reply before removing its camera-side files, independently of the latest status response.
+
 ## Task publication and rollback (2026-12-09)
 
 If the initial task rename reaches the camera filesystem but its directory sync fails, restore the previous task and its boot identity before releasing the lock. Preserve the lock and a rollback-failure journal when that restoration cannot be confirmed. The in-process undo table marks a row immediately before its first target write or file replacement, so a failed journal batch leaves untouched rows alone. The password SSH transport drains both output streams through EOF even after receiving an exit status. Recovery references and shared backup objects only inflate to their validated sizes.

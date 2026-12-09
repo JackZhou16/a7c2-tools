@@ -109,6 +109,43 @@ def test_usbapi_collect_cleans_up_on_valid_response(tmp_path):
     assert 'a7c2.api.stdout' in conn.camera.link.deleted
 
 
+def test_usb_task_retains_the_recovered_reply_next_to_its_own_response(tmp_path, monkeypatch):
+    import json
+    from desktopapp import cameraapi
+
+    prior=dict(state='pending_reload',undo='a7c2-api.undo.Kept01')
+    current=dict(state='active',operation='look')
+    raw=struct.pack('<q',0)
+    conn=_connection(tmp_path,{'a7c2.api.result':raw,'a7c2.api.stdout':json.dumps(prior).encode()})
+    conn.camera.read=lambda *_:None
+    conn.blob=b'fixture'
+    monkeypatch.setattr(usbapi,'_other_temp_names',lambda:[])
+
+    def write(name,value):
+        conn.camera.link.files[name]=value
+        if name=='libJit.so':
+            conn.camera.link.files.update({'a7c2.api.result':raw,'a7c2.api.stdout':json.dumps(current).encode()})
+
+    monkeypatch.setattr(conn,'_write',write)
+    assert conn.execute_api(cameraapi.COMMAND+' task')==current
+    recovered,=tmp_path.glob('recovered-response-*.private.json')
+    assert json.loads(recovered.read_text(encoding='utf-8'))==prior
+    assert json.loads((tmp_path/'last-response.private.json').read_text(encoding='utf-8'))==current
+
+
+def test_usb_keeps_camera_receipt_when_local_archive_fails(tmp_path,monkeypatch):
+    raw=struct.pack('<q',0)
+    conn=_connection(tmp_path,{'a7c2.api.result':raw,'a7c2.api.stdout':b'{"state":"pending_reload"}'})
+
+    def unavailable(*_args):
+        raise PermissionError('cannot retain USB receipt')
+
+    monkeypatch.setattr(usbapi,'write_json',unavailable)
+    with pytest.raises(PermissionError,match='cannot retain'):
+        conn._collect(raw,recovered=True)
+    assert conn.camera.link.deleted==[]
+
+
 @pytest.fixture(scope='module')
 def native_stability_harness(tmp_path_factory):
     cc = shutil.which('cc')
@@ -1184,6 +1221,51 @@ def test_unresolved_ssh_write_blocks_new_workspace_before_connect(tmp_path, monk
             cameraoperations.run(action, {previous_key: str(prior), 'workspace': str(tmp_path / 'new')}, tmp_path)
     assert record.read_text(encoding='utf-8') == original
     assert not (tmp_path / 'new').exists()
+
+
+@pytest.mark.parametrize('legacy_record',[False,True])
+def test_ssh_busy_allows_a_new_explicit_write(tmp_path,legacy_record):
+    import json
+    from desktopapp import cameraoperations
+
+    calls=[]
+    responses=[{'state':'failed','error':'busy'},{'state':'pending_reload'}]
+
+    class Channel:
+        def execute_api(self,command,data=None):
+            operation=command.split()[1]
+            calls.append(operation)
+            if operation=='info':
+                return dict(state='idle',api_protocol=2,sound_operations=['on'])
+            return responses.pop(0)
+
+    args=dict(workspace=tmp_path/'previous',selection='electronic',enabled=True)
+    with pytest.raises(RuntimeError,match='busy'):
+        cameraoperations.run('ssh_sound_switch',args,tmp_path,connection=Channel())
+    assert calls==['info','sound']
+    record=args['workspace']/'command.private.json'
+    saved=json.loads(record.read_text(encoding='utf-8'))
+    assert saved['phase']=='NOT_STARTED'
+    if legacy_record:
+        saved['phase']='NEEDS_REVIEW'
+        record.write_text(json.dumps(saved),encoding='utf-8')
+    result=cameraoperations.run('ssh_sound_switch',
+        dict(args,workspace=tmp_path/'next',previous_sound_update=args['workspace']),tmp_path,connection=Channel())
+    assert result['phase']=='AWAITING_RELOAD'
+    assert calls==['info','sound','info','sound']
+
+
+def test_ssh_busy_does_not_release_a_partially_written_batch(tmp_path):
+    import json
+    from desktopapp import cameraoperations
+
+    record=tmp_path/'command.private.json'
+    record.write_text(json.dumps(dict(phase='NEEDS_REVIEW',pending=None,partial_commits=1,results=[
+        dict(response=dict(state='pending_reload')),
+        dict(response=dict(state='failed',error='busy')),
+    ])),encoding='utf-8')
+    with pytest.raises(RuntimeError,match='仍待核对'):
+        cameraoperations.require_resolved_previous_ssh(dict(previous_look_update=tmp_path))
 
 
 def test_sshupdates_remounts_ro_on_staging_error_and_rejects_abnormal_api_exit(tmp_path, monkeypatch):

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Stage firmware builds and recovery packages separately, then replace only the verified output file. Treat a confirmed pre-write `busy` reply as a rejection, and archive recovered USB responses before clearing the camera files.
 - Restore the prior camera task if publishing the running marker fails before target writes. Roll back only writes actually attempted, wait for SSH output EOF, and bound recovery decompression to the declared region.
 - Preserve unresolved SSH write records across new desktop jobs. Rollback keeps failed fixed-bank data unpublished, and restores title and icon pointers before removing appended data. Reuse title descriptors, restart failed SSH listeners with backoff, check ext2 before editing, and preserve another checkpoint writer’s staged archive.
 - Flush less during on-camera look and sound writes. The camera API journals every row of a write with one journal flush before it changes a target byte, then writes the rows in their existing order, each still flushed and read back before the next. While the fixed-bank root is unpublished, its slot, directory and mask rows share one flush. A fixed-bank look that renames the title in N language files needs 2N+14 flushes instead of 4N+17 (289 → 150 for all 68 files); a sound switch needs 12 instead of 15. Host tests check byte-identical results, write order, the flush budget and rollback after injected failures. Look-switch time on a camera has not been measured.
