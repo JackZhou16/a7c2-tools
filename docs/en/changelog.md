@@ -8,6 +8,8 @@
 
 - First trust install/restore (issue #95): inert project worker, request and report files left in `/tmp/jiritsu` by an interrupted look, probe or recovery job (for example `a7c2.probe.result` beside `lut-runtime-staged.so`) no longer stop every trust attempt at READING with `Existing temporary state needs recovery`. The trust session now runs the same pre-operation cleanup as fresh look jobs before its runtime probe: every file is saved under the job's `evidence/` and byte-checked, nothing is replayed, and an active `libJit.so` or `/etc/ld.so.preload` still stops without cleanup. The trust worker's own `a7c2.trust.*` files are not touched and keep their existing transaction checks. Offline tests only; not yet confirmed on the reporters' cameras.
 
+- In the install guide's firmware step, turning on custom looks (自选外观) or a custom sound no longer makes the pre-flash notice and the build button overlap the features card or the navigation buttons. The guide now re-fits its borrowed page section when it changes height or the window width changes, and the Generate firmware page keeps its own layout. Covered by `dev/desktop/test_install_guide_layout.py`. Layout only: no camera behavior changed and there is no physical test.
+
 ## 3.11
 
 Fixed a known custom-look bug.
