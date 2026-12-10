@@ -44,6 +44,19 @@ def require_resolved_previous_ssh(args):
             raise RuntimeError('上次写入结果仍待核对。请保留原记录：'+str(record))
 
 
+# Camera error codes stay in the message for diagnostics; known pre-write codes get a hint.
+CAMERA_ERRORS={
+    'undo-create':'相机无法在 /setting 新建撤销记录，本次没有写入。旧版机内 API 不会清理已完成的撤销记录，'
+                  '多次保存后可能占满该分区；请用当前版本重新生成并刷入固件，新版使用 RAM 撤销缓存并清理已完成的旧记录。'}
+
+
+def camera_error(response):
+    code=response.get('error')
+    if not code:return '相机未确认写入完成；没有重试。'
+    hint=CAMERA_ERRORS.get(code)
+    return f'{hint}（{code}）' if hint else str(code)
+
+
 def look_rows(action,args,*,documents=None):
     rows=args.get('operations',args.get('looks',[]))
     if action=='direct_look_import':rows=[dict(slot=args['slot'],path=args['look'],name=args.get('name'),action='write')]
@@ -145,7 +158,7 @@ def run(action,args,job,*,connection=None):
                     results.append(dict(operation=op,arguments=arguments,response=response))
                     state.update(phase='REPLIED',pending=None);write_json(record,state)
                     if response.get('state')!='pending_reload':
-                        reason=response.get('error')or '相机未确认写入完成；没有重试。'
+                        reason=camera_error(response)
                         if type(response.get('errno'))is int:reason+=' (errno %d)'%response['errno']
                         raise RuntimeError(reason)
             except BaseException as exc:

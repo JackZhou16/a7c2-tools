@@ -1,5 +1,6 @@
 /* Invocation-only fixed command; stdin contains data, never file offsets. */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -195,8 +196,7 @@ static int name_file(const char *filename,int slot,const char *name,struct name_
     result=0;
 done:if(close(fd)&&writing&&!result)result=bad("write");return result;
 }
-/* Journal every title row with one flush. Each file still gets its record
-   durable before the pointer that references it. */
+/* Capture every title row in RAM before publishing records and pointers. */
 static int names_publish(int slot,const char *name) {
     if(!undo_active)return bad("undo-inactive");
     struct name_edit *edits=calloc(name_count?name_count:1,sizeof *edits);int result=-1;
@@ -207,14 +207,13 @@ static int names_publish(int slot,const char *name) {
         if(name_file(name_files[i],slot,name,edit))goto done;
         if(edit->fd<0)continue;
         unsigned first=undo_count;
-        int failed=undo_append(edit->fd,edit->end,edit->size)||undo_append(edit->fd,edit->index,2);
+        int failed=undo_record(edit->fd,edit->end,edit->size)||undo_record(edit->fd,edit->index,2);
         if(close(edit->fd)&&!failed)failed=bad("write");
         if(failed)goto done;
-        /* Reuse the journal's writable descriptor through publication. */
+        /* Reuse the undo table's writable descriptor through publication. */
         edit->undo_first=first;
         edit->fd=undo_rows[first].fd;
     }
-    if(undo_sync())goto done;
     for(unsigned i=0;i<name_count;i++){
         const struct name_edit *edit=&edits[i];
         if(edit->fd>=0&&
@@ -491,27 +490,20 @@ int main(int argc,char **argv) {
     if(!checked&&is_look)checked=fixed_prepare(slot,data,size,look_id);
 #endif
     if(!checked&&is_look)for(unsigned i=0;i<name_count;i++)if(name_file(name_files[i],slot,argv[3],NULL)){checked=1;break;}
-    unsigned journal_bytes=icon_masks?200000:(custom||reset_sound)?110000:1024;
-#if API_FIXED_BANK
-    if(is_look)journal_bytes+=FIXED_BYTES+32768;
-#elif API_FULL_NATIVE
-    if(is_look)journal_bytes+=F_CAPACITY+8192;
-#else
-    if(is_look)journal_bytes+=1215+108+66*name_count;
-#endif
-    if(checked||(is_look&&icons_prepare((unsigned)slot))||
-        space_for(0,journal_bytes,2,(icon_masks||(API_FIXED_BANK&&is_look))?2:1)||
+    if(checked||(is_look&&icons_prepare((unsigned)slot))||writable(0)){rmdir(p);goto answer;}
+    undo_prune();
+    if(space_for(0,1024,1,1)||
         (is_look&&space_for(2,72*name_count+icon_growth,name_count+4,0))||
-        ((custom||reset_sound)&&space_for(2,custom?53248:4096,2,2))||writable(0)){rmdir(p);goto answer;}
+        ((custom||reset_sound)&&space_for(2,custom?53248:4096,2,2))){if(!restore_mounts())rmdir(p);goto answer;}
     int pre_write=0;
-    if(undo_begin(custom||reset_sound)){pre_write=1;goto cleanup;}
+    undo_started=undo_active=1;
     int task_renamed=0;
     if(save_state("running",argv[1],&task_renamed)){
         const char *saved=error;
         if(task_renamed&&restore_task(&previous)){
-            undo_mark("RBFAIL01");error="task-restore-incomplete";goto cleanup;
+            error="task-restore-incomplete";goto cleanup;
         }
-        if(!undo_mark("ROLLBK01"))undo_rolled_back=1;
+        undo_rolled_back=1;
         error=saved;pre_write=1;goto cleanup;
     }
     mutation_started=1;
@@ -528,13 +520,11 @@ operation_done:
     const char *operation=argv[1];
 #if API_FIXED_BANK
     if(is_look){
-        if(!result&&undo_active&&undo_mark("COMMIT01"))result=-1;
         if(!result){fixed_commit_started=1;if(save_state("pending_reload",operation,NULL))result=-1;else fixed_task_done=1;}
     }else
 #endif
     {
         if(!result&&save_state("pending_reload",operation,NULL))result=-1;
-        if(!result&&undo_active&&undo_mark("COMMIT01"))result=-1;
     }
     if(result){
 #if API_FIXED_BANK
@@ -572,12 +562,11 @@ answer:
         if(fixed_commit_started)printf(",\"files_committed\":true,\"task_committed\":%s,\"rollback_complete\":false",fixed_task_done?"true":"false");
         else
 #endif
-        if(undo_created)printf(",\"rollback_complete\":%s",undo_rolled_back?"true":"false");
+        if(undo_started)printf(",\"rollback_complete\":%s",undo_rolled_back?"true":"false");
         puts("}");
     }else if(argc!=2&&strcmp(argv[1],"readback")&&strcmp(argv[1],"undo")&&strcmp(argv[1],"result")){
         const char *restart=!strcmp(argv[1],"look")?",\"reload_required\":true,\"restart_method\":\"battery_removal\",\"live_reload\":false,\"runtime_verified\":false":"";
-        if(undo_path[0])printf("{\"state\":\"pending_reload\",\"menu_icons\":%s,\"undo\":\"%s\"%s}\n",icon_masks?"true":"false",strrchr(undo_path,'/')+1,restart);
-        else printf("{\"state\":\"pending_reload\"%s}\n",restart);
+        printf("{\"state\":\"pending_reload\",\"menu_icons\":%s%s}\n",icon_masks?"true":"false",restart);
     }
     return result?1:0;
 }

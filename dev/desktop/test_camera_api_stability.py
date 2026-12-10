@@ -1003,7 +1003,7 @@ def test_command_c_boot_id_validation_and_transaction_hardening(tmp_path):
     assert 'sigaction(SIGINT,&action,NULL)' in cmd_src
     assert 'sync_setting_dir("task-directory","task-sync")' in cmd_src
     assert 'O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC' in cmd_src
-    assert 'sync_setting_dir("undo-directory","undo-sync")' in undo_src
+    assert 'undo_fd' not in undo_src and 'mkstemp' not in undo_src
     assert 'fcntl(fd,F_DUPFD_CLOEXEC,0)' in undo_src
     assert 'while(tr&&errno==EINTR)' in undo_src
     assert 'int wstatus=0;' in usb_src and '0x8241' in usb_src
@@ -2018,7 +2018,7 @@ def test_command_protect_transaction_detaches_pgrp_and_undo_deduplicates_fds(tmp
         '#include "look_undo.h"\n'
         'static int test_undo_dedup(const char *test_root) {\n'
         '    root = test_root;\n'
-        '    if (undo_begin(0)) return 10;\n'
+        '    undo_started = undo_active = 1;\n'
         '    char cp[640]; path(cp, sizeof cp, "/cp/cpapp-b.bin");\n'
         '    int fd = open(cp, O_RDWR | O_NOFOLLOW | O_CLOEXEC);\n'
         '    if (fd < 0) return 11;\n'
@@ -3169,7 +3169,7 @@ static const unsigned char sound_mechanical[] = {{0,0}};
             look = subprocess.run([str(binary), 'look', '1', 'Test'], input=bytes(1324),
                                   env=dict(env, A7C2_API_FAIL_WRITE='2'), capture_output=True, timeout=5)
             assert look.returncode == 1
-            assert json.loads(look.stdout) == dict(state='failed', error='injected-write-failure', rollback_complete=True)
+            assert json.loads(look.stdout) == dict(state='failed', error='injected-write-failure', rollback_complete=True, write_attempted=True)
             assert cp.read_bytes() == cp_before and name.read_bytes() == uxc
             assert not list((cam / 'tmp_wbshd').iterdir())
             assert task_file.read_bytes() == previous
@@ -3326,8 +3326,8 @@ static const unsigned char sound_mechanical[] = {0xCC, 0xDD};
         assert res.returncode == 0, f'{case_name}: {res.stdout} {res.stderr}'
         body = json.loads(res.stdout)
         assert body.get('state') == 'pending_reload', (case_name, body)
-        undo1 = cam / 'setting' / body['undo']
-        assert undo1.stat().st_size > 16, f'{case_name} should have recorded CP writes in undo journal'
+        assert 'undo' not in body
+        assert not list((cam / 'setting').glob('a7c2-api.undo.*'))
         after = (cam / 'cp/cpapp-b.bin').read_bytes()
         assert after[24:29] == bytes([expect_idx]) * 5, case_name
         assert after[32:36] == bytes([expect_idx]) * 4, case_name
@@ -3338,8 +3338,8 @@ static const unsigned char sound_mechanical[] = {0xCC, 0xDD};
         res2 = subprocess.run([str(binary)] + args, env=env, capture_output=True, text=True, timeout=5)
         assert res2.returncode == 0, f'{case_name} repeat: {res2.stdout} {res2.stderr}'
         body2 = json.loads(res2.stdout)
-        undo2 = cam / 'setting' / body2['undo']
-        assert undo2.stat().st_size == 16, f'{case_name} repeat should perform zero CP writes'
+        assert 'undo' not in body2
+        assert not list((cam / 'setting').glob('a7c2-api.undo.*'))
         assert (cam / 'cp/cpapp-b.bin').read_bytes() == after
 
 

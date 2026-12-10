@@ -2,6 +2,7 @@
 
 ## 3.20 release preparation (2026-12-10)
 
+- Keep look and sound rollback snapshots in process RAM, retain compact task state, and remove completed legacy undo files before new saves.
 - Reduce boot initialization and API flush overhead, retain existing slot IDs and cross-volume handling, and publish firmware from a private build stage.
 - Adopt reviewed firmware input bounds and transaction fixes while retaining expanded slots, photo IDs and existing rebuild compatibility.
 - Handle the reported 1492 session stamp and retry temporarily blocked core task saves.

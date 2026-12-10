@@ -1,4 +1,4 @@
-"""On-camera API flush budget: one journal flush per batch, ordered target writes."""
+"""On-camera API RAM snapshots, ordered target persistence and rollback."""
 import hashlib
 import json
 import os
@@ -65,7 +65,8 @@ static int a7c2_fsync(int fd) {
     a7c2_trace('F', fd, 0, 0);
     if (fail && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
         ++directory_syncs;
-        if (directory_syncs == 2 || (directory_syncs > 2 && !strcmp(fail, "persist"))) {
+        int fail_at = !strcmp(fail, "pending") ? 2 : 1;
+        if (directory_syncs == fail_at || (directory_syncs > fail_at && !strcmp(fail, "persist"))) {
             errno = EIO;
             return -1;
         }
@@ -82,13 +83,23 @@ static ssize_t a7c2_pwrite(int fd, const void *data, size_t size, off_t at) {
     }
     return pwrite(fd, data, size, at);
 }
+static ssize_t a7c2_pread(int fd, void *data, size_t size, off_t at) {
+    a7c2_trace('R', fd, (long long)at, size);
+    return pread(fd, data, size, at);
+}
 static int a7c2_ftruncate(int fd, off_t size) {
     a7c2_trace('T', fd, (long long)size, 0);
     return ftruncate(fd, size);
 }
+static void *a7c2_malloc(size_t size) {
+    if (size == 2 && getenv("A7C2_FAIL_UNDO_ALLOCATION")) return NULL;
+    return malloc(size);
+}
 #define fsync(fd) a7c2_fsync(fd)
 #define pwrite(fd, data, size, at) a7c2_pwrite((fd), (data), (size), (at))
+#define pread(fd, data, size, at) a7c2_pread((fd), (data), (size), (at))
 #define ftruncate(fd, size) a7c2_ftruncate((fd), (size))
+#define malloc(size) a7c2_malloc(size)
 #define API_FULL_NATIVE 1
 #define API_FIXED_BANK 1
 #define API_MENU_ICONS 0
@@ -211,8 +222,11 @@ def flush_api(tmp_path_factory):
         lines = done.stderr.decode().splitlines()
         flushes = [int(line.split()[1]) for line in lines if line.startswith('FSYNCS')]
         run.trace = [(kind, int(ino), int(at), int(size)) for kind, ino, at, size in
-                     (line.split() for line in lines if line[:2] in ('W ', 'F ', 'T '))]
-        return done.returncode, json.loads(done.stdout), flushes[0] if flushes else 0
+                     (line.split() for line in lines if line[:2] in ('W ', 'F ', 'T ', 'R '))]
+        body = json.loads(done.stdout)
+        assert 'undo' not in body
+        assert not list((path / 'setting').glob('a7c2-api.undo.*'))
+        return done.returncode, body, flushes[0] if flushes else 0
 
     return camera, run, names, image
 
@@ -222,7 +236,7 @@ def digests(path):
             for p in sorted(path.rglob('*')) if p.is_file() and p.parent.name != 'setting'}
 
 
-def test_fixed_look_write_flushes_each_journal_batch_once(flush_api, tmp_path):
+def test_fixed_look_write_flushes_targets_and_task_only(flush_api, tmp_path):
     camera, run, names, image = flush_api
     cam = camera(tmp_path / 'cam')
     code, body, flushes = run(cam, ['look', '2', 'Renamed'], bytes(1324))
@@ -234,13 +248,29 @@ def test_fixed_look_write_flushes_each_journal_batch_once(flush_api, tmp_path):
     assert cp[FIXED_ROOT:FIXED_ROOT + 8] == struct.pack('<2I', FIXED_BASE, FIXED_CAPACITY)
     assert fixedbank.parse(cp[FIXED_SOURCE:FIXED_SOURCE + len(image)])['mask'] == 0x3f
     # Each title file keeps two ordered target flushes (record, then pointer).
-    # Before batching, every row also paid its own journal flush: 4 * NAMES + 17.
-    assert flushes == 2 * NAMES + 14, flushes
-    journal = (cam / 'setting' / body['undo']).read_bytes()
-    assert journal[:8] == b'A7IUNDO1' and journal.endswith(b'COMMIT01')
+    assert flushes == 2 * NAMES + 7, flushes
+    assert body['menu_icons'] is False
+    assert [p.name for p in (cam / 'setting').iterdir()] == ['a7c2-api.task']
 
 
-def test_sound_switch_keeps_ordered_rows_with_one_journal_flush(flush_api, tmp_path):
+def test_repeated_saves_remove_completed_legacy_logs_and_keep_only_task(flush_api, tmp_path):
+    camera, run, names, _ = flush_api
+    cam = camera(tmp_path / 'cam')
+    row = struct.pack('<4Q', 0, 0, CP_SIZE, 4) + bytes(4)
+    for suffix, magic, marker in [('Old001', b'A7IUNDO1', b'COMMIT01'),
+                                   ('Old002', b'A7IUNDO2', b'ROLLBK01')]:
+        (cam / 'setting' / ('a7c2-api.undo.' + suffix)).write_bytes(magic + row + marker)
+    for slot in range(1, 7):
+        code, body, _ = run(cam, ['look', str(slot), 'Slot' + str(slot)], bytes(1324))
+        assert code == 0, body
+        assert [p.name for p in (cam / 'setting').iterdir()] == ['a7c2-api.task']
+        for name in names:
+            raw = (cam / 'usr/share/app' / name).read_bytes()
+            for previous in range(1, slot + 1):
+                assert read_title(raw, LABELS[previous - 1]) == 'Slot' + str(previous)
+
+
+def test_sound_switch_keeps_ordered_rows_with_ram_undo(flush_api, tmp_path):
     camera, run, _, _ = flush_api
     cam = camera(tmp_path / 'cam')
     code, body, flushes = run(cam, ['sound', 'mechanical', 'on'])
@@ -248,7 +278,20 @@ def test_sound_switch_keeps_ordered_rows_with_one_journal_flush(flush_api, tmp_p
     cp = (cam / 'cp/cpapp-b.bin').read_bytes()
     assert cp[24:29] == b'\x01' * 5 and cp[32:36] == b'\x01' * 4
     assert cp[40:42] == b'\xaa\xbb' and cp[44:46] == b'\xcc\xdd'
-    assert flushes == 12, flushes  # previously 15: four rows each flushed the journal
+    assert flushes == 8, flushes
+
+
+def test_repeated_canonical_sound_state_skips_cp_writes(flush_api, tmp_path):
+    camera, run, _, _ = flush_api
+    cam = camera(tmp_path / 'cam')
+    code, body, _ = run(cam, ['sound', 'mechanical', 'on'], A7C2_TRACE='1')
+    assert code == 0, body
+    cp = (cam / 'cp/cpapp-b.bin').stat().st_ino
+    assert any(kind == 'W' and ino == cp for kind, ino, _, _ in run.trace)
+    (cam / 'proc/sys/kernel/random/boot_id').write_text('00000000-0000-0000-0000-000000000002\n')
+    code, body, _ = run(cam, ['sound', 'mechanical', 'on'], A7C2_TRACE='1')
+    assert code == 0, body
+    assert not any(kind == 'W' and ino == cp for kind, ino, _, _ in run.trace)
 
 
 def test_title_batch_reuses_undo_descriptors(flush_api, tmp_path):
@@ -261,7 +304,7 @@ def test_title_batch_reuses_undo_descriptors(flush_api, tmp_path):
 
 
 @pytest.mark.parametrize('fail_at', [1, 3, 5, 2 * NAMES + 4])
-def test_batched_journal_rolls_back_every_file(flush_api, tmp_path, fail_at):
+def test_ram_snapshots_roll_back_every_file(flush_api, tmp_path, fail_at):
     camera, run, _, _ = flush_api
     cam = camera(tmp_path / 'cam')
     before = digests(cam)
@@ -269,6 +312,16 @@ def test_batched_journal_rolls_back_every_file(flush_api, tmp_path, fail_at):
     assert code == 1
     assert body == dict(state='failed', error='injected-write-failure', rollback_complete=True, write_attempted=True)
     assert digests(cam) == before
+
+
+def test_ram_snapshot_allocation_failure_restores_all_targets(flush_api, tmp_path):
+    camera, run, _, _ = flush_api
+    cam = camera(tmp_path / 'cam')
+    before = digests(cam)
+    code, body, _ = run(cam, ['look', '3', 'New'], bytes(1324), A7C2_FAIL_UNDO_ALLOCATION='1')
+    assert code == 1 and body == dict(state='failed', error='undo-memory', rollback_complete=True, write_attempted=True)
+    assert digests(cam) == before
+    assert not (cam / 'tmp_wbshd/a7c2-resource-update.lock').exists()
 
 
 def test_rollback_leaves_fixed_root_unpublished_if_slot_restore_fails(flush_api, tmp_path):
@@ -282,8 +335,7 @@ def test_rollback_leaves_fixed_root_unpublished_if_slot_restore_fails(flush_api,
     with (cam / 'cp/cpapp-b.bin').open('rb') as cp:
         cp.seek(FIXED_ROOT)
         assert cp.read(4) == bytes(4)
-    journal, = (cam / 'setting').glob('a7c2-api.undo.*')
-    assert journal.read_bytes().endswith(b'RBFAIL01')
+    assert (cam / 'setting/a7c2-api.task').read_text().startswith('failed ')
     assert (cam / 'tmp_wbshd/a7c2-resource-update.lock').is_dir()
 
 
@@ -303,19 +355,52 @@ def test_running_task_sync_failure_restores_the_previous_task(flush_api, tmp_pat
     assert digests(cam) == before
 
 
-def test_running_task_restore_sync_failure_keeps_the_recovery_lock(flush_api, tmp_path):
+@pytest.mark.parametrize('previous', [None, 'pending_reload', 'active'])
+def test_running_task_restore_sync_failure_keeps_the_recovery_lock(flush_api, tmp_path, previous):
     camera, run, _, _ = flush_api
     cam = camera(tmp_path / 'cam')
+    task = cam / 'setting/a7c2-api.task'
+    old = f'{previous} 00000000-0000-0000-0000-000000000001 sound\n'
+    if previous:
+        task.write_text(old)
     before = digests(cam)
     code, body, _ = run(cam, ['look', '3', 'New'], bytes(1324), A7C2_FAIL_TASK_DIRECTORY_SYNC='persist')
     assert code == 1 and body == dict(state='failed', error='task-restore-incomplete', rollback_complete=False, write_attempted=False)
-    journal, = (cam / 'setting').glob('a7c2-api.undo.*')
-    assert journal.read_bytes().endswith(b'RBFAIL01')
+    assert (task.read_text() if task.exists() else None) == (old if previous else None)
     assert (cam / 'tmp_wbshd/a7c2-resource-update.lock').is_dir()
     assert digests(cam) == before
 
 
-def test_failed_journal_batch_never_rolls_back_untouched_titles(flush_api, tmp_path):
+def test_fixed_publication_reports_committed_files_if_task_sync_fails(flush_api, tmp_path):
+    camera, run, names, _ = flush_api
+    cam = camera(tmp_path / 'cam')
+    code, body, _ = run(cam, ['look', '3', 'Published'], bytes(1324), A7C2_FAIL_TASK_DIRECTORY_SYNC='pending')
+    assert code == 1 and body == dict(state='failed', error='task-sync', files_committed=True,
+                                      task_committed=False, rollback_complete=False, write_attempted=True)
+    for name in names:
+        assert read_title((cam / 'usr/share/app' / name).read_bytes(), LABELS[2]) == 'Published'
+    with (cam / 'cp/cpapp-b.bin').open('rb') as cp:
+        cp.seek(FIXED_ROOT)
+        assert cp.read(8) == struct.pack('<2I', FIXED_BASE, FIXED_CAPACITY)
+    assert (cam / 'tmp_wbshd/a7c2-resource-update.lock').is_dir()
+    before = digests(cam)
+    code, body, _ = run(cam, ['look', '3', 'Retry'], bytes(1324))
+    assert code == 1 and body == dict(state='failed', error='busy', write_attempted=False)
+    assert digests(cam) == before
+
+
+def test_sound_rolls_back_if_pending_task_sync_fails(flush_api, tmp_path):
+    camera, run, _, _ = flush_api
+    cam = camera(tmp_path / 'cam')
+    before = digests(cam)
+    code, body, _ = run(cam, ['sound', 'mechanical', 'on'], A7C2_FAIL_TASK_DIRECTORY_SYNC='pending')
+    assert code == 1 and body == dict(state='failed', error='task-sync', rollback_complete=True, write_attempted=True)
+    assert digests(cam) == before
+    assert (cam / 'setting/a7c2-api.task').read_text().startswith('rolled_back ')
+    assert not (cam / 'tmp_wbshd/a7c2-resource-update.lock').exists()
+
+
+def test_failed_ram_snapshot_batch_leaves_untouched_titles(flush_api, tmp_path):
     camera, run, names, _ = flush_api
     cam = camera(tmp_path / 'cam')
     titles = {(cam / 'usr/share/app' / name).stat().st_ino for name in names}
@@ -333,32 +418,28 @@ def test_title_rollback_flushes_old_pointer_before_truncating(flush_api, tmp_pat
     for name in names:
         title = cam / 'usr/share/app' / name
         assert title.read_bytes() == title_file('ST')
-        kinds = [kind for kind, ino, _, _ in run.trace if ino == title.stat().st_ino]
+        kinds = [kind for kind, ino, _, _ in run.trace if ino == title.stat().st_ino and kind != 'R']
         assert kinds == ['W', 'F', 'W', 'F', 'W', 'F', 'T', 'F']
 
 
-def test_target_writes_follow_a_durable_journal_and_keep_title_order(flush_api, tmp_path):
+def test_target_writes_follow_ram_snapshots_and_keep_title_order(flush_api, tmp_path):
     camera, run, names, _ = flush_api
     cam = camera(tmp_path / 'cam')
     code, body, _ = run(cam, ['look', '4', 'Ordered'], bytes(1324), A7C2_TRACE='1')
     assert code == 0, body
     trace = run.trace
-    journal = (cam / 'setting' / body['undo']).stat().st_ino
     titles = {(cam / 'usr/share/app' / name).stat().st_ino for name in names}
     cp = (cam / 'cp/cpapp-b.bin').stat().st_ino
-    pending = False
-    for kind, ino, _, _ in trace:
-        if ino == journal:
-            pending = kind == 'W' or (pending and kind != 'F')
-        elif kind == 'W' and ino in titles | {cp}:
-            assert not pending, 'a target byte was written before its journal row was flushed'
+    first_title_write = next(i for i, (kind, ino, _, _) in enumerate(trace) if kind == 'W' and ino in titles)
     for ino in titles:
-        events = [(kind, at, size) for kind, i, at, size in trace if i == ino]
+        assert any(kind == 'R' and i == ino and size == 2 for kind, i, _, size in trace[:first_title_write])
+    for ino in titles:
+        events = [(kind, at, size) for kind, i, at, size in trace if i == ino and kind != 'R']
         assert [kind for kind, _, _ in events] == ['W', 'F', 'W', 'F'], events
         assert events[0][1] > events[2][1] and events[2][2] == 2  # appended record, then its pointer
     root_writes = [at for kind, i, at, _ in trace if kind == 'W' and i == cp and at == FIXED_ROOT]
     assert len(root_writes) == 2  # unpublish first, publish last
-    cp_events = [(kind, at) for kind, i, at, _ in trace if i == cp]
+    cp_events = [(kind, at) for kind, i, at, _ in trace if i == cp and kind != 'R']
     first, last = cp_events.index(('W', FIXED_ROOT)), len(cp_events) - 1 - cp_events[::-1].index(('W', FIXED_ROOT))
     assert cp_events[first + 1] == ('F', 0) and cp_events[last + 1] == ('F', 0)
     assert all(at != FIXED_ROOT for kind, at in cp_events[first + 2:last] if kind == 'W')
