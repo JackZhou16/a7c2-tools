@@ -16,7 +16,9 @@ PQ 按100 nit白、HLG按75%码值参考白转换为SDR，超范围分量会裁�
 
 菜单图标默认开启。已知外观使用约定缩写，其他名称使用 `LUT`，也可输入1–4字符或在图标编辑器另存。菜单图标以26×19单帧灰度PNG嵌入，手机写入器及机内API支持完整原生参数和图标的同一写入事务；旧`/1`继续兼容。USB直接导入图标的旧限制仍保留。
 
-CLI示例：`python -m looktool.compilelook input.cube --input-space slog3-sgamut3cine --output-space rec709 --name "My Look" --output MyLook.a7look`。自备桥接使用`--bridge`，明确不附图标使用`--without-menu-icon`。
+生成器要求填写 1–4 位英文字母或数字作为照片 ID，保存时规范为大写。桌面使用“照片 ID”输入框，命令行使用 `--id`。
+
+命令行可使用 `python -m looktool.compilelook input.cube --input-space slog3-sgamut3cine --output-space rec709 --name "My Look" --id MYLK --output MyLook.a7look`。自备桥接使用 `--bridge`，选择纯色彩文件使用 `--without-menu-icon`。
 
 ## CUBE 文件结构
 

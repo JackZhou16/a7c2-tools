@@ -68,8 +68,9 @@ class CubeCompileTests(unittest.TestCase):
             return result()
         output=self.root/'compiled.a7look'
         with patch.object(r5fit,'fit',side_effect=long_fit):
-            code=compilelook.main([str(source),'--input-space','sony-st-srgb','--raw-dcp',str(paired),'--name','Fixture','--output',str(output)])
+            code=compilelook.main([str(source),'--input-space','sony-st-srgb','--raw-dcp',str(paired),'--name','Fixture','--id','ab12','--output',str(output)])
         self.assertEqual(code,0)
+        self.assertEqual(lookfile.read(output)['id'],'AB12')
         self.assertEqual(source_bytes(lookfile.read(output)['raw_profile']),original)
         self.assertNotEqual(paired.read_bytes(),original)
 

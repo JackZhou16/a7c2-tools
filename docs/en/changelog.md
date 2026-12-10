@@ -1,7 +1,9 @@
 # Changelog
 
-## 3.20 release preparation (2026-12-10)
+## 3.20 release preparation (2026-12-11)
 
+- Add a required user-entered photo ID to the look generator and include stable IDs in the six bundled looks and their catalog.
+- Refresh the six distribution presets from Michael's current C2 resource files, retaining their established names and IDs.
 - Add the reviewed optional histogram-plus-level layout with factory recovery coverage, disabled by default.
 - Re-fit borrowed firmware options in the install guide when look and sound panels expand, including expanded-slot controls.
 - Keep look and sound rollback snapshots in process RAM, retain compact task state, and remove completed legacy undo files before new saves.

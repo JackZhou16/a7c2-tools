@@ -17,7 +17,7 @@ def test_resume_rejects_changed_input_contents(tmp_path,monkeypatch,capsys,sourc
     monkeypatch.setattr(compilelook,'__file__',str(tmp_path/'src/looks/looktool/compilelook.py'))
     calibration=tmp_path/'response.json';calibration.write_bytes((r5fit.ROOT/'data/response.json').read_bytes())
     source=tmp_path/('source.'+source_type);work=tmp_path/'work';output=tmp_path/'result.a7look'
-    argv=[str(source),'--name','Resume fixture','--output',str(output),'--calibration',str(calibration),'--work',str(work)]
+    argv=[str(source),'--name','Resume fixture','--id','RSM1','--output',str(output),'--calibration',str(calibration),'--work',str(work)]
     if source_type=='cube':
         source.write_text('LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n')
         argv+=['--input-space','sony-st-srgb']

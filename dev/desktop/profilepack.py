@@ -167,6 +167,7 @@ def install_files(root=ROOT):
     root=Path(root)
     sys.path[:0]=[str(ROOT/'src'),str(ROOT/'src/looks')]
     from looktool import lookfile,looklabels
+    from desktopapp.presets import DEFAULT_IDS
     folder=root/'desktop-assets/presets/default-six-v1'
     output=root/'build/desktop-install-looks'
     output.mkdir(parents=True,exist_ok=True)
@@ -177,6 +178,7 @@ def install_files(root=ROOT):
         original=json.loads(source.read_text(encoding='utf-8'))
         document={key:value for key,value in original.items()
                   if key not in ('raw_profile','raw_profile_status')}
+        document['id']=DEFAULT_IDS[slot-1]
         if document['name']!=item['name']:raise ValueError('Default look identity differs')
         if document.get('menu_icon') is None:
             from looktool import iconfile
@@ -187,7 +189,7 @@ def install_files(root=ROOT):
         name=f'slot{slot}.a7look';target=output/name
         target.write_text(json.dumps(document,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
         result[name]=target
-        rows.append(dict(slot=slot,name=item['name'],a7look=name,menu_icon_text=item['icon_text']))
+        rows.append(dict(slot=slot,id=document['id'],name=item['name'],a7look=name,menu_icon_text=item['icon_text']))
     catalog=output/'catalog.json'
     catalog.write_text(json.dumps(dict(schema='a7c2-install-looks/1',count=6,
         distribution='windows-default-six-native',profiles=rows),ensure_ascii=False,indent=2)+'\n',encoding='utf-8')

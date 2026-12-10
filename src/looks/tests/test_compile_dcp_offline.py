@@ -60,13 +60,14 @@ def test_offline_compiler_writes_supported_a7look_without_renderer_config(tmp_pa
         return result()
     output=tmp_path/'offline.a7look'
     with patch.object(r5fit,'fit',side_effect=fit), patch('subprocess.Popen',side_effect=AssertionError('No external renderer')), patch('urllib.request.urlopen',side_effect=AssertionError('No network')):
-        assert compilelook.main([str(source),'--name','Offline','--output',str(output)])==0
+        assert compilelook.main([str(source),'--name','Offline','--id','DCP1','--output',str(output)])==0
     doc=lookfile.read(output)
     assert len(lookfile.writer_document(doc))==1215 and doc['schema']==lookfile.FULL_SCHEMA
     assert 'native_photo'not in doc and doc['edit_native']['fitted']==result()[0]
     assert doc['validation']['metrics']['Lightroom_reference_used']is False
     assert rawidentity.source_bytes(doc['raw_profile'])==original
-    assert doc['method']=='R5-C2-Hybrid-native12-grid5-stack3-20261110'
+    assert doc['method']==r5fit.COMMIT
+    assert doc['id']=='DCP1'
 
 
 def test_unsupported_dcp_fails_without_calling_renderer(tmp_path):

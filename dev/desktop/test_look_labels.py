@@ -125,9 +125,14 @@ def test_desktop_compiler_autofill_preserves_manual_icon_and_passes_toggle(monke
         assert window.text('compile_icon')=='TEST'
         box=next(x for x in dialog.findChildren(W.QCheckBox)if x.text().startswith('附带图标'))
         box.setChecked(False);assert not window.fields['compile_icon'].isEnabled()
+        generate=next(x for x in dialog.findChildren(W.QPushButton)if x.text()=='开始生成')
+        assert not generate.isEnabled()
+        window.fields['compile_id'].setText('OWN1')
+        assert generate.isEnabled()
         next(x for x in dialog.findChildren(W.QPushButton)if x.text()=='开始生成').click()
         return 0
     monkeypatch.setattr(W.QDialog,'exec',inspect)
     try:window.compiler_dialog()
     finally:window.close();app.processEvents()
     assert calls[0][0]=='compile_look' and calls[0][1]['include_menu_icon'] is False
+    assert calls[0][1]['look_id']=='OWN1'

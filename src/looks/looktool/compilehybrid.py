@@ -14,6 +14,8 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('source',type=Path)
     p.add_argument('--name',required=True)
+    p.add_argument('--id',dest='look_id',required=True,type=lookfile.normalize_id,
+                   help='Photo identity, 1..4 ASCII letters or digits')
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--dcp-output',type=Path,help='Companion DCP; default is the A7Look filename with .dcp')
     p.add_argument('--work',type=Path)
@@ -121,7 +123,7 @@ def main(argv=None):
     dcpexport.publish(profile_source,companion)
     lookfile.write(a.output,name,table,method=r5fit.COMMIT,
         attribution='Owner-provided reference; Hearts-Ace numerical optimizer adapted to C2',metrics=report,
-        edit_native=edit,raw_profile=raw_profile,source_reference=source_reference,menu_icon=icon)
+        edit_native=edit,raw_profile=raw_profile,source_reference=source_reference,menu_icon=icon,id=a.look_id)
     print('Created '+str(a.output.resolve()),flush=True)
     print('Companion DCP '+str(companion.resolve()),flush=True)
     print('Offline model prediction; actual camera color accuracy has not been established.',flush=True)

@@ -1129,6 +1129,11 @@ class Window(W.QMainWindow):
         form = self.box(layout, '源文件与输出')
         self.field(form, 'compile_source', 'DCP / CUBE', kind='file', filter='Reference (*.dcp *.cube)')
         self.field(form, 'compile_name', '外观名称')
+        self.field(form, 'compile_id', '照片 ID')
+        identity=self.fields['compile_id']
+        identity.setMaxLength(4)
+        identity.setPlaceholderText('输入 1–4 位英文字母或数字，如 NC、CC、RN')
+        identity.setValidator(QtGui.QRegularExpressionValidator(QtCore.QRegularExpression('[A-Za-z0-9]{1,4}'),identity))
         from looktool import lutspaces
         spaces=lutspaces.options()
         input_space=W.QComboBox();output_space=W.QComboBox()
@@ -1189,8 +1194,11 @@ class Window(W.QMainWindow):
         self.field(form, 'compile_hybrid_response', 'C2 Hybrid 响应文件', kind='file', filter='Response (*.json)',
                    value=str(ROOT / 'src/looks/looktool/r5fit/data/response.json'))
         run = W.QPushButton('开始生成')
+        run.setEnabled(identity.hasAcceptableInput())
+        identity.textChanged.connect(lambda *_:run.setEnabled(identity.hasAcceptableInput()))
         run.clicked.connect(lambda: (dialog.accept(), self.launch('compile_look', {
             'source': self.text('compile_source'), 'name': self.text('compile_name'),
+            'look_id':self.text('compile_id'),
             'output': self.text('compile_output'), 'model': self.text('compile_hybrid_response'),
             'include_menu_icon':include_icon.isChecked(),'menu_icon_text':self.text('compile_icon'),
             'input_space': input_space.currentData(),'output_space':output_space.currentData(),

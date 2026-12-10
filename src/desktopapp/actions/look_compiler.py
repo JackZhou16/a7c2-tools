@@ -3,7 +3,7 @@ from pathlib import Path
 
 def run(args):
     from looktool.compilelook import main
-    argv = [args['source'], '--name', args['name'], '--output', args['output'],
+    argv = [args['source'], '--name', args['name'], '--id', args['look_id'], '--output', args['output'],
             '--calibration', args['model'], '--passes', str(args.get('passes', 12))]
     if args.get('evaluations') is not None:
         argv += ['--evaluations', str(args['evaluations'])]

@@ -16,7 +16,9 @@ PQ uses a 100-nit reference white, HLG uses 75% code reference white, and out-of
 
 Menu icons are enabled by default. Known looks use their reviewed short label; unknown names use LUT. Enter 1–4 characters or save a custom image with the icon editor. A single 26×19 grayscale PNG is embedded; updated phone writers submit full native parameters and artwork together through the existing camera API. Legacy /1 files remain supported. The older direct-USB artwork limitation remains.
 
-CLI: `python -m looktool.compilelook input.cube --input-space slog3-sgamut3cine --output-space rec709 --name "My Look" --output MyLook.a7look`. Use `--bridge` for an explicit input mapping or `--without-menu-icon` to opt out of artwork.
+The generator requires a photo ID containing 1–4 ASCII letters or digits. Enter it in the desktop Photo ID field or pass `--id` on the command line. The saved ID is normalized to uppercase.
+
+Run `python -m looktool.compilelook input.cube --input-space slog3-sgamut3cine --output-space rec709 --name "My Look" --id MYLK --output MyLook.a7look`. Use `--bridge` for an explicit input mapping or `--without-menu-icon` to opt out of artwork.
 
 ## CUBE structure
 

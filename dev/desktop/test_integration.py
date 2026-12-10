@@ -77,11 +77,12 @@ class IntegrationTests(unittest.TestCase):
         self.assertIsNone(transport.SERVICE_DRIVER_SETUP)
 
     def test_compile_uses_current_cli_calibration_option(self):
-        args = dict(source='look.cube', name='Look', output='look.a7look', model='response.npz')
+        args = dict(source='look.cube', name='Look', look_id='TEST', output='look.a7look', model='response.npz')
         with patch('looktool.compilelook.main', return_value=0) as compile:
             result = worker.run('compile_look', args, self.root)
         argv = compile.call_args.args[0]
         self.assertIn('--calibration', argv)
+        self.assertEqual(argv[argv.index('--id')+1],'TEST')
         self.assertNotIn('--model', argv)
         self.assertEqual(result['output'], 'look.a7look')
 
