@@ -68,7 +68,7 @@ def camera(tmp_path,files):
     return tmp_path
 
 
-def test_completed_journals_are_removed_except_the_newest(prune,tmp_path):
+def test_all_completed_legacy_journals_are_removed(prune,tmp_path):
     rows=row(0,b'old cp bytes')+row(3,b'old name bytes')
     files={'a7c2-api.undo.Aa0001':journal(rows,b'COMMIT01'),
            'a7c2-api.undo.Aa0002':journal(rows,b'ROLLBK01'),
@@ -76,8 +76,7 @@ def test_completed_journals_are_removed_except_the_newest(prune,tmp_path):
            'a7c2-api.undo.Aa0004':journal(rows,b'COMMIT01')}
     root=camera(tmp_path,files)
     prune(root)
-    assert sorted(p.name for p in (root/'setting').iterdir())==['a7c2-api.undo.Aa0004']
-    assert (root/'setting/a7c2-api.undo.Aa0004').read_bytes()==files['a7c2-api.undo.Aa0004']
+    assert not list((root/'setting').iterdir())
 
 
 def test_unknown_failed_and_malformed_journals_are_kept(prune,tmp_path):
@@ -94,19 +93,19 @@ def test_unknown_failed_and_malformed_journals_are_kept(prune,tmp_path):
           'a7c2-api.task':b'pending_reload 1 look\n',
           'Sony.setting':journal(rows,b'COMMIT01')}
     removed={'a7c2-api.undo.Rm0001':journal(rows,b'COMMIT01')}
-    newest={'a7c2-api.undo.Rm0002':journal(rows,b'ROLLBK01')}
-    root=camera(tmp_path,{**kept,**removed,**newest})
+    removed['a7c2-api.undo.Rm0002']=journal(rows,b'ROLLBK01')
+    root=camera(tmp_path,{**kept,**removed})
     prune(root)
-    assert sorted(p.name for p in (root/'setting').iterdir())==sorted([*kept,*newest])
+    assert sorted(p.name for p in (root/'setting').iterdir())==sorted(kept)
     for name,data in kept.items():assert (root/'setting'/name).read_bytes()==data
 
 
-def test_completed_journals_with_the_same_newest_time_are_all_kept(prune,tmp_path):
+def test_completed_legacy_journals_with_equal_times_are_all_removed(prune,tmp_path):
     data=journal(row(0,b'x'),b'COMMIT01')
     root=camera(tmp_path,{'a7c2-api.undo.Tie001':data,'a7c2-api.undo.Tie002':data,'a7c2-api.undo.Tie003':data})
     for name in ('Tie002','Tie003'):os.utime(root/'setting'/('a7c2-api.undo.'+name),(2_000_000,2_000_000))
     prune(root)
-    assert sorted(p.name for p in (root/'setting').iterdir())==['a7c2-api.undo.Tie002','a7c2-api.undo.Tie003']
+    assert not list((root/'setting').iterdir())
 
 
 def test_symlinked_journal_names_are_not_followed(prune,tmp_path):
@@ -128,8 +127,8 @@ def test_pruning_runs_after_the_lock_and_readiness_checks_but_before_space_check
     ready=source.index('if(!checked)checked=ready(is_look,pending_operation,&previous);')
     remount=source.index('||writable(0)){rmdir(p);goto answer;}')
     pruned=source.index('undo_prune();')
-    space=source.index('if(space_for(0,journal_bytes')
-    begin=source.index('if(undo_begin(')
+    space=source.index('if(space_for(0,1024,1,1)')
+    begin=source.index('undo_started=undo_active=1;')
     assert lock<ready<remount<pruned<space<begin
     # A failed space check after the remount restores read-only mounts first.
     assert '((custom||reset_sound)&&space_for(2,custom?53248:4096,2,2))){if(!restore_mounts())rmdir(p);goto answer;}' in source
@@ -143,7 +142,8 @@ def test_undo_create_failure_explains_the_firmware_update():
     assert camera_error({'state':'failed'})=='相机未确认写入完成；没有重试。'
 
 
-def test_header_write_failure_does_not_leave_an_orphan_journal():
+def test_undo_data_has_no_filesystem_writer():
     source=(ROOT/'src/camera_api/look_undo.h').read_text(encoding='utf-8')
-    begin=source[source.index('static int undo_begin('):source.index('static int undo_record(')]
-    assert 'unlink(undo_path);undo_path[0]=0;return bad("undo-create");' in begin
+    assert 'mkstemp' not in source and 'undo_fd' not in source and 'undo_path' not in source
+    assert 'undo_append' not in source and 'undo_sync(' not in source and 'undo_mark' not in source
+    assert 'free(undo_rows[i].before)' in source

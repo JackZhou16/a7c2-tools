@@ -47,7 +47,7 @@ def require_resolved_previous_ssh(args):
 # Camera error codes stay in the message for diagnostics; known pre-write codes get a hint.
 CAMERA_ERRORS={
     'undo-create':'相机无法在 /setting 新建撤销记录，本次没有写入。旧版机内 API 不会清理已完成的撤销记录，'
-                  '多次保存后可能占满该分区；请用当前版本重新生成并刷入固件，新版会在写入前清理已完成的旧记录。'}
+                  '多次保存后可能占满该分区；请用当前版本重新生成并刷入固件，新版使用 RAM 撤销缓存并清理已完成的旧记录。'}
 
 
 def camera_error(response):
