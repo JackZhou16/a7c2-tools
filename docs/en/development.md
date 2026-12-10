@@ -1,5 +1,15 @@
 # Development guide
 
+## Reviewed maintenance fixes (2026-12-10)
+
+The screen-reader cleanup restores the five incandescent/fluorescent White Balance preset rows. Desktop startup accepts historical job records, and first-trust cleanup permits its own temporary files while checking other active transactions. Session telemetry handling includes the observed `02cf1492` zero-to-nonzero stamp.
+
+Look and sound rollback snapshots live in the command process RAM and are released on exit. New saves remove completed legacy undo files and atomically publish the compact `a7c2-api.task` state. Target writes retain ordered flushing and byte readback. The host preserves recovered replies and unresolved batch outcomes across workspaces.
+
+Ordinary fixed-region generation initializes active code/data tails and the initial state page. The resident 4.x pre-capture profile has four startup copies, including two state sources, and uses its existing startup initializer. Private 4.20 maintenance packages refresh the White Balance flags and production API/SSH components on the cleaned per-slot images, with 34-pixel playback text and the existing pre-capture modules.
+
+The optional histogram-plus-level display defaults off. The installation guide recomputes its height when firmware options expand. Current native tests and signed-package readback establish offline evidence. Physical installation and display acceptance require their own observations.
+
 ## Current 3.20 preparation (2026-12-10)
 
 The desktop LUT selector defaults to twelve slots and offers eighteen. The disabled selector uses six. Public generation expands the ordinary fixed CP bank, its native consumers, the AP model and all regional defaults. The camera API is compiled for the resulting count. USB and Wi-Fi return that API's advertised slots to the write editor.
