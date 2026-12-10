@@ -46,13 +46,64 @@ static int undo_id(int fd) {
     return bad("undo-target");
 }
 
+/* A completed journal is inert: nothing replays it after COMMIT01 or a verified
+   ROLLBK01. Journals were never removed, so the small VFAT /setting can stop
+   accepting new ones (undo-create). Before a new transaction, remove completed journals except
+   the newest. Unknown, RBFAIL01, truncated or malformed journals stay. */
+static int undo_journal_name(const char *name) {
+    static const char prefix[]="a7c2-api.undo.";size_t n=sizeof prefix-1;
+    return strlen(name)==n+6&&!memcmp(name,prefix,n)&&
+        strspn(name+n,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")==6;
+}
+static int undo_read_exact(int fd,void *out,size_t size,off_t at) {
+    unsigned char *p=out;
+    while(size){ssize_t n=pread(fd,p,size,at);if(n<0&&errno==EINTR)continue;if(n<=0)return -1;p+=n;size-=(size_t)n;at+=n;}
+    return 0;
+}
+static uint64_t undo_get64(const unsigned char *p){uint64_t v=0;for(int i=7;i>=0;i--)v=v<<8|p[i];return v;}
+static int undo_finished(int directory,const char *name,struct stat *st) {
+    int fd=openat(directory,name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC),finished=0;
+    if(fd<0)return 0;
+    unsigned char token[32];off_t at=8;unsigned rows=0;
+    if(fstat(fd,st)||!S_ISREG(st->st_mode)||st->st_size<16||st->st_size>(off_t)UNDO_LIMIT*(32+1024*1024)+16||
+       undo_read_exact(fd,token,8,0)||(memcmp(token,"A7IUNDO1",8)&&memcmp(token,"A7IUNDO2",8)))goto done;
+    while(at<st->st_size){
+        if(st->st_size-at<8||undo_read_exact(fd,token,8,at))goto done;
+        if(!memcmp(token,"COMMIT01",8)||!memcmp(token,"ROLLBK01",8)){finished=at+8==st->st_size;goto done;}
+        if(st->st_size-at<32||++rows>UNDO_LIMIT||undo_read_exact(fd,token,32,at))goto done;
+        uint64_t id=undo_get64(token),keep=undo_get64(token+24);
+        if(id>name_count+9||keep>1024*1024||keep>(uint64_t)(st->st_size-at-32))goto done;
+        at+=32+(off_t)keep;
+    }
+done:close(fd);return finished;
+}
+static int undo_newer(const struct stat *a,const struct timespec *b) {
+    return a->st_mtim.tv_sec>b->tv_sec||(a->st_mtim.tv_sec==b->tv_sec&&a->st_mtim.tv_nsec>b->tv_nsec);
+}
+static void undo_prune(void) {
+    char p[640];path(p,sizeof p,"/setting");DIR *d=opendir(p);
+    if(!d)return;
+    int directory=dirfd(d),found=0,removed=0;struct timespec newest={0,0};struct dirent *e;struct stat st;
+    while((e=readdir(d)))
+        if(undo_journal_name(e->d_name)&&undo_finished(directory,e->d_name,&st)&&(!found||undo_newer(&st,&newest))){newest=st.st_mtim;found=1;}
+    rewinddir(d);
+    while(found&&(e=readdir(d)))
+        if(undo_journal_name(e->d_name)&&undo_finished(directory,e->d_name,&st)&&undo_newer(&st,&newest)==0&&
+           (st.st_mtim.tv_sec!=newest.tv_sec||st.st_mtim.tv_nsec!=newest.tv_nsec)&&!unlinkat(directory,e->d_name,0))removed=1;
+    if(removed)fsync(directory);
+    closedir(d);
+}
+
 static int undo_begin(int whole_files) {
     path(undo_path,sizeof undo_path,"/setting/a7c2-api.undo.XXXXXX");
     undo_fd=mkstemp(undo_path);
     if(undo_fd<0)return bad("undo-create");
     fcntl(undo_fd,F_SETFD,FD_CLOEXEC);
     undo_created=1;
-    if(transfer(undo_fd,whole_files?"A7IUNDO2":"A7IUNDO1",8,0,1)||fsync(undo_fd))return bad("undo-create");
+    if(transfer(undo_fd,whole_files?"A7IUNDO2":"A7IUNDO1",8,0,1)||fsync(undo_fd)){
+        /* Nothing was journaled or changed yet: do not leave an orphan behind. */
+        close(undo_fd);undo_fd=-1;unlink(undo_path);undo_path[0]=0;return bad("undo-create");
+    }
     if(sync_setting_dir("undo-directory","undo-sync"))return -1;
     undo_active=1;return 0;
 }
