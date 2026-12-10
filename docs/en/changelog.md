@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The on-camera installer restores attempted windows in reverse order after a failed write, including a partially written window. It verifies the full original state after rollback.
+
 - The camera's Wi-Fi SSH daemon keeps the current listener when interface enumeration fails and retries with bounded backoff. A successful query that confirms address loss still stops the listener.
 
 - Fix the on-camera look and shutter-sound recovery journal after short writes or a failed commit sync. Rollback records a single final status after the last complete record. If the previous commit marker cannot be cleared and synced, the camera keeps the transaction lock and stops before restoring target files.
