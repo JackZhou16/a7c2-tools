@@ -36,6 +36,10 @@ ENVIRONMENT = 'A7C2_LANGUAGE'   # Manual override for testing and support.
 SETTING = 'language'            # Key in desktop.json, written by the picker.
 
 STRINGS = {
+    'firmware.histlevel': {'zh-CN': 'DISP 直方图页同时显示水平仪', 'en': 'Show the level on the DISP histogram page'},
+    'firmware.histlevel_tip': {
+        'zh-CN': '取景器与背屏的直方图页使用索尼内置的直方图和水平仪布局，实机显示待验证。',
+        'en': 'Uses Sony’s built-in histogram-and-level layout for the finder and monitor. Physical display validation is pending.'},
     # Sidebar and window shell
     'sidebar.detail': {
         'zh-CN': '电脑端制作与编辑\nSSH / USB 更新 · {version}',

@@ -36,6 +36,15 @@ def test_local_firmware_dependencies_and_mandatory_voice_cleanup(app):
     view.close()
 
 
+def test_histogram_level_firmware_option_is_off_by_default(app):
+    with patch.object(window,'load_settings',return_value={}):view=window.Window()
+    assert view.local_histlevel.text()=='DISP 直方图页同时显示水平仪'
+    assert not view.local_histlevel.isChecked() and view.firmware_args()['histogram_level'] is False
+    view.local_histlevel.setChecked(True)
+    assert view.firmware_args()['histogram_level'] is True
+    view.close()
+
+
 @pytest.mark.parametrize('selection',['mechanical','electronic','both'])
 def test_save_button_sends_the_current_target(app,selection):
     with patch.object(window,'load_settings',return_value={}):view=window.Window()

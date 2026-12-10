@@ -46,6 +46,9 @@
 - Fix an existing install-guide layout bug (in both languages): turning on "Choose looks" or a custom sound inside the guide's firmware step no longer makes the pre-flash notice and build button overlap the features card. `dev/desktop/test_install_guide_layout.py` covers it. The Chinese interface text is unchanged; the log keeps `reloadguide`/`connectionguide` wording, and a test keeps the Chinese dialog text identical to it.
 - Logs, job status lines, exception messages and hardware identifiers stay untranslated. `dev/desktop/test_i18n.py` checks that the tables are complete, placeholders match, and switching updates widgets without clipping or overflow. No camera behavior changed and there is no physical test.
 
+- Optional local-firmware feature (GUI checkbox, off by default; CLI `--histogram-level`): the DISP Histogram page on monitor and viewfinder also shows the digital level, using Sony's built-in Histogram&Level layout column; the DISP setting row is labelled "Histogram&Level". Eight bytes in `appFw.so`, exactly reversible, included in the factory-reset regions.
+- Offline only: byte guards, composer ownership with all other firmware features, and Unicorn runs of both official presenter lookups. No physical camera acceptance yet; the version stays 3.11.
+
 ## 3.11
 
 Fixed a known custom-look bug.

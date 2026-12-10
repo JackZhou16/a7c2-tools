@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'src/looks'), str(ROOT / 'src/shutter_sound')]
 from desktopapp.worker import setup_runtime
 setup_runtime()
-from looktool import checkpointworker, device_layout, photoio, photofull, photobuild, six, uploadpending,voicelock,whitebalance
+from looktool import checkpointworker, device_layout, histlevel, photoio, photofull, photobuild, six, uploadpending,voicelock,whitebalance
 from looktool.devicesession import modules
 
 
@@ -49,6 +49,8 @@ def main():
     for at,old,new in voicelock.WINDOWS+voicelock.WB_PRESET_WINDOWS:
         if programs['appFw.so'][at:at+len(old)]!=old:raise ValueError('Original voice disable region differs')
         regions['appFw.so'].append((at,len(old)))
+    if histlevel.active(programs['appFw.so']):raise ValueError('Original DISP histogram region differs')
+    regions['appFw.so'].extend((at,len(old)) for at,old,_ in histlevel.WINDOWS+histlevel.MENU_WINDOWS)
     for spec in runtime['cp_sources']:
         regions['cpapp-b.bin'].extend((w['offset'], len(bytes.fromhex(w['before']))) for w in spec['windows'])
     regions['cpapp-b.bin'] += [(six.TABLE_FILE, 32 + 6 * six.TABLE_BYTES),

@@ -561,6 +561,7 @@ class Window(W.QMainWindow):
         return dict(sony_firmware=self.text('firmware_source'),workspace=self.text('firmware_output'),
                     update_version=self.text('firmware_update_version'),
                     fl23=self.local_fl23.isChecked(),whitebalance=self.local_wb.isChecked(),
+                    histogram_level=self.local_histlevel.isChecked(),
                     sound=self.local_sound.isChecked(),ssh=self.local_ssh.isChecked(),
                     custom_looks=self.local_looks.isChecked(),vertical=self.local_vertical.isChecked(),
                     precapture=False,voice_cleanup=True,
@@ -593,6 +594,8 @@ class Window(W.QMainWindow):
         self.local_looks=i18n.bind(W.QCheckBox(),'firmware.looks');self.local_looks.setChecked(True)
         self.local_vertical=i18n.bind(W.QCheckBox(),'firmware.vertical');self.local_vertical.setChecked(True)
         self.local_voice=i18n.bind(W.QCheckBox(),'firmware.voice')
+        self.local_histlevel=i18n.bind(W.QCheckBox(),'firmware.histlevel')
+        i18n.bind(self.local_histlevel,'firmware.histlevel_tip','setToolTip')
         self.local_voice.setChecked(True);self.local_voice.setEnabled(False)
         self.local_ssh=i18n.bind(W.QCheckBox(),'firmware.ssh');self.local_ssh.setChecked(True)
         i18n.bind(self.local_ssh,'firmware.ssh_tip','setToolTip')
@@ -641,7 +644,7 @@ class Window(W.QMainWindow):
         self.local_looks.toggled.connect(custom_changed)
         self.local_look_choices.idToggled.connect(lambda _index,_checked:refresh_looks())
         refresh_looks()
-        for item in (self.local_voice,self.local_fl23,self.local_wb,self.local_sound):layout.addWidget(item)
+        for item in (self.local_voice,self.local_fl23,self.local_wb,self.local_histlevel,self.local_sound):layout.addWidget(item)
         sound_layout=layout
         self.local_sound_panel=W.QFrame();self.local_sound_panel.setProperty('subpanel',True)
         sounds=W.QVBoxLayout(self.local_sound_panel);sounds.setContentsMargins(16,12,16,14);sounds.setSpacing(10)
