@@ -97,15 +97,16 @@ def run(request_path):
     from desktopapp import presets
     look=source/'api/user.a7look';shutil.copyfile(presets.catalog()[0]['path'],look)
     before=look.read_bytes()
-    assert firmwarelocal.prepare_output(source,inputs=(look,))==source.resolve()
+    try:firmwarelocal.build(dict(workspace=str(source),sony_firmware='unused',custom_looks=True,
+                                looks=[dict(slot=1,path=str(look))]),folder/'unused-job')
+    except ValueError:pass
+    else:raise AssertionError('source inside output removed')
     assert look.read_bytes()==before
-    checks.append('build_preflight_preserves_selected_input')
-    cleanup=(folder/'cleanup').resolve()
-    stage=cleanup/(firmwarelocal.STAGE_PREFIX+'smoke')
-    (stage/'api').mkdir(parents=True)
-    (stage/'api/a7c2-api').write_bytes(b'intermediate')
-    candidate=stage/'BODYDATA.DAT';candidate.write_bytes(b'final')
-    firmwarelocal.finish_output(stage,dict(signed=True,candidate=str(candidate)),folder/'cleanup-job',destination=cleanup)
+    checks.append('API_output_cleanup_preserves_selected_input_on_conflict')
+    cleanup=folder/'cleanup';(cleanup/'api').mkdir(parents=True)
+    (cleanup/'api/a7c2-api').write_bytes(b'intermediate')
+    (cleanup/'BODYDATA.DAT').write_bytes(b'final')
+    firmwarelocal.finish_output(cleanup,dict(signed=True),folder/'cleanup-job')
     assert [p.name for p in cleanup.iterdir()]==['BODYDATA.DAT']
     checks.append('successful_no_SSH_output_removes_API_intermediates')
     report=dict(passed=True,version='3.11',checks=list(dict.fromkeys(checks)),feature_combinations=results,

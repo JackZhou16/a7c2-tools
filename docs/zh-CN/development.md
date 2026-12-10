@@ -1,127 +1,5 @@
 # 开发说明
 
-## 固件产物发布与传输回执（2026-12-09）
-
-普通固件和恢复包在所选输出卷的独立暂存目录内生成。完成签名、读回和主机记录准备后，只替换已校验的目标文件。构建失败时保留旧产物和目录内其他文件。相机资源锁检查只返回 `busy` 时记录为 `NOT_STARTED`。回执不完整或批次已写入部分槽位时继续保留待核对状态。USB 核对先单独存档收回的命令回执，再清理机内文件，后续状态响应另存。
-
-## 任务发布与回滚（2026-12-09）
-
-初始任务文件已改名、但目录刷盘失败时，恢复上一次任务及其启动标识后才释放锁。无法确认恢复时保留锁和任务状态。进程内撤销表在首次尝试写入或替换目标前标记对应行，因此 RAM 快照批次失败时尚未写入的行保持原状。密码 SSH 即使先收到退出状态，也会继续排空两个输出流直到 EOF。恢复参考和共享备份对象均按已校验的长度解压。
-
-## 稳定性复核（2026-12-09）
-
-上次 SSH 外观或声音写入结果待核对时，新桌面写入会在替换原任务目录引用前停止。相机当前任务仅供观察共享状态。批量标题写入每个文件只保留一个可写撤销描述符，回滚先刷盘旧指针，再截去追加数据。撤销某行失败时停止后续回滚，并保留恢复锁和失败任务状态。Wi-Fi 监听器退出后在原地址按 1–32 秒退避重启，监听器正常运行时不安排定时唤醒。ext2 镜像首次写入前检查块分配，编辑后再读回。检查点暂存文件由创建者独占并清理。
-
-## 相机 API 的 RAM 撤销与有序写入（2026-12-10）
-
-`look_undo.h` 通过 `undo_record()` 与 `undo_snapshot_file()` 将原始数据保存在有界进程内存中，`undo_close()` 释放缓存和保留的描述符。`replace_ordered()` 先捕获整批快照，再依次刷盘并读回目标行。标题记录先于指针，追加图标先于引用窗口，CP 声音各行按序写入。`replace_unpublished()` 为被单独刷盘发布字隐藏的行合并目标刷盘，目前用于 `FIXED_ROOT` 持久置零与 `fixed_publish()` 之间的固定库槽位、目录和掩码。`names_publish()` 捕获全部标题行后复用描述符发布。最小任务文件使用原子发布和目录刷盘，进程退出后 RAM 撤销数据释放。结果未知时依据任务状态和目标读回核对。旧 `undo` 命令兼容读取历史日志，`undo_prune()` 清理全部结构合法且已完成的旧日志。`dev/desktop/test_camera_api_flush.py` 通过正常命令入口运行主机夹具和故障注入，核对目标顺序、回滚及新撤销日志文件数量为零。
-
-## 稳定性、功耗与 FDAT 性能加固（2026-12-06）
-
-- **常驻 AP 守护进程唤醒与空闲 SSH 超时（`src/camera_api/wifi_ssh.c`、`src/desktopapp/sshboot.py`）**：`wifi-ssh` 是 `/sbin/init2` 拉起的唯一常驻进程。现通过 `netlink_needs_refresh()` 解析 netlink 消息头并记录 `active_ifindex`，过滤 Broadcom `bcmdhd` 已就绪链路的 `RTM_NEWLINK` 扫描／RSSI／省电抖动及环回／无关接口事件，避免无谓触发 `getifaddrs()` 与 `/sys/class/net/.../wireless` `stat()`；同时处理 `wake_pipe[0]` 与 netlink 套接字的 `POLLERR`/`POLLHUP`/`POLLNVAL` 防止 100% CPU 忙等，将非阻塞排空上限提高至 256 并配合 `MSG_PEEK` 溢出刷新，在 `wait_child_bounded()` 中等待 `wake_pipe[0]` 实现毫秒级 `SIGCHLD` 唤醒。`sshboot.py` 将 Dropbear 参数由 `-I 0` 改为 `-I 300`，同时保留 `-K 0`（零保活无线电唤醒）。
-- **冷／热启动延迟核查与修复（`src/looks/looktool/fixedregion.py`、`dev/firmware/edit_ext2.py`、`src/camera_api/wifi_ssh.c`，基于真实 2.01 `loader_nor.bin` / `im.elf` / `upm.ko` / `vmlinux` / `cpapp-b.bin` / `nflasha15` 反汇编与布局实测）**：
-  - **CP 早期启动未开缓存 4 MiB 清零（`fixedregion.py`）**：`cpapp-b.bin` 在 `0x108018..0x108044` 关闭 MMU 与 I/D 缓存，直到 `0x108728`（`bl 0x108070`）才重新启用分支预测、MMU 与缓存（原厂 `0x1083bc`/`0x108530` 在 MMU 关闭阶段仅拷贝 380 字节、清零 1,048 字节）；且 `loader_nor.bin`（`0xfe0529e8`）在 `hotboot`（模式 2）跳过 NOR 重载后 CP 仍从 `0x108000 → 0x1083A0` 启动。此前 `fixedregion.py` 在 `0x1083A0` 处以关闭 MMU／缓存（Strongly-Ordered 非缓冲写）方式调用 `0x108c54` 清零全部 4 MiB（`0x02700000..0x02B00000`），约 60.6 万条未缓存 ARM 指令。现改为仅拷贝有效 `code`/`data` 载荷，并仅清零两段尾部对齐 4 KiB 页余量与 `STATE_START` 首个 4 KiB 头页（未缓存清零由 4,194,304 字节降至 ≤ 12,288 字节；真实 2.01 `cpapp-b.bin` Unicorn 仿真下 `copier` 执行真实 `0x108974`/`0x108a04`/`0x108c54` 由约 60.6 万条指令降至 17,413 条，RAM 与 NOR 模式均逐字节一致且精确可逆）。
-  - **等长 ext2 文件原位覆写保序（`dev/firmware/edit_ext2.py`）**：实测 2.01 `nflasha15`（770 MB ext2，块大小 1 KiB）中原厂 `/lib/appFw.so`（99,960,744 字节、97,618 块、inode `136922`）呈 100% 顺序连续布局（仅 396 段，跨块 `611,940..716,862`）。此前 `edit_ext2.py` 在删除 15 个 `/share/screenreader/*.bin` 语音包后再以 `debugfs rm + write` 重建同尺寸 `/lib/appFw.so`，会将其打散落入前序空闲碎片，拖慢冷启动 `im.elf` `dlopen("/usr/lib/appFw.so")` 的 eMMC 顺序预读。现新增 `_try_inplace_replace()`：仅在严格校验 ext2 超级块、块组描述符、目录链路、常规文件 inode（单硬链 `i_links_count == 1`、权限／大小一致、无稀疏洞／无特殊标志）及全部直接／一二三级间接块无重复越界后，合并连续块段原位流式覆写并 `fsync`（仍执行后续 `stat` 复核、`e2fsck -fn` 与独立 `ext2.readExt2()` 读回）；不满足条件时零改动回退既有 `rm + write`。实测对真实 2.01 770 MB `nflasha15` 原位替换 100 MB `/lib/appFw.so` 仅耗时 0.176 秒，全镜像仅变化补丁本身对应的字节，完整保留原厂 396 段顺序布局与 inode 元数据。
-  - **常驻 AP 守护进程启动模式门控、单调截止时间与后台优先级（`wifi_ssh.c`）**：`main()` 启动时先校验 `/proc/udm/upm_bootmode`（不存在时放行以兼容无 `upm.ko` 的 Linux 命名空间测试，存在时仅在精确为 `NORM` 时继续运行，在 `USB_CHARGE`、`ADJUST`、`BIS` 等非正常开机模式下直接退出 0，并对 `read` 增加有界 `EINTR` 重试）；`wait_child_bounded()` 改用 `CLOCK_MONOTONIC` 截止时间，消除 `wake_pipe[0]` 遇到 `POLLERR`/`POLLHUP`/`POLLNVAL` 时的 0 延迟忙等、`POLLIN|POLLHUP` 同达时多余等待一个 `STOP_STEP_MS` 以及 `EINTR`／干扰唤醒提前耗尽宽限步数的问题，并将默认 `STOP_TERM_STEPS` 由 30（1.5 秒）收紧至 16（0.8 秒）；`detach_daemon()` 尽力调用 `setpriority(PRIO_PROCESS, 0, 10)` 降低后台调度优先级，避免冷启动或热唤醒阶段与 `bootin.elf`/`im.elf` 争抢 CPU。
-  - **WBI2→WBI3 与热启动机制实证**：反汇编 2.01 `im.elf`（`0x404860..0x4048f0`）、`upm.ko`（`0x5b28`、`0x91a0`）、`loader_nor.bin`（`0xfe051a94`）与 `vmlinux`（`0x65090`、`0x31e4a8`）证实，零售机正常关机（`EV OFF`）始终向 `/sys/power/state` 写入 `"mem"`（仅工厂 BIS 模式 `off_factor == 0x99` 会写 `"warm"` 生成 WBI 快照），`off_mode` 保持 `0x1b`（`HOT OFF`）。因此 `firmwarewbi.py` 的 WBI2→WBI3 失效策略会**永久**禁用 `ssboot`（模式 11）／`loadoff`（模式 13，插电池预载）（这是避免加载旧官方 `appFw.so` 快照页的必需安全措施）；刷机后未拔电池的常规开关机快速启动依赖 DDR 自刷新保持的 `hotboot`（模式 2），拔电池或关机休眠失败（`pm.sus_error != 0`）则回落完整冷启动（`cldboot` 模式 1）。同时已排除运行时读取 `/dev/nflasha1` 授信密钥、版本头 `3.11`、`e2fsck`/`dosfsck`、`usbsettings.py` BKID 及 CP `0x108c54` 对齐等其他潜在诱因。
-- **耗电架构核查结论（基于本机真实 2.01 `cpapp-b.bin` 反汇编）**：核对 2.01 `0x1084bc..0x108520` 与 `0x108768` 确认 `fixedregion.py` 使用与原厂一致的可缓存 MMU 属性（标志 `15`/`12`，并非非缓存映射）。自定义外观 1..6 槽位下，`uploadpending.py` + `runtime-v1.json` 保持实时取景 LUT 调度（收到硬件确认后跳过稳态 1,620 字节 MMIO 上传，避免旧版 `uploadgate.FORCED` 每帧关中断写入）；旧版非固定槽 `photofull.py` 每次 LUT 钩子调用会执行约 11.2 KiB 逐字节 FNV-1a 哈希（单帧约 44.7 KiB），3.11 默认 `fixed_looks=True`（`fixedbankcode.py`）已消除该开销。离线回归测试（含 `test_wifi_ssh.py`、`test_fixedregion_boot.py`、AArch64 `musl` `-Wall -Wextra -Werror` 交叉编译及真实 2.01 CP Unicorn 仿真）均通过；实体机冷／热启动耗时与休眠行为仍需真机实测。
-- **机内 API 与独立 AArch64 worker 加固（`src/camera_api/{command,usb_command}.c`、`src/fl23/native/{probe,runtime}.c`、`src/vertical/native/{vertical_probe,vertical_ram}.c`、`src/looks/native/{names,resource_files}.c`、`dev/ssh/temporary.c`）**：`command.c` 新增 `sound_state(fd, &canonical)`，使 `sound_switch()` 仅在 `next == current && canonical` 时跳过写入（修复从相同标志位的原厂或旧版 CP 声音布局切换时静默不写规范化字节的问题），并在 `/usr` 重挂只读前同步 `/usr/share/avsystemsound` 与 `/usr/lib`；`usb_command.c` 在写入 `a7c2.api.result` 后同步 `/tmp/jiritsu` 目录；`probe.c`、`runtime.c`、`vertical_probe.c` 与 `vertical_ram.c` 补齐 `pread_exact_fd()`/`write_all()`（`vertical_ram.c` 保持单次不重放 4 字节 RAM `pwrite`）；`names.c`、`resource_files.c` 与 `dev/ssh/temporary.c` 为 `EINTR` 循环加上界并补齐 `/proc/mounts` 截断行检查。已使用 Zig 0.13.0 可复现重建两处分发的 `probe.so`（4416 字节）、`runtime.so`（5560 字节）及 `manifest.json` 摘要，并重建 `src/vertical/assets/` 下全部 5 个 worker。
-- **桌面端 FDAT 吞吐优化（`src/desktopapp/vendor/fwtool/{io/__init__,sony/fdat}.py`、`src/desktopapp/{firmwaresign,firmwarelocal}.py`）**：`ChunkedFile` 由 O(N²) `bytes` 切片改为 O(1) `bytearray` 游标；`AesCbcCrypter.decrypt()` 与 `firmwaresign.encrypt_stream()` 以 4 MiB 批次结合 NumPy uint16 小端向量化校验／打包（首块仍单独解密以 1 KiB 快速拒错密钥，无 NumPy 时自动回退纯 Python）；`firmwarelocal.decode()` 与 `firmwaresign.verify_container()` 改用 4 MiB 流式读写块。离线验证：140 项宿主测试通过，42 项 AArch64 Unicorn worker 仿真通过（覆盖 `EINTR` 与分段读写），32 MiB 加密／解密提速 1.6×／1.7× 且逐字节一致，本地 2.01 `BODYDATA.DAT`（1087.1 MiB）10.73 秒完成解码且 SHA-256 逐字节一致。实体机续航、发热与拍摄防卡死仍需真机测试。
-
-## 回滚时保留先前任务（2026-12-03）
-
-相机在同一次开机期间已有更新等待重启时，仍可接收外观写入。如果字节回滚成功，机内 API 会恢复先前的 `pending_reload` 记录，并在响应中返回本次写入错误及回滚结果。此前有更新待生效时，须观察到新的开机标识才允许再次写入声音。桌面端保留本地结果未明的写入记录，另行记录相机的共享任务状态。在同一工作区查询状态只发出只读请求，原写入保留为待核对。
-
-## 机内 API 写入进程隔离（2026-12-03）
-
-机内 API 只在命令拥有自己的进程组时开始写入。命令以会话首进程启动时，已有的独立进程组也符合条件。如果 `setpgid` 失败且命令仍在调用方的进程组内，API 会在加锁、打开回滚日志、变更挂载前返回 `transaction-process-group`。主机故障注入覆盖外观和声音写入，启用声音的 2.01 配置已通过 Linux AArch64 交叉编译。
-
-## 竖屏帧资源写入预检（2026-12-03）
-
-`portrait_frames.c` 在预检时记录每个资源的设备号、inode 和文件大小。以可写方式重新打开后，程序在首次写入或截断前对全部资源复核这些值、修改区段及追加数据。如果映射检查在请求可写挂载前拒绝操作，程序只读取现有挂载状态。尝试切换为可写后，即使挂载或读回失败，也会执行只读恢复。上述路径已通过 AArch64 仿真验证。
-
-## 竖屏别名恢复程序（2026-12-03）
-
-两个版本读取原始图像库时都使用 AArch64 的 `O_NOFOLLOW | O_CLOEXEC`，打开目录时还使用 `O_DIRECTORY`。目录同步后的关闭错误会进入现有的失败与回滚流程。恢复版会在请求切换为可写挂载前拒绝新增别名。两份二进制已用 Zig 0.13.0 重建，并在 AArch64 仿真中完成验证。 [Linux AArch64 文件标志](https://github.com/torvalds/linux/blob/master/arch/arm64/include/uapi/asm/fcntl.h)
-
-## 内核日志读取中断后的 WBI 读回（2026-12-03）
-
-WBI 程序在固定缓冲区内读完整的 sysfs 值。非阻塞内核日志读取遇到 `EINTR` 或 `EPIPE` 时会在原有的 32 次读取上限内继续，并在找到本次清除记录后停止。原有写入顺序、sysfs 读回校验及回报格式继续生效。两个随包分发的 AArch64 程序已用 Zig 0.13.0 重建，Unicorn 测试直接执行随包二进制并核对回报。 [Linux 内核日志 ABI](https://www.kernel.org/doc/Documentation/ABI/testing/dev-kmsg)
-
-## 安装程序挂载状态校验（2026-12-03）
-
-FL23 安装程序在 8 KiB 缓冲区内读取 `/proc/mounts` 直至 EOF。读取被中断时最多重试三次，随后确认只有一条完整的 `/usr` 记录且挂载模式符合预期。使用 Zig 0.13.0 调用 `looktool.nativebuild.compile_worker` 编译 `installer.c` 和 `patch_manifest.h`，两个发行目录使用相同的 ELF 和 SHA-256。AArch64 仿真测试核对了实际随包分发的 ELF 在正常、分段、重复和截断输入下的预检结果。
-
-## Wi-Fi SSH 监听器关停（2026-12-03）
-
-使用 `waitid(WNOWAIT)` 确认监听器退出，在其 PID 仍保留时向同进程组内的残留进程发出终止信号，随后回收监听器并移除会话目录。已进入独立进程组的相机写入可以继续。关停沿用现有的时间上限，超时且仍无法回收时会保留对监听器的记录。
-
-QEMU 项目的宿主侧关机用例用于核对会话如何确认并完成关停。固件改动已通过宿主进程组测试和 AArch64 交叉编译。全系统仿真和真机 Wi-Fi 关停仍待验证。 [QEMU 关机测试](https://github.com/chocotan/a7c2-qemu/tree/b3ad9f3/runtime/analysis)
-
-## 隔离可选启动脚本（2026-12-03）
-
-开启或关闭 SSH 时，生成的启动脚本都会先拉起索尼原厂的 `bootin.elf`，随后将可选的 `/log/a7c2-start.sh` 交给后台进程。后台进程仅在正常启动时运行可读的普通脚本，并使用独立的标准输入输出。依赖后续初始化的脚本可以在后台等待，`init2` 会继续运行。脚本输出写入 `/dev/null`。离线 shell 测试复现了原先的启动等待，语法检查使用本地原厂 2.01 根文件系统中的启动脚本。
-
-## 机内守护进程、API 与固定槽位稳定性加固（2026-12-01 – 2026-12-02）
-
-基于本机只读 2.01 官方固件（不纳入 Git）开展 AP/CP 反汇编与双核 Unicorn 仿真审计（Pass 10），逐项核清底层的硬件／汇编疑点并修复三处真实固件稳定性缺陷：（1）在 `src/shutter_sound/targeted_sound.py` 中，原 `SHARE_AFTER` v2 仅尾调用 `0x34d3628`（`dmm_alloc_share`，IPC `op 0x21 option=0`），该函数只增加 CP 端 `share_count` 而跳过 `0xC1EA52`（取址），导致 7 个共享机械声道均收到 `cp_addr = 0x0`、`size = 0x0` 且 `open_count` 失衡（`share_count=8, open_count=1`）；v3 在已废弃的 `MISSING` 致命块 `0x2759b78`（紧随 `SLICE_HELPER` 之后）新增 36 字节 `SHARE_OPEN_HELPER`，先调 `0x34d3628`，在 `[resp+0x18]` 非零时直接返回，否则尾调用 `0x34d35a8`（`dmm_open`，IPC `op 0x24`），且保持 `SHARE_AFTER` 前 64 字节与 v2 完全一致，并在 `targeted_sound.py`、`cameraapi.py` 与 `command.c`（新增 `previous2`）支持 stock/v1/v2 → v3 原子升级与还原；真实 2.01 `appFw.so` + `cpapp-b.bin` DMM 双核 Unicorn 仿真验证全部 8 个机械声道均取得有效物理地址与长度，关机 8 次 `0x34d36e8` 全部返回 `0` 并完整释放段内存（`share_count=0, open_count=0, state=0, freed_segs=1`）。（2）`boot_sound.restore_priority()` 与 `direct.restore_priority()` 为 `factory_reset`、`sound_restore`、`sound_reset`、`preview_native` 与 `preview_legacy` 建立三级断电安全拆钩顺序：先撤 `BOOT`（0 级），再撤 `SHARE_ALLOC_CALL`、`SLICE_CALL` 以及 CP `uploadpending` 调用／分支钩子 `0x13550c`/`0x13554c`/`0x682ac8`（1 级），最后才还原低地址辅助代码（2 级）。（3）更新 `dev/desktop/build_factory_reference.py`（改用 `targeted_sound.windows()`、补充 `photofull.PREFIX_FILE..PREFIX_END` 与 `--preserve-existing`）并重新生成仅含摘要元数据的 `src/looks/assets/factory-layout-2.01.json`（零原厂字节），使一键恢复原厂完整覆盖 `targeted_sound`、`boot_sound`、`candidate.VARIANT_WINDOW`、`voicelock`、`portraitlayout`、`portraitgauge`、`whitebalance`、`uploadpending` 及 `photofull` 前缀区。真实 2.01 `cpapp-b.bin` 反汇编同时证实 `SOLID_HEAP`（`0x03600000..0x03700000`）与 `A7_FIXED`（`0x02700000..0x02B00000`）完全不相交，CP `0x1083A0` 在 MMU 关闭下运行且随后由 `0x108070` 执行完整 `DCISW`/`ICIALLU`/`TLBIALLIS` 与 `ACTLR.SMP`，`fixedbankcode.py`/`uploadpending.py` 与原厂寄存器／栈帧／锁契约一致（详见 `HANDOFF.md`）。离线 Unicorn 与 C 回归测试不构成实体机验收。
-
-结合 `ArcaneLantern/a7cii-open-gate-test`、`YuuLuo/a7c2-service-preload`、`ma1co/Sony-PMCA-RE` 与 `ma1co/fwtool.py` 开展交叉审计并完成深度加固（Pass 9）：`fl23/transport.py` 替换原厂 PMCA-RE `SonySenserDevice`（避免 Windows `libusb-win32` 在 >1 MiB 读取时每 `0x8000` 丢弃 512 字节），增加短写检查、120 秒 `0x0336` 等待、未认证通道不发 `auth.stop()` 以及 `call()` 捕获 `BaseException`；`camera_runtime/transport.py` 限制连续空读上限（16 次）、拒绝首帧超长载荷、对 16 位序号回绕并在 `get_device()` 异常分支和 `_sony_pids()` 释放 libusb 句柄；`fl23/usbdev.py:request_service_mode()` 不再在 `0x0e8a` 认证切服务模式后误发 `auth.stop()` 并在 `find()` 多设备报错前释放句柄；`usbservice.open_service()` 补齐 macOS 接口接管、120 秒等待与 `-4` 重枚举容错；`usb_drivers.py`、`windows_pnp.py`、`exiftool.py`、`identity.py`、`trustinstall.py`、`usbrecovery.py`、`usbsettings.py`、`jobs.py`、`actions/sound_state.py`、`fl23/{core,backup}.py`、`devicejob.py` 及 `fwtool/{lz77,mbr,archive/{axfs,cpio,tar}}.py` 同步补齐下载超时、UTF-16 奇字节解码、压缩包穿越／软链接拦截、`0600` 私钥原子写入、原子备份／诊断导出、全局 `SERVICE_ATTEMPTS` 恢复与截断／EOF／环路校验。
-
-结合 `chocotan/a7c2-qemu` 的 A7C II 硬件与启动模型完成交叉审计并实施防卡死加固（Pass 8）：`wifi_ssh.c` 启动时通过 `detach_daemon()` 与 `/sbin/init2` 彻底隔离（`setsid()`、`chdir("/")`、关闭继承句柄 `3..min(RLIMIT_NOFILE, 1024)`），并在 `reap_child()` 回收意外退出的 Dropbear/`boot.sh` 后立即清理 `/tmp_wbshd/a7c2-ssh-boot`（保护原厂 `WBSHD=/tmp_wbshd/shared.XXXXXX` 所在 tmpfs 内存池，同时保持 `active` 防止重启风暴）；`usb_command.c` 在 detached monitor 中通过 `rt_sigaction`（系统调用 134）将 `SIGCHLD` 恢复为 `SIG_DFL` 并忽略 `SIGPIPE`（防止从多线程 `appFw.so`/`im.elf` 继承 `SIGCHLD=SIG_IGN`/`SA_NOCLDWAIT` 导致 `wait4(api)` 误报 `-ECHILD`），在 `api` 子进程 `execve` 前恢复 `SIGHUP`/`SIGINT`/`SIGPIPE`/`SIGTERM`，写入 `a7c2.api.result` 前对 VFAT `/tmp/jiritsu`（`/dev/nflasha6`）上的 `stdout`/`stderr` 执行 `fsync`，并用 `0x88241`（`O_CLOEXEC|O_NOFOLLOW`）打开临时文件；`command.c` 在 `MS_REMOUNT|MS_RDONLY` 前通过 `sync_dir_path()` 同步挂载点及 `/usr/share/app`，为 `boot_id()`、`read_state()`、`audio_config()` 补齐 `O_NOFOLLOW|O_CLOEXEC`、`S_ISREG`／大小上限及超长行（>511 字节）拒绝校验；无依赖 AArch64 worker（`look_bindings.c`、`sound_probe.c`、`buffer_probe.c`、`resource_files.c`、`sound_files.c`、`names.c`、`portrait_frames.c`、`dev/ssh/temporary.c`）补齐 `/proc/self/mem` 的 `EINTR`／短读循环、`O_CLOEXEC`/`O_NOFOLLOW` 标志与有界 `getrlimit(RLIMIT_NOFILE)` 句柄清理；`startup.LOG_HOOK` 优先判断 `[ -r /log/a7c2-start.sh ]` 再读 `/proc/udm/upm_bootmode`；`sshupdates.py` 在 SSH 通道提前断开时快速失败并清理失败临时目录；`nativebuild.compile_worker()` 增加 `-mno-outline-atomics`；`src/` 中剩余非测试运行时 `assert`（`fixedlayout.py`、`fixedlookscode.py`、`r5fit/gamma_admissibility.py`）改为显式 `ValueError`。全部 17 组独立 AArch64 worker 配置均已通过 `clang --target=aarch64-none-elf -ffreestanding -fno-builtin -mno-outline-atomics -Wall -Wextra -Werror` 编译校验。交叉审计发现的需工具链与 QEMU／实机进一步验证的 CP/AP 底层问题（4 核 Cortex-A53 AArch32 CP 启动 `SEV` 前缓存维护、`SOLID_HEAP` 上界与 `A7_FIXED` 关系、CXD90057 看门狗／Data Abort 空指针防护、`uploadpending.py` 双帧 SMP 锁以及 DMM `op 0x23` APO1 关机契约）已统一登记在 `HANDOFF.md`。
-
-`src/camera_api/wifi_ssh.c` 是固件从 `/sbin/init2` 拉起的唯一常驻进程。此前 `stop_service()` 使用无超时的 `waitpid(*child, NULL, 0)`，且信号处理函数直接关闭 netlink 套接字。现改用非阻塞 `O_CLOEXEC` 自管道与 `poll()`（空闲仍无轮询、无唤醒定时器），统一处理 `SIGTERM`/`SIGINT`/`SIGHUP`、忽略 `SIGPIPE`、通过 `SIGCHLD` 即时回收子进程，在 `stop_service()` 中对子进程组执行有界等待与 `SIGKILL` 升级并在停止／退出时清理 `/tmp_wbshd/a7c2-ssh-boot` 释放 RAM tmpfs。`sshboot.py` 的 `boot.sh` 复制前先删除旧 `$session/{dropbear,hostkey,password.hash,dropbear.pid,authorized_keys}` 并对 `authorized_keys` 设 `600` 权限，`startup.py` 为 `/log/a7c2-start.sh` 重定向 `</dev/null` 防止阻塞串口输入。
-
-`src/camera_api/command.c` 在 `protect_transaction()` 中通过 `setpgid(0, 0)` 脱离 Dropbear 进程组（防止 Wi-Fi 断开触发 `kill(-pid, SIGKILL)` 中途强杀正在写 `/cp` 或 `/usr` 的事务），在 `restore_mounts()` 之前先调用 `fixed_close()`，同步忽略 `SIGINT`，拒绝空值或含空白的 `boot_id`，使用 `O_NOFOLLOW|O_CLOEXEC` 打开 `.task.new` 并在 `save_state()` 与 `undo_begin()` 中无条件同步 `/setting` 目录，检查所有写入路径的 `close()` 返回值，仅在 `restore_mounts()` 成功后才释放锁，在 `look_undo.h` 中按文件去重重复 `dup` 的回滚句柄；`space_for()` 对 `f_frsize == 0` 回退至 `f_bsize` 并改用 64 位计数；补齐 `name_file()` 64 位／指针边界与 `publish_audio_config()` 尾部空间检查，将 `reset_sound` 纳入 `/usr` 空间预检，在 `restore_mounts()` 失败时清零 `undo_rolled_back`，并将 `undo_close()` 与 `icons_close()` 改为幂等清理。`look_undo.h:undo_replace_file()` 在 `rename()` 前完成暂存文件读回与 `close()` 校验，`undo_record()` 改用 `F_DUPFD_CLOEXEC`，`undo_abort()` 为 `ftruncate()` 增加 `EINTR` 重试，`look_readback.h:rb_undo()` 将诊断读回上限放宽至 512 KiB 并补齐 `O_NOFOLLOW|O_CLOEXEC`，`look_icons.h` 在写入对齐填充前先检查含填充在内的追加上限，`wifi_ssh.c` 排空突发 netlink 消息、跳过环回接口、以 `O_NOFOLLOW|O_CLOEXEC` 打开锁文件并在 `stop_service()` 增加直接 PID 回退。`fixedbank.py` 与 `fixed_look.h` 共同校验每个固定槽位内全部 14 条 Gamma 曲线（采样轴、单调性、18 位范围与正端点元数据）。`usb_command.c` 将 `RLIMIT_NOFILE` 关闭循环上限钳制为 65536、以 AArch64 `O_NOFOLLOW`（`0x8000`）打开 API 临时文件、fork 前刷盘关闭 stdin 并向 `wait4` 传递 32 位 `int`；`usbapi.py` 在 USB API 无输出或格式异常时报告退出码与 `stderr` 且继续保留 `/tmp/jiritsu/a7c2.api.*` 现场。`cameraoperations.py` 在多槽批量已有前序提交时保留 `NEEDS_REVIEW` 与 `partial_commits`，`sshupdates.py` 并发排空 Paramiko 双流并设 120 秒总超时、拒绝非 0/1 API 退出码并在 `apply()` 异常时逆序尽力恢复只读挂载，`paths.write_json()` 在序列化或 `fsync` 失败时清理临时 `.new` 文件；`replace` 持续被拒绝的完整文件保留为未发布证据。
-
-离线 `BODYDATA.DAT` 固件生成、更新器打包与镜像编辑工具同步加固：`dev/firmware/edit_ext2.py` 捕获 `debugfs` 退出码为 0 的静默报错、防护 Windows `cd` 失败回落根目录、为新建目录显式设置 `0755`/`0:0` 并逐项复核 `stat` 元数据；`imageedit.py` 在独立 ext2 读回中同时校验文件与新建目录权限／属主，并在 `fat_cp()` 中校验 FAT12 `total_sectors`；`firmwarelocal.py` 修复空白六槽自定义外观未提取横向图标库的问题、校验必需官方文件与 BK4 `patch_defaults()` 校验和、按流式实际字节数重写等长 `.sum`、校验 FDAT EOF 边界并 `fsync` 与逐字节核对内嵌更新器文件系统；`firmwaresign.py` 加密前先校验 `dat.readDat()`、核对实际加密长度并 `fsync`；`firmwarefactory.py` 改为偏移 0 全量比对并校验 `readFdat()`；`firmwarearchive.py` 与 `firmwarewbi.py` 失败时清理半成品输出；`dev/firmware/build.py` 将 `--update-version` 默认值同步为 `VERSION`（`3.11`）；`embed_updater.py`、`updaterimage.py`、`trust_image.py`、`photofull.py`、`editrecipe.py` 与 `photobasis.py` 补齐 FAT12／SquashFS 边界、条目类型与稠密 Edit Gamma 正端点校验（与机内 `full_look.h` 同步）并将 `assert` 替换为显式 `ValueError`；`camera_runtime/{compat,core,transport}.py` 在 FL23 更新时同步刷新 `photofull`/`fixedbank` Gamma 表、修复 `backup_records()` 负数切片回绕、清理失败 `.tmp` 并释放重试时的 `0x0e8a` USB 句柄；`requestcleanup.py` 与 `shutter_sound/replacement.py` 保护 `a7c2.api.*` 与 `a7c2.trust.*` 跨命名空间现场并校验 `/etc/ld.so.preload`；`checkpoint.py` 拒绝重复 ZIP 条目并改用原子校验复制；`official.py`、`cameraapi.py`、`iconprotocol.py`、`macos_media.py` 与 `resources.py` 补齐路径／类型／遮罩／超时防护；`fwtool`（`wbi.py`、`dat.py`、`cramfs.py`、`lzpt.py`）修复 WBI 零扇区／EOF 死循环并加固边界与环路检测。
-
-动态编译的 AArch64 原生 worker 也同步完成审计与加固：`src/looks/native/names.c` 与 `src/vertical/native/portrait_frames.c` 改用正确的 Linux AArch64 打开标志（`0x8c000` `O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC`、`0x88000` `O_NOFOLLOW|O_CLOEXEC`、`0x880c1`、`0x88002`）替代误用的 x86 `O_DIRECT`/`O_LARGEFILE` 位掩码；`names.c` 为 `/proc/mounts` 增加循环读取并加固 `recreate_original()` 边界；`src/looks/native/resource_files.c` 改为检查 `current()` 产出的 `!value.status` 并在挂载 `/usr` 可写前先校验 `deletable[req.index]`；`src/shutter_sound/native/sound_files.c` 为所有 `scratch` 读回增加长度上限与 `EINTR` 重试并在 `rename()` 前核对 `close_file()`；`dev/ssh/temporary.c` 在标准流重定向前将状态管道移出 0..2、检查 `dup3`/`closefd` 错误并对 `ppoll`/`read`/`wait4` 增加 `EINTR` 重试；`src/camera_api/trust_partition.c` 读取 `/proc/self/mountinfo` 时增加 `EINTR` 重试；`targeted_sound.py` 与 `sshupdates.py` 允许解析 `a7c2-api sound both reset` 写入的空 `custom.txt`。
-
-离线固件镜像工具、USB 跨命名空间临时文件防护、DCP 色调曲线导出、音视频／图标／备份恢复与安装向导滚动布局也已同步加固：`fwtool/archive/{ext2,fat,squashfs}.py`、`fwtool/sony/fdat.py`、`fwtool/io/__init__.py`（`FilePart`）、`updaterimage.py`、`imageedit.fat_cp()`、`firmwarespace.inspect()` 与 `imagebank.py` 统一校验超级块、FDAT 块长与 AES-CBC 尾部长度、负数或越界 `FilePart` 切片、已删除 ext2 目录项（`inode == 0`）、完整 FAT12／FAT16 结束簇范围（`>= 0xff8`/`0xfff8`）、簇链／目录环、UXD 记录／修改窗口边界及截断读取，且写入 CP 前先验证整条簇链；`devicesession.clear_stale_probe()` 与 `usbapi.execute_api()` 互相尊重对方及其他 worker 的 `/tmp/jiritsu/` 临时命名空间；`dcpexport._tone()` 为高反差／黑白 LUT 增加满足自然样条单调契约的平滑回退；`window.py`、`lookeditor.py` 与 `installguide.py` 补齐 `SetMinimumSize` 与滚动区几何刷新；`media.py` 与 `native_codec.py` 将快门音频上限对齐 51136 字节并防护极短淡入淡出、正增益溢出与零采样率／静音重采样；`iconfile.from_text()` 补充 macOS／Linux 中英文字体回退与坏字体／空边界校验；`macos_authorization.py` 在 worker 退出时立即重读原子状态并将权限交还改为 `lstat`；`screenreader.py`、`backup.py`、`recovery.py`、`devicelock.py` 与 `backupstore.py` 补齐 ZIP 流式解压长度检查、容忍损坏恢复索引、确保关闭锁句柄并清理失败临时文件。以上均为宿主机编译的 C、`clang --target=aarch64-none-elf` 独立目标文件编译及离线 Python 回归测试；Linux netlink 命名空间测试、`zig`+`unicorn` 仿真、PySide6 界面冒烟测试及实体机冷启动／整机防卡死验收仍需独立完成。
-
-## A7C II 自定义外观回归检查（2026-12-01）
-
-旧式外观的 Q10 增益取 −1024 时，能把有效的原生 Gamma 曲线变成 129 个零。桌面构建和机内导入都会在发布槽位前拒绝该结果。相邻增益 −1023 只要得到正端点就仍可使用。此行为已在合成记录上复现。上游黑屏报告及整机卡死的根因仍待确认。[上游黑屏报告](https://github.com/QAQLeonard/a7c2-tools/issues/32)
-
-## FDAT 离线校验（2026-12-01）
-
-读取器按解码后的实际长度检查固件正文和各已声明文件系统的范围。签名容器读回时，程序边解码边计数，再用实际字节数检查缓存的文件头。分区内定位限制在该分区范围内。回归测试使用合成的 2.01 输入覆盖桌面构建和恢复读取流程。
-
-本地参考文件准备完成后，返回路径指向此次选定的导入目录。直接读取共享缓存根目录时，仍通过 `current.json` 选取最近一次发布的参考文件。
-
-桌面恢复流程会对实际用于提取的解码副本再次核对 ILCE-7CM2 2.01 身份。外层 DAT 的两个读取入口均校验数据块边界、末尾四字节 DEND 载荷和 CRC，仍允许重复的未知元数据块。TAR 替换只接受连续存储的目标条目，因为稀疏文件在归档中实际占用的字节数可能小于其逻辑长度。
-
-## 界面语言（i18n）
-
-`src/desktopapp/i18n.py` 用一个字典（`STRINGS[key][language]`）保存全部已翻译的界面文字。它是普通 Python 文件：不需要 `.ts`／`.qm` 编译，审阅时直接看差异；现有打包配置已收集整个 `src/desktopapp`，无需改动。简体中文（`zh-CN`）是默认语言，也是缺失文字时的回退。
-
-- 启动顺序：`A7C2_LANGUAGE`，然后是 `desktop.json` 中保存的 `language`，最后是 `locale.getlocale()`（仅以 `en` 开头时使用英文）。
-- `i18n.bind(widget, key_or_literal, setter='setText', **values)` 设置文字并在切换语言时重新应用。直接传入中文字面量只设置一次，未迁移的调用点照常工作。与状态有关的文字在 `Window.language_changed` 中刷新。
-- 日志、工作进程／状态信息、异常、事务记录和硬件标识一律不翻译；标识以 `{占位符}` 传入。只有界面模块可以导入 `i18n`，测试会检查。
-- 迁移页面时，把字面量换成键，补齐 `zh-CN` 与 `en`，并将页面加入 `window.TRANSLATED_PAGES`，测试随即要求该页无中文残留且无截断。现有界面测试在 `dev/desktop/conftest.py` 中固定 `A7C2_LANGUAGE=zh-CN`。
-
-## DISP 直方图页同时显示水平仪（2026-12-07）
-
-`looktool/histlevel.py` 提供可选固件功能 `histogram_level`（图形界面勾选项默认关闭，
-命令行 `dev/firmware/build.py --histogram-level`）。2.01 拍摄界面的显示器呈现函数按索尼
-数据表决定每个布局节点是否显示：背屏 `0x20e3914` 读取 `0x41388d0` 处 565 行、每行 5 字节
-（全部信息、无信息、水平仪、直方图、直方图和水平仪）；取景器 `0x20f4508` 读取
-`0x413f040` 处 383 行、每行 8 字节（同上五列加自定义 1–3）。A7C II 使用旧 DISP 枚举
-（背屏 0–5、取景器 0–3），只有本机不具备的静态／动态分离 DISP 能力（`0x3a7`/`0x3aa`）
-才会读到合并列。合并列与直方图列只差水平仪节点（背屏 6、取景器 5），因此布局是索尼原有的：
-常规直方图节点从 x=500/502 开始，位于水平仪框（x 147–493）右侧。开启触摸功能图标时，背屏
-直方图变体（x 426–558，y 348–420）与水平仪框角相交，需实机检查。
-
-补丁把两个呈现函数的跳转表各改 1 字节（`0x413513a` 0x28→0x0a，`0x413cb7a` 0x24→0x18），
-指向现有的合并列读取代码；并把 DISP 设置行 0xb7d/0xb76（`0x5a1c708`/`0x5a239d0`，+8）的
-标签从 0x0204e0bc 改为索尼已有多语言字符串 0x021c6e3b。保存的 DISP 值、枚举、代码、布局
-坐标和直方图检测均不变；已审查的模式层代码没有针对旧“水平仪”页的判断，水平仪数据
-不依赖该页。守卫检查读取代码、未改的跳转项、两张表的列关系和菜单行 ID。
-`test_histogram_level.py` 用 Unicorn 对每个节点和 DISP 值运行官方两个查询函数，比较补丁
-前后，并与索尼自身分离式“直方图和水平仪”页对照。仍需实机验收：背屏与取景器、各拍摄模式、
-录像、竖握、与竖屏资源组合，以及该页水平仪能否随机身转动。
-
 ## 3.11 custom-look migration (2026-11-24)
 
 固定外观迁移在覆盖旧适配器代码前恢复原厂 Gamma 记录读取及两处调用；旧式 native_photo 和完整记录来源都读取固定区内预先生成的曲线。发布回归覆盖不选外观、空白六槽、默认六款、旧式自选、混合类型和单槽，并交叉原厂、电子、机械及双选音效，检查原厂 Gamma 指令和实际记录指针。离线与包内测试不代表实机冷启动验收。
@@ -503,7 +381,7 @@ python dev/firmware/verify_native.py \
 执行，不宣称原厂机身已经接受。
 
 本地构建必做无障碍语音清理：只删除十种语言的音频 `.bin`，保留索引，并关闭
-语音及其设置入口，不删除对焦提示音或快门音。可选竖屏从官方横屏
+语音及其设置入口、将菜单置灰，不删除对焦提示音或快门音。可选竖屏从官方横屏
 `_32` 资源生成三份独立、原 ID 的 `_23` 图像库，不改 AP 布局引用或原生刻度代码。
 在复制的 `/usr` 镜像先删除语音再加入资源，最后执行 e2fsck 与独立读取核对。
 各地区的语音／竖屏布尔默认值明确应用；更新时真实机身设置如何加载仍需验收。
@@ -538,7 +416,7 @@ Dropbear；实际无线、休眠／唤醒及功耗仍待实机验证。
 或常驻接口进程。`info` 返回可用槽位、声音范围／操作及原生照片参数支持；
 `task` 以 JSON 返回 `idle`、`pending_reload`、`active` 或 `failed`。`active`
 表示文件更新读回后观察到新的开机身份，不代表实拍／声音效果验收。`/setting`
-仅保留一条小型任务记录，中断写入会报告失败。每次写入还会在 `/setting` 留下撤销记录；新事务开始前删除已完成（以 `COMMIT01` 或 `ROLLBK01` 结尾）的旧记录，只保留最新一份，结果未知、回滚失败或格式异常的记录保留待查。
+仅保留一条小型任务记录，中断写入会报告失败。
 
 `look 槽位 名称` 从标准输入读取固定 1324 字节：1215 字节有符号原生外观表、
 1 字节原生阶段标志、54 个小端 int16 参数（3 个明暗、3 组展开的 3×3 矩阵、
@@ -590,7 +468,7 @@ Guest 控制通道需要 Unix socket，可用存放在 E 盘的 ext4 映像提�
 
 | 主题 | 已有实现 | 验证界限 |
 | --- | --- | --- |
-| 语音指南空间 | 新一键任务固定执行 `voice_cleanup`：禁用原生语音入口和设置写入，冷重开后核对实际加载保护，再删除十种语言音频 BIN；保留索引 TXT 和原生对焦／快门声音。见 `desktopapp/voicespace.py`、`looktool/voicelock.py`、`looktool/resourceworker.py`。 | 不是删除全部无障碍系统。仅有 `AWAITING_RELOAD` 不证明音频已删，须看具体事务完成字段；新组合流程仍待实机验收。 |
+| 语音指南空间 | 新一键任务固定执行 `voice_cleanup`：禁用并置灰原生入口，冷重开后核对实际加载保护，再删除十种语言音频 BIN；保留索引 TXT 和原生对焦／快门声音。见 `desktopapp/voicespace.py`、`looktool/voicelock.py`、`looktool/resourceworker.py`。 | 不是删除全部无障碍系统。仅有 `AWAITING_RELOAD` 不证明音频已删，须看具体事务完成字段；新组合流程仍待实机验收。 |
 | 语音恢复 | 用户提供官方 2.01 固件或适用同机原始来源；先完整补回、核对资源，再解除保护。见 `desktopapp/screenreader.py`、`official.py`。 | 不分发原厂语音／固件；空间可能已被竖屏占用，不盲目恢复或重复清理。 |
 | 原生竖屏与独立音效控制 | 独立同 ID 竖屏图像库，机械／电子扬声器音效分别控制。 | 有离线证据，新增组合尚未全部实机验收。 |
 | 启动风险检查 | 原生照片阶段的文件到虚拟地址映射一致性检查，以及加载范围／BSS 检查。 | 合成回归和正常候选离线验证不证明事故根因或启动安全。 |
@@ -705,7 +583,7 @@ Windows 的 `usb_prepare` 在服务认证前完成提权和安装器准备，PnP
 
 算子系数与作者提供的11月18日JSON相同；latent模型、整数微调、目标网格和主要原生优化函数均已逐函数对照便携包。既有C2 2899点开发探针的train／valid／historical-test浮点RGB8 RMSE由旧Hybrid的0.714／1.007／1.624降为0.551／0.593／0.623。这不等于重新标定C2、独立新场景测试或相机验收。共享云端和当前Windows运行目录已更新，旧分发压缩包尚未重建。
 
-语音空间由 `voicelock.py` 限制原生支持入口和三个普通设置写入口，共四个既有指令窗口、20 字节；不修改任何菜单行。3.11 及以前的构建还把选项行 0x7d0..0x7d4 的十三个模式状态从 1 改为 2，这五行只凭设置描述符序号匹配；索尼标签 ID 0x0200a575/a574/a571/a573/a572 表明它们是白平衡预设白炽灯及荧光灯暖白／冷白／日光白／日光，结果这些预设从菜单消失（issue #101）。`patch()` 现在核对这些标签并始终写回原始状态，加载保护核对只包含四个代码窗口。设置与触发值保存为关闭。新一键安装固定先执行 `voice_cleanup`，首次写入限制后要求断电重开，后续请求必须通过实际加载指令核对，才删除十种语言的音频 BIN，保留索引。`resource_files.c` 只接受编译时固定路径和当前读取的大小／哈希，每次操作后将 `/usr` 重新挂为只读，文件完整哈希一致后才发布恢复结果。原生仿真使用合成文件系统，不证明真实掉电后的文件系统行为或启动安全。原厂恢复将快门设为机械、静音模式关闭、恢复原生声音路径，重开核对后才清理私有音效文件并完成；保留对焦提示音设置。 原厂资源不要求 root 属主，仍须满足普通文件、单硬链接及绑定的大小／哈希。资源和暂存文件使用 AArch64 NOFOLLOW／CLOEXEC，目录同步使用目标 O_DIRECTORY（0x4000），不能误用 O_DIRECT（0x10000）。
+语音空间由 `voicelock.py` 限制原生支持入口和三个普通设置写入口，共四个既有指令窗口、20 字节；另将五个语音菜单各十三个模式状态从 1 改为 2，共 130 字节数据，保留原生非零可见判断，但不满足等于 1 的可选判断。设置与触发值保存为关闭。新一键安装固定先执行 `voice_cleanup`，首次写入限制后要求断电重开，后续请求必须通过实际加载指令核对，才删除十种语言的音频 BIN，保留索引。`resource_files.c` 只接受编译时固定路径和当前读取的大小／哈希，每次操作后将 `/usr` 重新挂为只读，文件完整哈希一致后才发布恢复结果。原生仿真使用合成文件系统，不证明真实掉电后的文件系统行为或启动安全。原厂恢复将快门设为机械、静音模式关闭、恢复原生声音路径，重开核对后才清理私有音效文件并完成；保留对焦提示音设置。 原厂资源不要求 root 属主，仍须满足普通文件、单硬链接及绑定的大小／哈希。资源和暂存文件使用 AArch64 NOFOLLOW／CLOEXEC，目录同步使用目标 O_DIRECTORY（0x4000），不能误用 O_DIRECT（0x10000）。
 
 原生竖屏候选由 `desktopapp.vertical_native` 先沿用既有逆向撤回旧补偿并要求冷重开。`verticaltool.nativeportrait` 使用当前机身图片与既有竖屏绘图生成独立 `_23` 库，保留原图像 ID，`_32` 横屏原库与 AP 绘制代码保持原生。`resourceworker` 只接受三个固定图形库路径，复制前检查已加载的原生 AP 窗口；原生 worker 在资源修改时还要求运行中竖屏开关为 OFF。`verticalpersist.Stage` 可识别完整或部分本项目文件，用于关闭／恢复；原厂恢复语音前先回收这些文件。需要撤回旧补偿并重开的新一键安装，在程序／LUT 阶段前暂停。当前只通过离线验证，尚未真机验收。
 

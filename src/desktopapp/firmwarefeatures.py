@@ -18,7 +18,7 @@ def options(args):
     if fixed and not custom:raise ValueError('固定外观数据区依赖自定义创意外观')
     return dict(custom_looks=custom,fixed_looks=fixed,vertical=bool(args.get('vertical')),voice_cleanup=True,precapture=False,
                 ssh=bool(args.get('ssh')),sound=bool(args.get('sound')),fl23=bool(args.get('fl23',True)),
-                whitebalance=bool(args.get('whitebalance')),histogram_level=bool(args.get('histogram_level')))
+                whitebalance=bool(args.get('whitebalance')))
 
 
 class Composition:
@@ -107,10 +107,6 @@ def compose(current,records,args):
         fixed=fixedlooks.inspect(target['appFw.so'])
     if features['whitebalance']:
         composition.apply('whitebalance',{'cpapp-b.bin':whitebalance.plan(target['cpapp-b.bin'],True)})
-        target.update(composition.current)
-    if features['histogram_level']:
-        from looktool import histlevel
-        composition.apply('histogram-level',{'appFw.so':histlevel.patch(target['appFw.so'])})
         target.update(composition.current)
     if features['sound']:
         import boot_sound,targeted_sound

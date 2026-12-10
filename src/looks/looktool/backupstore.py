@@ -12,26 +12,11 @@ MAX_FILE=256*1024*1024
 
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 
-def inflate_exact(packed,size):
-    if type(size) is not int or size<0:raise ValueError('Invalid uncompressed size')
-    decoder=zlib.decompressobj()
-    try:raw=decoder.decompress(packed,size+1)
-    except zlib.error as exc:raise ValueError('Invalid compressed data') from exc
-    if len(raw)!=size or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
-        raise ValueError('Compressed data differs from its expected size or framing')
-    return raw
-
 def write_json(path,value):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     temporary=path.with_name(path.name+'.'+uuid.uuid4().hex+'.new')
-    try:
-        with temporary.open('x',encoding='utf-8',newline='\n') as stream:
-            json.dump(value,stream,sort_keys=True,separators=(',',':'));stream.write('\n');stream.flush();os.fsync(stream.fileno())
-    except BaseException:
-        # An incomplete temporary is never evidence.
-        temporary.unlink(missing_ok=True)
-        raise
-    # A complete file that the host will not publish stays as unpublished evidence (#44).
+    with temporary.open('x',encoding='utf-8',newline='\n') as stream:
+        json.dump(value,stream,sort_keys=True,separators=(',',':'));stream.write('\n');stream.flush();os.fsync(stream.fileno())
     for attempt in range(6):
         try:
             os.replace(temporary,path)
@@ -55,12 +40,12 @@ class Store:
         return self.root/'objects'/(digest+'.z')
     def _read(self,digest,size):
         if type(size) is not int or not 0<=size<=CHUNK:raise ValueError('Invalid backup chunk size')
-        with self._path(digest).open('rb') as stream:
-            packed=stream.read(CHUNK+65537)
+        packed=self._path(digest).read_bytes()
         if len(packed)>CHUNK+65536:raise ValueError('Oversized compressed backup object')
-        try:raw=inflate_exact(packed,size)
-        except ValueError as exc:raise ValueError('Compressed backup object is damaged') from exc
-        if self.hash_checks and sha(raw)!=digest:
+        decoder=zlib.decompressobj()
+        try:raw=decoder.decompress(packed,size+1)
+        except zlib.error as exc:raise ValueError('Compressed backup object is damaged') from exc
+        if len(raw)!=size or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail or (self.hash_checks and sha(raw)!=digest):
             raise ValueError('Compressed backup object is damaged')
         return raw
     def _put(self,raw):
@@ -70,12 +55,8 @@ class Store:
             return digest
         path.parent.mkdir(parents=True,exist_ok=True);packed=zlib.compress(raw,9)
         temporary=path.with_name(path.name+'.'+uuid.uuid4().hex+'.new')
-        try:
-            with temporary.open('xb') as stream:stream.write(packed);stream.flush();os.fsync(stream.fileno())
-            os.replace(temporary,path)
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
+        with temporary.open('xb') as stream:stream.write(packed);stream.flush();os.fsync(stream.fileno())
+        os.replace(temporary,path)
         if self._read(digest,len(raw))!=raw:raise ValueError('Backup object write verification failed')
         self.new_bytes+=len(packed);self.new_objects+=1
         return digest

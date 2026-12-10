@@ -41,7 +41,7 @@ class FirmwareCustomSound(unittest.TestCase):
     def test_source_in_output_is_preserved(self):
         with tempfile.TemporaryDirectory()as directory:
             root=Path(directory);source=root/'custom-sound/input.wav';source.parent.mkdir();source.write_bytes(b'input')
-            self.assertEqual(firmwarelocal.prepare_output(root,inputs=(source,)),root.resolve())
+            with self.assertRaisesRegex(ValueError,'来源文件'):firmwarelocal.prepare_output(root,inputs=(source,))
             self.assertEqual(source.read_bytes(),b'input')
 
 

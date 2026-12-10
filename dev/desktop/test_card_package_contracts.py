@@ -44,7 +44,7 @@ def test_recovery_preserves_official_201_header_and_body(tmp_path,monkeypatch):
     report=firmwarefactory.build(dict(workspace=str(out),sony_firmware='owner-source.DAT'),job)
     actual=(out/'candidate.FDAT.UNSIGNED.bin').read_bytes()
     assert actual==original
-    assert (Path(report['workspace'])/'original.FDAT.private.bin').read_bytes()==original
+    assert (out/'original.FDAT.private.bin').read_bytes()==original
     assert report['update_header_version']=='2.01'and report['same_version_card_update_verified']is False
     assert len(signing)==1
 

@@ -5,13 +5,9 @@ def run():
     from desktopapp import VERSION,window,firmwarelocal,imageedit
     folder=Path(tempfile.mkdtemp(prefix='firmware-output-',dir=os.environ['TEMP']))/'ok'
     folder.mkdir();(folder/'my-note.txt').write_text('keep')
-    (folder/'BODYDATA.DAT').write_bytes(b'old result')
+    (folder/'candidate.RESEARCH.DAT').write_bytes(b'old result')
     assert firmwarelocal.prepare_output(folder)==folder.resolve()
-    assert (folder/'BODYDATA.DAT').read_bytes()==b'old result'
-    stage=folder.resolve()/(firmwarelocal.STAGE_PREFIX+'smoke');stage.mkdir()
-    candidate=stage/'BODYDATA.DAT';candidate.write_bytes(b'new result')
-    firmwarelocal.finish_output(stage,dict(signed=True,candidate=str(candidate)),folder.parent/'job',destination=folder)
-    assert (folder/'BODYDATA.DAT').read_bytes()==b'new result'
+    (folder/'candidate.RESEARCH.DAT').write_bytes(b'new result')
     assert (folder/'my-note.txt').read_text()=='keep'
     app=W.QApplication.instance() or W.QApplication([])
     view=window.Window(demo=True)

@@ -1,21 +1,17 @@
-"""Run the optional /log hook independently of vendor boot."""
+"""One optional /log script before vendor boot; no SD model or device access."""
 from pathlib import Path
 
 LOG_SCRIPT='/log/a7c2-start.sh'
 VENDOR_BOOT=b'    /usr/bin/bootin.elf &\n'
-LOG_HOOK=b'''    if [ -r /log/a7c2-start.sh ] && [ -f /log/a7c2-start.sh ]; then
-        (
-            if [ "$(cat /proc/udm/upm_bootmode)" = NORM ]; then
-                exec /bin/busybox sh /log/a7c2-start.sh
-            fi
-        ) </dev/null >/dev/null 2>&1 &
+LOG_HOOK=b'''    if [ "$(cat /proc/udm/upm_bootmode 2>/dev/null)" = NORM ] && [ -r /log/a7c2-start.sh ]; then
+        /bin/busybox sh /log/a7c2-start.sh || :
     fi
 '''
 
 def patch_log_hook(original):
     if original is None or original.count(VENDOR_BOOT)!=1 or LOG_SCRIPT.encode()in original:
         raise ValueError('Original C2 init2 /log script seam differs')
-    return original.replace(VENDOR_BOOT,VENDOR_BOOT+LOG_HOOK,1)
+    return original.replace(VENDOR_BOOT,LOG_HOOK+VENDOR_BOOT,1)
 
 
 def prepare_hook(rootfs,output):

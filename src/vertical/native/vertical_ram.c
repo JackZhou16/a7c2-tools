@@ -22,20 +22,20 @@ __attribute__((visibility("default"))) void _init(void) {
   if(mem<0)result.status=mem;
   else {
    u8 actual[40],info_after[24];
-   if(pread_exact_fd(mem,actual,40,report.base+0x286caa0UL))result.status=-5;
+   if(sc(67,mem,(i64)actual,40,report.base+0x286caa0UL,0,0)!=40)result.status=-5;
    for(u32 i=0;i<40 && !result.status;i++)if(actual[i]!=expected[i])result.status=-84;
-   if(!result.status && pread_exact_fd(mem,&result.before,4,report.base+result.value_rva))result.status=-5;
+   if(!result.status && sc(67,mem,(i64)&result.before,4,report.base+result.value_rva,0,0)!=4)result.status=-5;
    result.after=result.before;
    if(!result.status && result.before>1)result.status=-22;
-   if(!result.status && pread_exact_fd(mem,result.info,24,report.base+0x7e732c0UL))result.status=-5;
+   if(!result.status && sc(67,mem,(i64)result.info,24,report.base+0x7e732c0UL,0,0)!=24)result.status=-5;
    if(!result.status && result.before!=result.desired) {
     i64 n=sc(68,mem,(i64)&result.desired,4,report.base+result.value_rva,0,0);
     result.wrote=(n==4);
     if(n!=4)result.status=n<0?n:-5;
    }
-   if(!result.status && pread_exact_fd(mem,&result.after,4,report.base+result.value_rva))result.status=-5;
+   if(!result.status && sc(67,mem,(i64)&result.after,4,report.base+result.value_rva,0,0)!=4)result.status=-5;
    if(!result.status && result.after!=result.desired)result.status=-5;
-   if(!result.status && pread_exact_fd(mem,info_after,24,report.base+0x7e732c0UL))result.status=-5;
+   if(!result.status && sc(67,mem,(i64)info_after,24,report.base+0x7e732c0UL,0,0)!=24)result.status=-5;
    for(u32 i=0;i<24 && !result.status;i++)if(info_after[i]!=result.info[i])result.status=-84;
    cl(mem);
   }

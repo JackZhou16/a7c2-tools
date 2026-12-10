@@ -28,21 +28,15 @@ def isMbr(file):
  return header and header.magic == mbrHeaderMagic
 
 def readMbr(file):
- file.seek(0, 2)
- fileEnd = file.tell()
  header = MbrHeader.unpack(file)
 
- if header is None or header.magic != mbrHeaderMagic:
-  raise ValueError('Wrong magic')
+ if header.magic != mbrHeaderMagic:
+  raise Exception('Wrong magic')
 
  for i in range(4):
   partition = MbrPartitionEntry.unpack(header.partitions, i * MbrPartitionEntry.size)
   if partition.type:
-   start = partition.start * mbrSectorSize
-   size = partition.size * mbrSectorSize
-   if start + size > fileEnd:
-    raise ValueError('MBR partition extends past end of image')
-   yield i+1, FilePart(file, start, size)
+   yield i+1, FilePart(file, partition.start * mbrSectorSize, partition.size * mbrSectorSize)
 
 def writeMbr(partitions, outFile):
  outFile.write(b'\0' * MbrHeader.size)

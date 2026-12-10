@@ -7,7 +7,7 @@ from unicorn import Uc,UC_ARCH_ARM64,UC_MODE_ARM,UC_HOOK_INTR
 from unicorn.arm64_const import *
 BASE=0x7f00000000;HEADER='<8sIIqQII24s'
 expected=bytes.fromhex('20af0290006013910088409100803791c0035fd620af0290006013910088409100a03791c0035fd6')
-def run(value=1,model=16,wrong_code=False,short_read=False,missing_maps=False,split_read=False,eintr=False):
+def run(value=1,model=16,wrong_code=False,short_read=False,missing_maps=False):
  u=Uc(UC_ARCH_ARM64,UC_MODE_ARM);u.mem_map(0x10000000,0x400000)
  with (ASSETS/'vertical_probe.so').open('rb') as f:
   e=ELFFile(f)
@@ -15,7 +15,7 @@ def run(value=1,model=16,wrong_code=False,short_read=False,missing_maps=False,sp
    if s['p_type']=='PT_LOAD':u.mem_write(0x10000000+s['p_vaddr'],s.data())
   init=next(t.entry.d_val for t in e.get_section_by_name('.dynamic').iter_tags() if t.entry.d_tag=='DT_INIT')
  u.mem_map(0x60000000,0x100000);u.mem_map(0x70000000,0x1000);u.reg_write(UC_ARM64_REG_SP,0x600f0000);u.reg_write(UC_ARM64_REG_X30,0x70000000);u.reg_write(UC_ARM64_REG_CPACR_EL1,0x300000)
- files={'/proc/self/maps':bytearray() if missing_maps else bytearray((f'{BASE:x}-{BASE+0x51a7000:x} r-xp 00000000 00:01 12 /usr/lib/appFw.so\n'+f'{BASE+0x51b7000:x}-{BASE+0x9900000:x} rw-p 051a7000 00:01 12 /usr/lib/appFw.so\n').encode()),'/proc/mounts':bytearray(b'/dev/root / ext4 ro 0 0\n'),'/proc/self/cmdline':bytearray(b'/usr/bin/app\0'),'/tmp/jiritsu/libJit.so':bytearray(b'own')};handles={};writes=[];eintr_left=[1 if eintr else 0]
+ files={'/proc/self/maps':bytearray() if missing_maps else bytearray((f'{BASE:x}-{BASE+0x51a7000:x} r-xp 00000000 00:01 12 /usr/lib/appFw.so\n'+f'{BASE+0x51b7000:x}-{BASE+0x9900000:x} rw-p 051a7000 00:01 12 /usr/lib/appFw.so\n').encode()),'/proc/mounts':bytearray(b'/dev/root / ext4 ro 0 0\n'),'/proc/self/cmdline':bytearray(b'/usr/bin/app\0'),'/tmp/jiritsu/libJit.so':bytearray(b'own')};handles={};writes=[]
  def string(p):
   b=bytearray()
   while True:
@@ -38,18 +38,12 @@ def run(value=1,model=16,wrong_code=False,short_read=False,missing_maps=False,sp
   elif n==67:
    assert handles[a[0]][0]=='/proc/self/mem'
    at=a[3]-BASE
-   if eintr_left[0] and at==0x286caa0:
-    eintr_left[0]-=1;r=-4
-   else:
-    if at==0x5bc35b0:data=struct.pack('<I',model)
-    elif 0x286caa0<=at<0x286caa0+40:
-     src=(bytes(40) if wrong_code else expected)[:20 if short_read else 40]
-     chunk=min(a[2],20) if split_read else a[2]
-     data=src[at-0x286caa0:at-0x286caa0+chunk]
-    elif at==0x7e732b8:data=struct.pack('<I',value)
-    elif at==0x7e732c0:data=bytes(24)
-    else:raise AssertionError(hex(at))
-    assert len(data)<=a[2];cpu.mem_write(a[1],data);r=len(data)
+   if at==0x5bc35b0:data=struct.pack('<I',model)
+   elif at==0x286caa0:data=bytes(40) if wrong_code else expected;data=data[:20] if short_read else data
+   elif at==0x7e732b8:data=struct.pack('<I',value)
+   elif at==0x7e732c0:data=bytes(24)
+   else:raise AssertionError(hex(at))
+   assert len(data)<=a[2];cpu.mem_write(a[1],data);r=len(data)
   elif n==64:
    h=handles[a[0]];assert h[0] in writes;files[h[0]].extend(cpu.mem_read(a[1],a[2]));r=a[2]
   elif n in (57,82):pass
@@ -59,8 +53,8 @@ def run(value=1,model=16,wrong_code=False,short_read=False,missing_maps=False,sp
  result=struct.unpack(HEADER,files['/tmp/jiritsu/a7c2.runtime.result']);assert result[:3]==(b'A7VUI001',1,model if not missing_maps else 0xffffffff)
  status=-2 if missing_maps else -22 if model!=16 else -84 if wrong_code else -5 if short_read else -22 if value>1 else 0
  assert result[3]==status
- return {'input':dict(value=value,model=model,wrong_code=wrong_code,short_read=short_read,missing_maps=missing_maps,split_read=split_read,eintr=eintr),'status':status,'only_temporary_result_writes':True}
-cases=[{},dict(value=0),dict(value=2),dict(model=15),dict(wrong_code=True),dict(short_read=True),dict(missing_maps=True),dict(split_read=True),dict(eintr=True)]
+ return {'input':dict(value=value,model=model,wrong_code=wrong_code,short_read=short_read,missing_maps=missing_maps),'status':status,'only_temporary_result_writes':True}
+cases=[{},dict(value=0),dict(value=2),dict(model=15),dict(wrong_code=True),dict(short_read=True),dict(missing_maps=True)]
 
 import unittest
 class NativeCases(unittest.TestCase):

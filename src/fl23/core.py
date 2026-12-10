@@ -6,7 +6,6 @@ from pathlib import Path
 import re
 import struct
 import sys
-import time
 
 BASE=Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE/'vendor'))
@@ -26,24 +25,13 @@ NATIVE_PATHS={'libJit.so','a7c2.install.request','a7c2.install.result','a7c2.pro
 
 def sha(data):return hashlib.sha256(data).hexdigest()
 def read_json(path):return json.loads(Path(path).read_text(encoding='utf-8'))
-def replace_retry(source,target,attempts=6):
-    for attempt in range(attempts):
-        try:return __import__('os').replace(source,target)
-        except PermissionError:
-            if attempt==attempts-1:raise
-            time.sleep(.05*2**attempt)
-
 def save_json(path,data):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     temp=path.with_suffix(path.suffix+'.tmp')
-    try:
-        with temp.open('w',encoding='utf-8') as f:
-            json.dump(data,f,ensure_ascii=False,indent=2);f.flush()
-            __import__('os').fsync(f.fileno())
-        replace_retry(temp,path)
-    except BaseException:
-        temp.unlink(missing_ok=True)
-        raise
+    with temp.open('w',encoding='utf-8') as f:
+        json.dump(data,f,ensure_ascii=False,indent=2);f.flush()
+        __import__('os').fsync(f.fileno())
+    temp.replace(path)
 
 def assets():
     manifest=read_json(BASE/'assets/manifest.json')
@@ -58,7 +46,6 @@ def backup_records(raw):
     from pmca.backup import BackupFile
     result=[]
     for m in re.finditer(b'BK4\0',raw):
-        if m.start()<12:continue
         try:b=BackupFile(io.BytesIO(raw[m.start()-12:]))
         except Exception:continue
         result.append(dict(b.listProperties()))

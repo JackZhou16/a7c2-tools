@@ -14,11 +14,11 @@ __attribute__((visibility("default"))) void _init(void) {
   if(mem<0)result.status=mem;
   else {
    u8 actual[40];
-   if(pread_exact_fd(mem,actual,40,report.base+0x286caa0UL))result.status=-5;
+   if(sc(67,mem,(i64)actual,40,report.base+0x286caa0UL,0,0)!=40)result.status=-5;
    for(u32 i=0;i<40 && !result.status;i++)if(actual[i]!=expected[i])result.status=-84;
-   if(!result.status && pread_exact_fd(mem,&result.value,4,report.base+result.value_rva))result.status=-5;
+   if(!result.status && sc(67,mem,(i64)&result.value,4,report.base+result.value_rva,0,0)!=4)result.status=-5;
    if(!result.status && result.value>1)result.status=-22;
-   if(!result.status && pread_exact_fd(mem,result.info,24,report.base+0x7e732c0UL))result.status=-5;
+   if(!result.status && sc(67,mem,(i64)result.info,24,report.base+0x7e732c0UL,0,0)!=24)result.status=-5;
    cl(mem);
   }
  }

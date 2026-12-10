@@ -13,10 +13,8 @@
 from __future__ import annotations
 
 import json
-import os
 from datetime import datetime
 from pathlib import Path
-import uuid
 
 import core
 import layout
@@ -49,16 +47,7 @@ class Backup:
         digests = {}
         for name, data in files.items():
             target = self.path / name
-            temporary = target.with_name(target.name + '.' + uuid.uuid4().hex[:8] + '.new')
-            try:
-                with temporary.open('wb') as stream:
-                    stream.write(data)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(temporary, target)
-            except BaseException:
-                temporary.unlink(missing_ok=True)
-                raise
+            target.write_bytes(data)
             if core.sha(target.read_bytes()) != core.sha(data):
                 raise BackupError('备份写入后读回不符：' + name)
             digests[name] = core.sha(data)
@@ -74,7 +63,8 @@ class Backup:
             'ap_keys': [hex(k) for k in core.AP_KEYS],
             'colour_slots': [[p, s] for p, s in core.COLOUR_SLOTS],
         }
-        core.save_json(self.manifest_path, manifest)
+        self.manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         return self.verify()
 
     # ---------- 读取 ----------
@@ -161,8 +151,6 @@ class Backup:
         unit0d = blobs.get(layout.UNIT_FILES[core.CP_KEYS[1]])
         if unit01 is None or unit0d is None:
             check('CP 色彩单元', False, '缺少色彩单元备份')
-        elif len(unit01) != 8192 or len(unit0d) != 28672:
-            check('CP 色彩单元', False, f'色彩单元长度不符（{len(unit01)} / {len(unit0d)}）')
         else:
             mapped = [(p, unit01[0x1200 + p], unit0d[0x196 + p]) for p, _ in core.COLOUR_SLOTS]
             used = [hex(p) for p, a, b in mapped if a or b]

@@ -13,8 +13,6 @@ def pack(color, icon):
         raise ValueError('Unsupported color packet')
     large = iconfile.mask(icon)
     small = Image.frombytes('L', iconfile.SIZE, large).resize((22, 16), Image.Resampling.LANCZOS).tobytes()
-    if not any(large) or not any(small):
-        raise ValueError('Artwork mask is empty')
     body = MAGIC + struct.pack('<II', len(color), MASK_BYTES) + color + large + small
     return body
 

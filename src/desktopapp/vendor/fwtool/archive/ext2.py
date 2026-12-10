@@ -64,34 +64,17 @@ def isExt2(file):
 def readExt2(file):
  header = Ext2Header.unpack(file)
 
- if not header or header.magic != ext2HeaderMagic:
+ if header.magic != ext2HeaderMagic:
   raise Exception('Wrong magic')
- if header.blockSize > 6 or not (header.blocksCount and header.blocksPerGroup and header.inodesPerGroup and header.inodesCount):
-  raise Exception('Invalid ext2 superblock')
- inodeSize = header.inodeSize or Ext2Inode.size
- if inodeSize < Ext2Inode.size:
-  raise Exception('Invalid ext2 inode size')
 
  blockSize = 1024 << header.blockSize
 
  bdgOffset = max(blockSize, 2048)
  numBlockGroups = (header.blocksCount-1) // header.blocksPerGroup + 1
- inodeTables = []
- for i in range(numBlockGroups):
-  bgd = Ext2Bgd.unpack(file, bdgOffset + i * Ext2Bgd.size)
-  if not bgd or bgd.inodeTableBlock >= header.blocksCount:
-   raise Exception('Invalid ext2 block group descriptor')
-  inodeTables.append(bgd.inodeTableBlock)
+ inodeTables = [Ext2Bgd.unpack(file, bdgOffset + i * Ext2Bgd.size).inodeTableBlock for i in range(numBlockGroups)]
 
- def readInode(i, path = '', activeDirs = frozenset()):
-  if i < 1 or i > header.inodesCount:
-   raise Exception('Invalid ext2 inode number')
-  group = (i - 1) // header.inodesPerGroup
-  if group >= len(inodeTables):
-   raise Exception('Invalid ext2 inode group')
-  inode = Ext2Inode.unpack(file, inodeTables[group] * blockSize + ((i-1) % header.inodesPerGroup) * inodeSize)
-  if not inode:
-   raise Exception('Truncated ext2 inode table')
+ def readInode(i, path = ''):
+  inode = Ext2Inode.unpack(file, inodeTables[(i-1) // header.inodesPerGroup] * blockSize + ((i-1) % header.inodesPerGroup) * header.inodeSize)
 
   def generateChunks(contents=inode.blocks, size=inode.size, mode=inode.mode):
    if S_ISLNK(mode) and size <= len(contents):
@@ -100,18 +83,13 @@ def readExt2(file):
     return
 
    ptrs = []
-   for level in range(15, 11, -1):
+   for i in range(15, 11, -1):
     # resolve indirect pointers
-    contents = contents[:level*4]
-    for ptr in ptrs[level:]:
+    contents = contents[:i*4]
+    for ptr in ptrs[i:]:
      if ptr != 0:
-      if ptr >= header.blocksCount:
-       raise Exception('Invalid ext2 indirect block pointer')
       file.seek(ptr * blockSize)
-      block = file.read(blockSize)
-      if len(block) < blockSize:
-       raise Exception('Truncated ext2 indirect block')
-      contents += block
+      contents += file.read(blockSize)
     ptrs = [parse32le(contents[j:j+4]) for j in range(0, len(contents), 4)]
 
    read = 0
@@ -120,15 +98,10 @@ def readExt2(file):
      if ptr == 0:
       block = b'\0' * blockSize
      else:
-      if ptr >= header.blocksCount:
-       raise Exception('Invalid ext2 data block pointer')
       file.seek(ptr * blockSize)
       block = file.read(blockSize)
-      if len(block) < blockSize:
-       raise Exception('Truncated ext2 data block')
-     chunk = block[:size-read]
-     yield chunk
-     read += len(chunk)
+     yield block[:size-read]
+     read += len(block)
 
   isDir = S_ISDIR(inode.mode)
 
@@ -144,29 +117,13 @@ def readExt2(file):
   )
 
   if isDir:
-   if i in activeDirs:
-    raise Exception('Cyclic ext2 directory')
-   nextDirs = activeDirs | {i}
    while contents.tell() < inode.size:
-    rawEntry = contents.read(Ext2DirEntry.size)
-    if len(rawEntry) < Ext2DirEntry.size:
-     raise Exception('Truncated ext2 directory entry')
-    entry = Ext2DirEntry.unpack(rawEntry)
-    if entry.size < Ext2DirEntry.size or entry.size % 4 != 0:
-     raise Exception('Invalid ext2 directory entry size')
-    if contents.tell() - Ext2DirEntry.size + entry.size > inode.size:
-     raise Exception('Ext2 directory entry exceeds directory size')
-    rest = contents.read(entry.size - Ext2DirEntry.size)
-    if len(rest) < entry.size - Ext2DirEntry.size:
-     raise Exception('Truncated ext2 directory entry payload')
-    if entry.inode == 0:
-     continue
-    if entry.size < Ext2DirEntry.size + entry.nameSize:
-     raise Exception('Invalid ext2 directory entry name size')
-    name = rest[:entry.nameSize].decode('ascii')
+    entry = Ext2DirEntry.unpack(contents.read(Ext2DirEntry.size))
+    name = contents.read(entry.nameSize).decode('ascii')
     if name != '.' and name != '..':
-     for f in readInode(entry.inode, path + '/' + name, nextDirs):
+     for f in readInode(entry.inode, path + '/' + name):
       yield f
+    contents.read(entry.size - Ext2DirEntry.size - entry.nameSize)
 
  for f in readInode(2):
   yield f

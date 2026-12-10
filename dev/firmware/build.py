@@ -9,13 +9,11 @@ sys.path.insert(0,str(ROOT/'src'))
 
 
 def main():
-    from desktopapp import VERSION
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source',type=Path,help='Official C2 2.01 DAT or decoded FDAT')
     parser.add_argument('--output',type=Path,required=True)
-    parser.add_argument('--update-version',default=VERSION)
+    parser.add_argument('--update-version',default='3.01')
     parser.add_argument('--whitebalance',action='store_true')
-    parser.add_argument('--histogram-level',action='store_true',help='DISP histogram page also shows the digital level')
     parser.add_argument('--ssh',action='store_true')
     parser.add_argument('--client-key',type=Path)
     parser.add_argument('--artifacts',type=Path)
@@ -31,7 +29,7 @@ def main():
     args=parser.parse_args()
     from desktopapp.firmwarelocal import build
     request=dict(sony_firmware=str(args.source),workspace=str(args.output),update_version=args.update_version,
-                 whitebalance=args.whitebalance,histogram_level=args.histogram_level,ssh=args.ssh,fl23=not args.no_fl23,sound=args.sound)
+                 whitebalance=args.whitebalance,ssh=args.ssh,fl23=not args.no_fl23,sound=args.sound)
     request.update(custom_looks=args.custom_looks or not args.no_default_looks,vertical=args.vertical,precapture=args.precapture)
     if not args.no_default_looks:
         from desktopapp.presets import PACK

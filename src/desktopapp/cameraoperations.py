@@ -15,46 +15,6 @@ SWITCHES={
     'sound_restore_sound':('both','reset'),'direct_sound_reset':('both','reset'),
     'direct_sound_restore':('both','reset')}
 SOUND_ACTIONS={'sound_install','sound_verify','ssh_sound_custom','ssh_sound_switch','ssh_sound_task',*SWITCHES}
-SSH_WRITES={'ssh_save_looks','ssh_sound_custom','ssh_sound_switch'}
-UNRESOLVED_PHASES={'ATTEMPTED','REPLIED','NEEDS_REVIEW'}
-
-
-def _rejected_before_write(state):
-    rows=state.get('results')
-    # The camera emits this exact reply when it cannot take the resource lock.
-    # A later busy reply in a partially committed batch still needs review.
-    return (state.get('phase') in ('REPLIED','NEEDS_REVIEW','NOT_STARTED')
-            and state.get('pending') is None and not state.get('partial_commits')
-            and isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict)
-            and rows[0].get('response')=={'state':'failed','error':'busy'})
-
-
-def require_resolved_previous_ssh(args):
-    for key in ('previous_look_update','previous_sound_update'):
-        if not args.get(key):
-            continue
-        record=Path(args[key])/'command.private.json'
-        try:
-            previous=json.loads(record.read_text(encoding='utf-8'))
-        except FileNotFoundError:
-            continue
-        if not isinstance(previous,dict):
-            raise ValueError('相机写入记录格式错误：'+str(record))
-        if previous.get('phase') in UNRESOLVED_PHASES and not _rejected_before_write(previous):
-            raise RuntimeError('上次写入结果仍待核对。请保留原记录：'+str(record))
-
-
-# Camera error codes stay in the message for diagnostics; known pre-write codes get a hint.
-CAMERA_ERRORS={
-    'undo-create':'相机无法在 /setting 新建撤销记录，本次没有写入。旧版机内 API 不会清理已完成的撤销记录，'
-                  '多次保存后可能占满该分区；请用当前版本重新生成并刷入固件，新版使用 RAM 撤销缓存并清理已完成的旧记录。'}
-
-
-def camera_error(response):
-    code=response.get('error')
-    if not code:return '相机未确认写入完成；没有重试。'
-    hint=CAMERA_ERRORS.get(code)
-    return f'{hint}（{code}）' if hint else str(code)
 
 
 def look_rows(action,args):
@@ -81,8 +41,6 @@ def look_rows(action,args):
 
 
 def run(action,args,job,*,connection=None):
-    if action in SSH_WRITES:
-        require_resolved_previous_ssh(args)
     look=action in LOOK_ACTIONS
     query=action in ('sound_verify','ssh_sound_task','api_task')
     rows=look_rows(action,args) if look else []
@@ -100,9 +58,10 @@ def run(action,args,job,*,connection=None):
                 raise ValueError('音效数据格式或长度不符。')
     output=Path(args.get('workspace')or job);output.mkdir(parents=True,exist_ok=True)
     record=output/'command.private.json'
-    previous=json.loads(record.read_text(encoding='utf-8')) if record.is_file() else {}
-    known_rejection=_rejected_before_write(previous)
-    had_unknown=previous.get('phase') in UNRESOLVED_PHASES and not known_rejection
+    had_unknown=False
+    if not query and record.is_file():
+        previous=json.loads(record.read_text(encoding='utf-8'))
+        had_unknown=previous.get('phase') in ('ATTEMPTED','NEEDS_REVIEW')
     if connection is None:
         if action.startswith('ssh_') or args.get('_api_transport')=='ssh':
             from .sshupdates import Connection
@@ -114,20 +73,19 @@ def run(action,args,job,*,connection=None):
     results=[]
     state=dict(schema='a7c2-camera-api-job/1',action=action,workspace=str(output),results=results,
         camera_io=True,physical_tested=False,mode='install_all' if look else 'sound_update')
-    if query and previous.get('schema')=='a7c2-camera-api-job/1':state.update(previous,action=action)
+    if query and record.is_file():
+        previous=json.loads(record.read_text(encoding='utf-8'))
+        if previous.get('schema')=='a7c2-camera-api-job/1':state.update(previous,action=action)
     with session as channel:
-        if had_unknown or (query and known_rejection):
-            # The shared task record cannot identify a particular write attempt.
-            observation=cameraapi.call(channel,'task')
-            retained=dict(previous,phase='NOT_STARTED' if known_rejection else 'NEEDS_REVIEW',
-                          observed_task=observation)
-            write_json(record,retained)
-            if query:return retained
-            raise RuntimeError('上次写入结果仍待核对，本次没有重发。')
         if query:response=cameraapi.call(channel,'task')
         else:
-            info=cameraapi.preflight(channel,look=look)
+            info=cameraapi.preflight(channel,look=look or had_unknown)
             if info.get('api_protocol')!=2:raise ValueError('请先使用含最新版机内 API 的 3.10 固件；本次没有写入。')
+            if had_unknown and info.get('state')=='pending_reload':
+                recovered=dict(previous,phase='AWAITING_RELOAD',state='pending_reload',reload_required=True,
+                    result_reconciled=True,write_resubmitted=False,message='已自动确认上次文件写入完成；本次没有重发。')
+                write_json(record,recovered)
+                return recovered
             if look:
                 for slot,_,packet in rows:
                     if slot not in info.get('slots',[]):raise ValueError('此槽位未启用：'+str(slot))
@@ -143,16 +101,11 @@ def run(action,args,job,*,connection=None):
                     results.append(dict(operation=op,arguments=arguments,response=response))
                     state.update(phase='REPLIED',pending=None);write_json(record,state)
                     if response.get('state')!='pending_reload':
-                        raise RuntimeError(camera_error(response))
+                        raise RuntimeError(response.get('error')or '相机未确认写入完成；没有重试。')
             except BaseException as exc:
-                # Keep the shared status as evidence alongside an unresolved reply.
+                # One status query can resolve a lost reply, but never resubmits.
                 replied=state.get('phase')=='REPLIED'
-                committed=sum(1 for row in results if isinstance(row.get('response'),dict) and row['response'].get('state')=='pending_reload')
-                rolled_back=replied and committed==0 and bool(response.get('rollback_complete'))
-                phase='ROLLED_BACK' if rolled_back else 'NEEDS_REVIEW'
-                if _rejected_before_write(state):phase='NOT_STARTED'
-                state.update(phase=phase,error=str(exc))
-                if committed:state['partial_commits']=committed
+                state.update(phase='ROLLED_BACK' if replied and response.get('rollback_complete') else 'NEEDS_REVIEW',error=str(exc))
                 if not replied:
                     try:state['observed_task']=cameraapi.call(channel,'task')
                     except Exception:pass

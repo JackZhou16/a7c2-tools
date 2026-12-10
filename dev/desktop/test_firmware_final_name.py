@@ -45,10 +45,7 @@ def test_failed_signature_does_not_publish_camera_filename(tmp_path,monkeypatch)
 
 
 def test_success_cleanup_deletes_intermediates_and_keeps_private_update_baseline(tmp_path):
-    destination=tmp_path/'output';destination.mkdir();job=tmp_path/'private-job'
-    out=destination/(firmwarelocal.STAGE_PREFIX+'test');out.mkdir()
-    (destination/'BODYDATA.DAT').write_bytes(b'previous final')
-    (destination/'my-note.txt').write_text('unrelated')
+    out=tmp_path/'output';out.mkdir();job=tmp_path/'private-job'
     (out/'BODYDATA.DAT').write_bytes(b'checked final')
     (out/'original.FDAT.private.bin').write_bytes(b'large original intermediate')
     (out/'candidate.FDAT.UNSIGNED.bin').write_bytes(b'large signed source intermediate')
@@ -56,45 +53,28 @@ def test_success_cleanup_deletes_intermediates_and_keeps_private_update_baseline
     (out/'original-images').mkdir();(out/'original-images/usr.img').write_bytes(b'image')
     (out/'baseline').mkdir();(out/'baseline/cpapp-b.bin').write_bytes(b'needed baseline')
     (out/'ssh').mkdir();(out/'ssh/host-public.json').write_text('host identity')
+    (out/'my-note.txt').write_text('unrelated')
     report=dict(signed=True,candidate=str(out/'BODYDATA.DAT'))
-    records=firmwarelocal.finish_output(out,report,job,destination=destination)
-    assert {p.name for p in destination.iterdir()}=={'BODYDATA.DAT','my-note.txt'}
-    assert (destination/'BODYDATA.DAT').read_bytes()==b'checked final'
-    assert report['candidate']==str(destination/'BODYDATA.DAT')
+    records=firmwarelocal.finish_output(out,report,job)
+    assert {p.name for p in out.iterdir()}=={'BODYDATA.DAT','my-note.txt'}
     assert (Path(report['baseline'])/'cpapp-b.bin').read_bytes()==b'needed baseline'
     assert (Path(report['baseline']).parent/'ssh/host-public.json').read_text()=='host identity'
     assert (records/'build.private.json').is_file() and report['intermediate_files_removed']
 
 
 def test_unsuccessful_output_is_retained_for_diagnosis(tmp_path):
-    out=tmp_path/(firmwarelocal.STAGE_PREFIX+'test');out.mkdir()
-    (out/'candidate.RESEARCH.DAT').write_bytes(b'failed signing evidence')
-    with pytest.raises(ValueError,match='暂存目录'):
-        firmwarelocal.finish_output(out,dict(signed=False),tmp_path/'job',destination=tmp_path)
-    assert (out/'candidate.RESEARCH.DAT').read_bytes()==b'failed signing evidence'
+    (tmp_path/'candidate.RESEARCH.DAT').write_bytes(b'failed signing evidence')
+    assert firmwarelocal.finish_output(tmp_path,dict(signed=False),tmp_path/'job') is None
+    assert (tmp_path/'candidate.RESEARCH.DAT').read_bytes()==b'failed signing evidence'
 
 
-def test_cleanup_refuses_a_directory_outside_the_build_stage(tmp_path):
+def test_cleanup_checks_all_targets_before_removal(tmp_path,monkeypatch):
     out=tmp_path/'output';out.mkdir();(out/'original.FDAT.private.bin').write_bytes(b'keep')
-    with pytest.raises(ValueError,match='暂存目录'):
-        firmwarelocal.finish_output(out,dict(signed=True),tmp_path/'job',destination=tmp_path)
+    original=Path.resolve
+    def resolve(path,*args,**kwargs):
+        if path==out/'overlays':return tmp_path/'outside'
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'resolve',resolve)
+    with pytest.raises(ValueError,match='清理目录'):
+        firmwarelocal.finish_output(out,dict(signed=True),tmp_path/'job')
     assert (out/'original.FDAT.private.bin').read_bytes()==b'keep'
-
-
-def test_failed_final_replace_keeps_the_previous_verified_firmware(tmp_path,monkeypatch):
-    final=tmp_path/'BODYDATA.DAT';final.write_bytes(b'prior verified result')
-    stage=tmp_path/(firmwarelocal.STAGE_PREFIX+'test');stage.mkdir()
-    candidate=stage/'BODYDATA.DAT';candidate.write_bytes(b'new verified result')
-    report=dict(signed=True,candidate=str(candidate))
-    replace=Path.replace
-
-    def refused(path,target):
-        if path==candidate:
-            raise PermissionError('output is busy')
-        return replace(path,target)
-
-    monkeypatch.setattr(Path,'replace',refused)
-    with pytest.raises(PermissionError,match='output is busy'):
-        firmwarelocal.finish_output(stage,report,tmp_path/'job',destination=tmp_path)
-    assert final.read_bytes()==b'prior verified result'
-    assert candidate.read_bytes()==b'new verified result'

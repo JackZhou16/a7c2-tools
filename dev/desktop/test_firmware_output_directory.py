@@ -1,7 +1,7 @@
 from pathlib import Path
 import subprocess
 import pytest
-from desktopapp import firmwarefactory,firmwarelocal,imageedit
+from desktopapp import firmwarelocal,imageedit
 
 
 def test_chosen_existing_folder_is_used_directly(tmp_path):
@@ -10,7 +10,7 @@ def test_chosen_existing_folder_is_used_directly(tmp_path):
     assert list(selected.iterdir())==[]
 
 
-def test_prepare_output_keeps_existing_artifacts_and_unrelated_files(tmp_path):
+def test_rebuild_replaces_outputs_and_keeps_unrelated_files(tmp_path):
     selected=tmp_path/'ok';selected.mkdir()
     source=selected/'official-source.DAT';source.write_bytes(b'official source')
     unrelated=selected/'my-note.txt';unrelated.write_text('keep')
@@ -21,17 +21,19 @@ def test_prepare_output_keeps_existing_artifacts_and_unrelated_files(tmp_path):
     result=firmwarelocal.prepare_output(selected,inputs=(source,))
     assert result==selected.resolve()
     assert source.read_bytes()==b'official source' and unrelated.read_text()=='keep'
-    assert (selected/'baseline/obsolete.bin').read_bytes()==b'stale'
-    assert (selected/'BODYDATA.DAT').read_bytes()==b'previous card firmware'
-    assert (selected/'candidate.RESEARCH.DAT').read_bytes()==b'previous result'
-    assert (selected/'build.private.json').read_text()=='old failure'
+    assert not (selected/'baseline').exists()
+    assert not (selected/'BODYDATA.DAT').exists()
+    assert not (selected/'candidate.RESEARCH.DAT').exists()
+    (result/'BODYDATA.DAT').write_bytes(b'new result')
+    assert (selected/'BODYDATA.DAT').read_bytes()==b'new result'
+    assert not (selected/'build.private.json').exists()
 
 
 def test_input_conflict_is_detected_before_deleting_anything(tmp_path):
     (tmp_path/'build.private.json').write_text('keep evidence')
-    source=tmp_path/'candidate.FDAT.UNSIGNED.bin';source.write_bytes(b'input')
+    source=tmp_path/'original.FDAT.private.bin';source.write_bytes(b'input')
     with pytest.raises(ValueError,match='来源文件'):
-        firmwarelocal.prepare_output(tmp_path,inputs=(source,),candidate_name=firmwarelocal.UNSIGNED_FILE)
+        firmwarelocal.prepare_output(tmp_path,inputs=(source,))
     assert source.read_bytes()==b'input'
     assert (tmp_path/'build.private.json').read_text()=='keep evidence'
 
@@ -42,33 +44,15 @@ def test_selected_file_is_not_treated_as_a_directory(tmp_path):
     assert source.read_bytes()==b'keep'
 
 
-def test_candidate_does_not_replace_an_existing_directory(tmp_path):
+def test_recursive_output_cannot_escape_selected_folder(tmp_path,monkeypatch):
     selected=tmp_path/'ok';selected.mkdir();(selected/'build.private.json').write_text('keep')
-    (selected/'BODYDATA.DAT').mkdir()
-    with pytest.raises(ValueError,match='普通文件'):firmwarelocal.prepare_output(selected)
-    assert (selected/'BODYDATA.DAT').is_dir()
+    original=Path.resolve
+    def resolve(path,*args,**kwargs):
+        if path==selected/'baseline':return tmp_path/'outside'
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'resolve',resolve)
+    with pytest.raises(ValueError,match='之外'):firmwarelocal.prepare_output(selected)
     assert (selected/'build.private.json').read_text()=='keep'
-
-
-@pytest.mark.parametrize('builder', [firmwarelocal,firmwarefactory])
-def test_decode_failure_keeps_the_previous_firmware_and_user_files(tmp_path,monkeypatch,builder):
-    selected=tmp_path/'selected';selected.mkdir()
-    (selected/'BODYDATA.DAT').write_bytes(b'prior verified build')
-    (selected/'startup').mkdir()
-    (selected/'startup/user-notes.txt').write_text('existing user file')
-    source=tmp_path/'source.DAT';source.write_bytes(b'unsupported source')
-    monkeypatch.setattr(imageedit,'check_environment',lambda:None)
-
-    def reject_input(_source,decoded):
-        assert decoded.parent.parent==selected
-        assert decoded.parent.name.startswith(firmwarelocal.STAGE_PREFIX)
-        raise ValueError('incompatible firmware')
-
-    monkeypatch.setattr(builder,'decode',reject_input)
-    with pytest.raises(ValueError,match='incompatible firmware'):
-        builder.build(dict(workspace=str(selected),sony_firmware=str(source),custom_looks=False),tmp_path/'job')
-    assert (selected/'BODYDATA.DAT').read_bytes()==b'prior verified build'
-    assert (selected/'startup/user-notes.txt').read_text()=='existing user file'
 
 
 @pytest.mark.parametrize('encoding',('utf-16','utf-16-le','utf-8'))

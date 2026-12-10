@@ -59,8 +59,7 @@ def install(output):
     fit_anchor_native.SmoothNative.params=params
     source=inspect.getsource(optimizer_policy.refine_native)
     before='        rgb=center_mean(render_native(ctx.build(**p),inputs))/16383'
-    if source.count(before)!=1:
-        raise ValueError('Expected unique refine_native render seam')
+    assert source.count(before)==1
     after="""        try:
             rgb=center_mean(render_native(ctx.build(**p),inputs))/16383
         except ValueError as error:
