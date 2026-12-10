@@ -553,6 +553,7 @@ class Window(W.QMainWindow):
         layout.addWidget(self.local_looks)
         self.local_looks_panel=W.QFrame();self.local_looks_panel.setProperty('subpanel',True)
         looks=W.QVBoxLayout(self.local_looks_panel);looks.setContentsMargins(16,12,16,14);looks.setSpacing(10)
+        looks.setSizeConstraint(W.QLayout.SetMinimumSize)
         choices=W.QHBoxLayout();choices.setSpacing(22)
         self.local_presets=W.QRadioButton('使用默认六款')
         self.local_custom_looks=W.QRadioButton('自选外观')
@@ -573,6 +574,7 @@ class Window(W.QMainWindow):
         looks.addWidget(self.local_default_looks)
         self.local_custom_looks_panel=W.QWidget();custom_box=W.QVBoxLayout(self.local_custom_looks_panel)
         custom_box.setContentsMargins(0,0,0,0);custom_box.setSpacing(8)
+        custom_box.setSizeConstraint(W.QLayout.SetMinimumSize)
         from .lookeditor import LookEditor
         self.firmware_look_editor=LookEditor(write_only=True,for_firmware=True);custom_box.addWidget(self.firmware_look_editor)
         custom_note=W.QLabel('外观文件中附带的菜单图标会一同加入固件；未选择的槽位使用原生 ST。')
@@ -585,6 +587,7 @@ class Window(W.QMainWindow):
             self.local_looks_panel.setVisible(on);self.local_looks_panel.setEnabled(on)
             self.local_default_looks.setVisible(on and self.local_presets.isChecked())
             self.local_custom_looks_panel.setVisible(on and self.local_custom_looks.isChecked())
+            self.local_custom_looks_panel.updateGeometry();self.local_looks_panel.updateGeometry()
         def custom_changed(checked):
             self.local_ssh.setEnabled(checked)
             if not checked:self.local_ssh.setChecked(False)
@@ -636,6 +639,7 @@ class Window(W.QMainWindow):
             self.local_sound_panel.setVisible(enabled)
             self.firmware_default_sound.setVisible(enabled and self.local_default_sound.isChecked())
             self.firmware_sound_panel.setVisible(enabled and self.local_custom_sound.isChecked())
+            self.firmware_sound_panel.updateGeometry();self.local_sound_panel.updateGeometry()
         self.local_sound.toggled.connect(refresh_sound)
         self.local_sound_choices.idToggled.connect(lambda _index,_checked:refresh_sound());refresh_sound()
         for item in (self.local_vertical,self.local_ssh):sound_layout.addWidget(item)
@@ -736,7 +740,8 @@ class Window(W.QMainWindow):
         public=Path(baseline).parent/'ssh/host-public.json' if baseline else None
         args=dict(self.common(),workspace=self.work('ssh-update'),
                     host_public=str(public) if public and public.is_file() else None,bind_ip=self.text('ssh_update_ip'),
-                    client_private=None,previous_look_update=self.settings.get('look_ssh_work'))
+                    client_private=None,previous_look_update=self.settings.get('look_ssh_work'),
+                    previous_sound_update=self.settings.get('sound_ssh_work'))
         args.update(values)
         return args
 
@@ -1135,6 +1140,15 @@ class Window(W.QMainWindow):
     def launch(self, action, arguments):
         if self.process is not None:
             return
+        from .cameraoperations import SSH_WRITES,require_resolved_previous_ssh
+        if action in SSH_WRITES:
+            arguments=dict(arguments,previous_look_update=self.settings.get('look_ssh_work'),
+                           previous_sound_update=self.settings.get('sound_ssh_work'))
+            try:
+                require_resolved_previous_ssh(arguments)
+            except (OSError,ValueError,RuntimeError) as exc:
+                W.QMessageBox.warning(self,'上次 SSH 写入需要核对',str(exc))
+                return
         if action in ('firmware_build','firmware_factory_build'):
             source=str(arguments.get('sony_firmware')or'').strip()
             if not source or not Path(source).is_file():
@@ -1208,6 +1222,7 @@ class Window(W.QMainWindow):
             arguments = dict(arguments, power_confirmed=True)
             arguments.pop('battery', None)
         if action=='ssh_save_looks':self.settings['look_ssh_work']=arguments['workspace']
+        if action in ('ssh_sound_custom','ssh_sound_switch'):self.settings['sound_ssh_work']=arguments['workspace']
         if action=='ssh_restore_version':self.settings['factory_version_work']=arguments['workspace']
         if action=='usb_restore_version':self.settings['factory_usb_version_work']=arguments['workspace']
         if action=='firmware_trust_install':

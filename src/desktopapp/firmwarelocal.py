@@ -6,74 +6,96 @@ their original identities. Signing and stock-device trust are separate stages.
 """
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import stat
 import struct
 import sys
 import tarfile
+import tempfile
 import zlib
 
 from .paths import ROOT, write_json
 from . import VERSION
 
 MODEL = 0x20030014
-BUILD_OUTPUTS = (
-    'build.private.json','original.FDAT.private.bin','original-images','overlays',
-    'default-menu-icons','composition.private.json','baseline','fixed-look-source','custom-sound',
-    'ssh','api','startup','edited-images','capacity.private.json','candidate-firmware.private.tar',
-    'candidate.FDAT.UNSIGNED.bin','candidate.RESEARCH.DAT','BODYDATA.DAT','firmware-public.pem','signature.private.json',
-)
+CARD_FILE = 'BODYDATA.DAT'
+UNSIGNED_FILE = 'candidate.FDAT.UNSIGNED.bin'
+STAGE_PREFIX = '.a7c2-build-'
 
 
-def prepare_output(directory, *, inputs=()):
-    """Build directly in the chosen folder, replacing only our own prior outputs."""
+def _candidate_target(directory, name, inputs):
+    target=directory/name
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise ValueError('构建产物目标必须是普通文件：'+str(target))
+    if any(Path(value).resolve()==target for value in inputs if value):
+        raise ValueError('来源文件与构建产物重名，请将来源文件移到保存目录之外：'+str(target))
+    return target
+
+
+def prepare_output(directory, *, inputs=(), candidate_name=CARD_FILE):
+    """Reserve no existing file. The staged build owns a fresh subdirectory."""
     if not str(directory).strip():raise ValueError('请选择固件保存位置')
     out=Path(directory).resolve()
     if out.exists() and not out.is_dir():raise ValueError('固件保存位置必须是文件夹')
-    protected=[Path(value).resolve() for value in inputs if value]
-    targets=[out/name for name in BUILD_OUTPUTS]
-    # Resolve all recursive targets before touching any prior output.
-    for target in targets:
-        resolved=target.resolve()
-        if not resolved.is_relative_to(out):raise ValueError('构建输出指向保存目录之外：'+str(target))
-        if any(value==resolved or value.is_relative_to(resolved) for value in protected):
-            raise ValueError('来源文件与构建产物重名，请将来源文件移到保存目录之外：'+str(target))
+    _candidate_target(out,candidate_name,inputs)
     out.mkdir(parents=True,exist_ok=True)
-    for target in targets:
-        if target.is_symlink():target.unlink()
-        elif target.is_dir():shutil.rmtree(target)
-        elif target.exists():target.unlink()
     return out
 
 
-def finish_output(out, report, job):
-    """Remove successful build intermediates; keep update baselines with the job."""
-    if not report.get('signed'):
-        return None
-    out=Path(out).resolve()
-    records=Path(job).resolve()/'firmware-output'
-    targets=[out/name for name in BUILD_OUTPUTS if name!='BODYDATA.DAT']
-    for target in targets:
-        resolved=target.resolve()
-        if not resolved.is_relative_to(out) or records.is_relative_to(resolved):
-            raise ValueError('构建清理目录超出保存位置或包含任务记录：'+str(target))
-    records.mkdir(parents=True,exist_ok=False)
-    for name in ('baseline','ssh','firmware-public.pem','signature.private.json',
-                 'composition.private.json','capacity.private.json'):
-        source=out/name
-        if source.exists():
-            shutil.move(str(source),str(records/name))
-    if (records/'baseline').is_dir():
-        report['baseline']=str(records/'baseline')
-    report['build_record']=str(records/'build.private.json')
-    write_json(records/'build.private.json',report)
-    for target in targets:
-        if target.is_symlink():target.unlink()
-        elif target.is_dir():shutil.rmtree(target)
-        elif target.exists():target.unlink()
-    report['intermediate_files_removed']=True
-    write_json(records/'build.private.json',report)
+def stage_output(directory, job, *, inputs=(), candidate_name=CARD_FILE):
+    destination=prepare_output(directory,inputs=inputs,candidate_name=candidate_name)
+    out=Path(tempfile.mkdtemp(prefix=STAGE_PREFIX,dir=destination))
+    write_json(Path(job)/'backend-workspace.private.json',dict(workspace=str(out)))
+    return out,destination
+
+
+def finish_output(out, report, job, *, destination, inputs=()):
+    """Publish the verified candidate as the last step on the output filesystem."""
+    destination=Path(destination).resolve()
+    if out.is_symlink() or out.parent!=destination or not out.name.startswith(STAGE_PREFIX):
+        raise ValueError('构建暂存目录不属于当前输出目录：'+str(out))
+    signed=bool(report.get('signed'))
+    name=CARD_FILE if signed else UNSIGNED_FILE
+    candidate=out/name
+    if candidate.is_symlink() or not candidate.is_file() or Path(report['candidate'])!=candidate:
+        raise ValueError('已校验的固件产物不在暂存目录')
+    final=_candidate_target(destination,name,inputs)
+    published=dict(report,candidate=str(final),workspace=str(destination))
+    records=out
+    if signed:
+        job=Path(job).resolve()
+        job.mkdir(parents=True,exist_ok=True)
+        records=Path(tempfile.mkdtemp(prefix='firmware-output-',dir=job))
+        for name in ('baseline','ssh','firmware-public.pem','composition.private.json','capacity.private.json'):
+            source=out/name
+            if source.exists():
+                shutil.move(str(source),str(records/name))
+        if (records/'baseline').is_dir():
+            published['baseline']=str(records/'baseline')
+        if 'signature_validation' in report:
+            published['signature_validation']=dict(report['signature_validation'],candidate=str(final))
+            write_json(records/'signature.private.json',published['signature_validation'])
+        for target in out.iterdir():
+            if target in (candidate,out/'build.private.json'):continue
+            if target.is_symlink() or not target.is_dir():target.unlink()
+            else:shutil.rmtree(target)
+        published['intermediate_files_removed']=True
+    else:
+        published['workspace']=str(out)
+    published['build_record']=str(records/'build.private.json')
+    write_json(Path(job)/'backend-workspace.private.json',dict(workspace=str(records)))
+    write_json(records/'build.private.json',published)
+    try:
+        candidate.replace(_candidate_target(destination,final.name,inputs))
+    except (OSError,ValueError) as exc:
+        if signed:
+            write_json(records/'build.private.json',dict(report,phase='FAILED',error=str(exc)))
+        raise
+    report.update(published)
+    if signed:
+        shutil.rmtree(out,ignore_errors=True)
     return records
 
 
@@ -109,9 +131,7 @@ def decode(source,destination):
             original.seek(0);outer=dat.readDat(original)
             cipher,plain=fdat.decryptFdat(outer.firmwareData)
         plain.seek(0)
-        # fwtool's chunk reader concatenates bytes; small reads avoid quadratic
-        # copies without changing its original decrypt/checksum behavior.
-        while block:=plain.read(65536):target.write(block)
+        while block:=plain.read(4<<20):target.write(block)
     with Path(destination).open('rb') as stream:
         contents=fdat.readFdat(stream)
         if (contents.model,contents.version)!=(MODEL,'2.01'):
@@ -158,8 +178,15 @@ def patch_defaults(raw,wanted,source_records,*,scalar_fields=()):
                     patched[index]=after
             backup.setProperty(key,bytes(patched))
         backup.updateChecksum();changed=stream.getvalue()[:backup.size]
+        if len(changed)!=backup.size or at+len(changed)>len(result):
+            raise ValueError('Regional default BK4 bank size changed')
         result[at:at+len(changed)]=changed
-    return bytes(result)
+    # Re-parse both updated BK4 banks to confirm structural and checksum integrity.
+    final=bytes(result)
+    for chip,(at,_,backup) in enumerate(matches):
+        verified=BackupFile(io.BytesIO(final[at:at+backup.size]))
+        if verified.size!=backup.size:raise ValueError('Patched regional default BK4 bank size differs')
+    return final
 
 
 def rewrite_sum(raw,replacements):
@@ -177,14 +204,19 @@ def rewrite_sum(raw,replacements):
                 if len(parts[1])!=8 or len(parts[2])!=8:
                     raise ValueError('Checksum target CRC or length is malformed: '+relative)
                 int(parts[1],16);int(parts[2],16)
+                crc=size=0
                 with Path(path).open('rb') as source:
-                    while block:=source.read(4<<20):crc=zlib.crc32(block,crc)
-                parts[1]=f'{crc&0xffffffff:08x}';parts[2]=f'{Path(path).stat().st_size:08x}'
+                    while block:=source.read(4<<20):
+                        crc=zlib.crc32(block,crc);size+=len(block)
+                if size>0xffffffff:raise ValueError('Checksum target exceeds 32-bit size field: '+relative)
+                parts[1]=f'{crc&0xffffffff:08x}';parts[2]=f'{size:08x}'
                 line=','.join(parts)+tail;changed.append(name)
         lines.append(line)
     if set(changed)!=set(replacements):
         raise ValueError('Checksum list is missing replacement targets')
-    return ''.join(lines).encode('ascii'),changed
+    encoded=''.join(lines).encode('ascii')
+    if len(encoded)!=len(raw):raise ValueError('Rewritten checksum list length changed')
+    return encoded,changed
 
 
 def default_template_names(members):
@@ -224,12 +256,16 @@ def build(args,job):
     if bool(signing_private)!=bool(signing_public):
         raise ValueError('签名时请同时选择配对的 RSA 私钥和公钥')
     check_environment()
-    out=prepare_output(args['workspace'],inputs=(args.get('sony_firmware'),args.get('signing_container'),
+    inputs=(args.get('sony_firmware'),args.get('signing_container'),
         args.get('signing_private_key'),args.get('signing_public_key'),(args.get('custom_sound')or{}).get('source'),
-        *(row.get('path') for row in args.get('looks',[]))))
+        *(row.get('path') for row in args.get('looks',[])))
+    candidate_name=CARD_FILE if signing_private or args.get('automatic_identity') else UNSIGNED_FILE
+    out,destination=stage_output(args['workspace'],job,inputs=inputs,candidate_name=candidate_name)
+    args=dict(args,workspace=str(out))
     report=dict(schema='a7c2-local-firmware/1',phase='PREPARING',camera_io=False,
                 signed=False,card_flash_ready=False,physical_tested=False,
                 model='ILCE-7CM2',base_version='2.01',update_header_version=update_version,
+                workspace=str(out),
                 version_rollback_implemented=True,version_rollback_verified=False,
                 source=str(Path(args['sony_firmware']).resolve()))
     status=out/'build.private.json';write_json(status,report)
@@ -271,12 +307,17 @@ def build(args,job):
                         from looktool.nameworker import filenames
                         base=name.rsplit('/',1)[-1]
                         if base in filenames():current['resources/'+base]=entry.contents.read()
-                        if (features['vertical'] or args.get('looks')) and base in {f'image_{i:02d}_32_IPSX.uxc' for i in range(3)}:
+                        if (features['vertical'] or features['custom_looks'] or args.get('looks')) and base in {f'image_{i:02d}_32_IPSX.uxc' for i in range(3)}:
                             current['images/'+base]=stream_bytes(entry.contents)
                     elif name.startswith('share/screenreader/'):
                         from .screenreader import NAMES
                         base=name.rsplit('/',1)[-1]
                         if base in NAMES:voice_sources[base]=entry.size
+        required_current={'appFw.so','cpapp-b.bin','settings-ram.bin','settings-saved.bin'}
+        if features['vertical'] or features['custom_looks'] or args.get('looks'):
+            required_current.update(f'images/image_{i:02d}_32_IPSX.uxc' for i in range(3))
+        missing_current=sorted(required_current-set(current))
+        if missing_current:raise ValueError('官方固件镜像缺少必要文件：'+', '.join(missing_current))
         wbi=overlays/'wbi.img'
         report['packaged_wbi']=invalidate_packaged_wbi(originals/'wbi.img',wbi)
         replacements[WBI_IMAGE_NAME]=wbi
@@ -334,6 +375,7 @@ def build(args,job):
             report['camera_command_bytes']=(out/'api/a7c2-api').stat().st_size
             files['rootfs'].update(prepare_hook(originals/'rootfs.img',out/'startup'))
         report.update(log_startup_script='/log/a7c2-start.sh',log_startup_errors_ignored=True,
+                      log_startup_dispatch='background_after_vendor_boot',
                       log_script_installed_on_device=False,SD_initialization_verified=False)
         edited=edit_images(originals,files,out/'edited-images')
         from .firmwarespace import report as capacity_report
@@ -363,15 +405,39 @@ def build(args,job):
             contents=fdat.readFdat(stream)
             report['archive_overlay']=replace_members(contents.firmware,replacements,archive_path)
         candidate=out/'candidate.FDAT.UNSIGNED.bin'
+        decoded_size=decoded.stat().st_size
+        archive_size=archive_path.stat().st_size
+        if header.firmwareOffset<fdat.FdatHeader.size or header.firmwareOffset+header.firmwareSize!=decoded_size:
+            raise ValueError('Original FDAT firmware extent does not end at EOF')
+        if archive_size!=header.firmwareSize:
+            raise ValueError('Candidate firmware archive length changed')
         with decoded.open('rb') as source:prefix=bytearray(source.read(header.firmwareOffset))
+        if len(prefix)!=header.firmwareOffset:raise ValueError('Truncated FDAT prefix')
         report['settings_activation']=dict(enabled=False,method='USB_before_card_update',
             original_update_body_preserved=True)
         prefix[0x20],prefix[0x21]=minor,major
-        struct.pack_into('<I',prefix,0x34,archive_path.stat().st_size)
+        struct.pack_into('<I',prefix,0x34,archive_size)
         struct.pack_into('<I',prefix,8,zlib.crc32(prefix[12:fdat.FdatHeader.size])&0xffffffff)
         with candidate.open('xb') as result,archive_path.open('rb') as archive:
             result.write(prefix);shutil.copyfileobj(archive,result)
-        with candidate.open('rb') as stream:
+            result.flush();os.fsync(result.fileno())
+        if candidate.stat().st_size!=decoded_size:raise ValueError('Candidate FDAT length differs from original')
+        with candidate.open('rb') as stream,decoded.open('rb') as original_fdat:
+            cand_head=stream.read(fdat.FdatHeader.size);orig_head=original_fdat.read(fdat.FdatHeader.size)
+            if len(cand_head)!=fdat.FdatHeader.size or len(orig_head)!=fdat.FdatHeader.size:
+                raise ValueError('Candidate FDAT header readback is truncated')
+            expected_head=bytearray(orig_head)
+            expected_head[0x20],expected_head[0x21]=minor,major
+            struct.pack_into('<I',expected_head,0x34,archive_size)
+            struct.pack_into('<I',expected_head,8,zlib.crc32(expected_head[12:fdat.FdatHeader.size])&0xffffffff)
+            if cand_head!=bytes(expected_head):raise ValueError('Candidate FDAT header bytes differ outside version/CRC')
+            remaining_prefix=header.firmwareOffset-fdat.FdatHeader.size
+            while remaining_prefix:
+                n=min(4<<20,remaining_prefix)
+                if stream.read(n)!=original_fdat.read(n):
+                    raise ValueError('Candidate FDAT embedded updater filesystem differs from original')
+                remaining_prefix-=n
+            stream.seek(0)
             check=fdat.readFdat(stream)
             if (check.model,check.version)!=(MODEL,report['update_header_version']):raise ValueError('Candidate FDAT header readback differs')
             with tarfile.open(fileobj=check.firmware,mode='r:') as archive:
@@ -395,9 +461,7 @@ def build(args,job):
                       capacity=capacity,
                       note='Plaintext FDAT for offline/VM validation. No trusted signature, no stock-device card-flash acceptance.')
         finish_signing(args,candidate,out,report)
-        records=finish_output(out,report,job)
-        if records is None:write_json(status,report)
-        write_json(Path(job)/'backend-workspace.private.json',dict(workspace=str(records or out)))
+        finish_output(out,report,job,destination=destination,inputs=inputs)
         return report
     except BaseException as exc:
         report.update(phase='FAILED',error=type(exc).__name__+': '+str(exc));write_json(status,report);raise
@@ -427,4 +491,3 @@ def finish_signing(args,candidate,out,report):
     report.update(phase=signed['phase'],signed=True,plaintext_candidate=str(candidate),
                   candidate=signed['candidate'],signature_validation=signed,
                   note='Owner-signed offline DAT candidate. First trust installation, boot and physical card update remain unverified.')
-    print('固件已生成：'+str(final)+'。SD 卡只需要这份 BODYDATA.DAT。',flush=True)

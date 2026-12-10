@@ -11,13 +11,12 @@ import json
 from pathlib import Path
 import struct
 import uuid
-import zlib
 from . import checkpoint, checkpointworker, device_layout, devicesettings, nameworker, resources
 from . import nativebuild, photoformat, photoio, six
 from .checkpointjob import CheckpointCamera, Rollback, program_difference
 from .devicesession import invoke, modules
 from .power import require_power
-from .backupstore import write_json
+from .backupstore import inflate_exact, write_json
 
 MENU_FLAGS = (0x59892ca, 0x5989382)
 ST_ADJUSTMENTS = (0, 0, 0, 0, 0, 4, 3, 1)
@@ -52,6 +51,29 @@ def color_regions():
     return result
 
 
+def restore_priority(row):
+    """Disarm AP sound entry/hook calls and CP uploadpending hooks before helpers."""
+    import sys
+    shutter = str(nativebuild.ROOT / 'src/shutter_sound')
+    if shutter not in sys.path:
+        sys.path.insert(0, shutter)
+    import boot_sound
+    chip, at, old, _ = row
+    if chip == 0:
+        return boot_sound.restore_priority(row)
+    end = at + len(old)
+    # Disarm uploadpending branch/unlock hooks before restoring their lower-offset helpers.
+    disarm = chip == 1 and any(
+        at < target_end and end > target_start
+        for target_start, target_end in (
+            (0x13550c, 0x13550e),  # initial_branch -> producer_islands (0x1354bc)
+            (0x13554c, 0x13554e),  # cache_branch -> producer_islands (0x1354bc)
+            (0x682ac8, 0x682acc),  # unlock_hook -> consumer_copy/override (0x324d3a/0x324e62)
+        )
+    )
+    return (1 if disarm else 2, chip, at)
+
+
 def plan(current, records, mode, *, factory=None, slot=None, look=None, name=None,restore_voice=True):
     """Pure planning: preserve every field outside the declared project scope."""
     _, core = modules()
@@ -83,10 +105,10 @@ def plan(current, records, mode, *, factory=None, slot=None, look=None, name=Non
                 if program=='appFw.so' and fixedlooks.present(original):original=fixedlooks.restore(original)
                 result = bytearray(original)
                 for region in spec['regions']:
-                    raw = zlib.decompress(base64.b64decode(region['zlib_base64']))
                     at, size = region['offset'], region['bytes']
-                    if len(raw) != size or not 0 <= at <= at + size <= len(result):
+                    if not 0 <= at <= at + size <= len(result):
                         raise ValueError('Invalid original reference region')
+                    raw = inflate_exact(base64.b64decode(region['zlib_base64']), size)
                     result[at:at + size] = raw
                 target[program] = bytes(result)
             else:
@@ -113,9 +135,7 @@ def plan(current, records, mode, *, factory=None, slot=None, look=None, name=Non
             for start, size in spans:
                 if regional:
                     region = next(r for r in factory['color_units'][str(key)] if r['offset'] == start and r['bytes'] == size)
-                    raw = zlib.decompress(base64.b64decode(region['zlib_base64']))
-                    if len(raw) != size:
-                        raise ValueError('Original color-region length differs')
+                    raw = inflate_exact(base64.b64decode(region['zlib_base64']), size)
                     value[start:start + size] = raw
                 else:
                     value[start:start + size] = original_records[1][key].data[start:start + size]
@@ -498,10 +518,9 @@ class DirectJob(Rollback):
                 # Preserve the independent saved calibration when reconstructing
                 # CP units; only the declared FL23 subranges use factory data.
                 prepared = self.settings(camera, current, wanted)
-                priority=(lambda row:(row[0],row[1])) if mode=='factory_reset' else None
-                if mode in ('sound_restore','sound_reset'):
-                    import boot_sound
-                    priority=boot_sound.restore_priority
+                priority=None
+                if mode in ('factory_reset','sound_restore','sound_reset','preview_native','preview_legacy'):
+                    priority=restore_priority
                 programs = checkpointworker.build_programs(current, target, self.root / 'worker', self.zig,
                     window_priority=priority)
                 inverse_names = None

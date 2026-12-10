@@ -4,11 +4,19 @@ from pathlib import Path
 import shlex
 import struct
 import time
+import uuid
 
-from .paths import ROOT
+from .paths import ROOT,write_json
 
 NAMES=('a7c2.api.request','a7c2.api.stdin','a7c2.api.stdout','a7c2.api.stderr',
        'a7c2.api.result','a7c2.api.staged.so','libJit.so','a7c2.probe.result')
+
+
+def _other_temp_names():
+    from looktool.devicesession import TEMP_NAMES
+    from looktool.checkpointjob import TEMPS
+    return sorted((TEMP_NAMES|TEMPS|{'a7c2-preview-staged.so','shutter.staged.so',
+                                     'shutter.probe.result','shutter.custom.lease'})-set(NAMES))
 
 
 class Connection:
@@ -37,15 +45,32 @@ class Connection:
         self.camera.link.select('/tmp/jiritsu/'+name)
         self.camera.link.jiritsu(16,b'\0\xff\0'+data)
 
-    def _collect(self,raw):
+    def _collect(self,raw,*,recovered=False):
         if len(raw)!=8:raise RuntimeError('USB API 结果尚未完整保存；不会重发。')
         code=struct.unpack('<q',raw)[0]
         output=self._read('a7c2.api.stdout',True)
-        if output is None:raise RuntimeError('机内 API 未启动；请使用含机内 API 的 3.10 固件。')
-        response=json.loads(output.decode('utf-8'))
+        stderr_raw=self._read('a7c2.api.stderr',True)
+        stderr_text=stderr_raw.decode('utf-8',errors='replace').strip() if stderr_raw else ''
+        if output is None:
+            if code==-19:
+                raise RuntimeError('机内型号/权限预检未通过（code=-19）；未启动机内 API，不会重发。')
+            raise RuntimeError(f'机内 API 未启动（code={code}）；请使用含机内 API 的 3.10+ 固件。')
+        if not output.strip():
+            if code==127<<8:
+                raise RuntimeError('机内 /usr/lib/a7c2-tools/ssh/a7c2-api 无法执行（exit=127）；请确认已刷入含机内 API 的固件并完成扣电池冷启动。')
+            detail=f' stderr={stderr_text[:200]}' if stderr_text else ''
+            raise RuntimeError(f'相机 API 无输出（status={code}）；保留现场，不重复写入。{detail}')
+        try:
+            response=json.loads(output.decode('utf-8'))
+        except (UnicodeDecodeError,json.JSONDecodeError) as exc:
+            detail=f' stderr={stderr_text[:200]}' if stderr_text else ''
+            raise RuntimeError(f'相机 API 返回格式异常（status={code}）；保留现场，不重复写入。{detail}') from exc
         if not isinstance(response,dict) or code not in (0,256) or (code and response.get('state')!='failed'):
-            raise RuntimeError('Camera API result is incomplete; preserve logs')
-        (self.workspace/'last-response.private.json').write_text(json.dumps(response,ensure_ascii=False,indent=2),encoding='utf-8')
+            raise RuntimeError(f'Camera API result is incomplete (status={code}); preserve logs')
+        # A status query can collect an old write result and then get its own
+        # response. Keep the recovered receipt before deleting any camera files.
+        name=f'recovered-response-{uuid.uuid4().hex}.private.json' if recovered else 'last-response.private.json'
+        write_json(self.workspace/name,response)
         for name in NAMES:
             if self._read(name,True) is not None:
                 self.camera.link.select('/tmp/jiritsu/'+name);self.camera.link.jiritsu(18,b'\0\xff')
@@ -62,11 +87,15 @@ class Connection:
         payload=data or b''
         if len(payload)>51200:raise ValueError('Camera command payload exceeds limit')
         request=bytes([len(arguments)])+b''.join(v.encode('utf-8')+b'\0' for v in arguments)+payload
+        # Never touch or overwrite an unresolved temporary state from another worker namespace.
+        for name in _other_temp_names():
+            if self._read(name,True) is not None:
+                raise RuntimeError('相机存在未处理的其他临时工作文件（'+name+'）；保留现场，不重复写入。')
         # A read-only reconciliation may collect a previously finished request.
         # The saved exit report is emitted only after the API child has exited.
         old=self._read('a7c2.api.result',True)
         if old is not None:
-            previous=self._collect(old)
+            self._collect(old,recovered=True)
             if arguments[0] not in ('info','task'):
                 raise RuntimeError('已收取上次相机 API 结果；本次没有重复写入，请重新选择操作。')
         for name in NAMES:
