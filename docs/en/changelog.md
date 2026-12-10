@@ -2,6 +2,7 @@
 
 ## 3.20 release preparation (2026-12-10)
 
+- Add the reviewed optional histogram-plus-level layout with factory recovery coverage, disabled by default.
 - Re-fit borrowed firmware options in the install guide when look and sound panels expand, including expanded-slot controls.
 - Keep look and sound rollback snapshots in process RAM, retain compact task state, and remove completed legacy undo files before new saves.
 - Reduce boot initialization and API flush overhead, retain existing slot IDs and cross-volume handling, and publish firmware from a private build stage.

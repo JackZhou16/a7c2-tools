@@ -497,7 +497,7 @@ def build(args,job):
                 report['packaged_wbi_final']=audit_packaged_wbi(archive,originals/'wbi.img')
         report.update(phase='OFFLINE_CANDIDATE',candidate=str(candidate),workspace=str(out),
                       changed_members=sorted(replacements),checksum_targets=sorted(set(sums)),
-                      whitebalance=bool(args.get('whitebalance')),ssh=bool(args.get('ssh')),
+                      whitebalance=bool(args.get('whitebalance')),histogram_level=bool(args.get('histogram_level')),ssh=bool(args.get('ssh')),
                       filter_slots=[row['slot'] for row in selected],
                       menu_icon_slots=composition.get('menu_icon_slots',[]),
                       fixed_creative_looks=composition.get('fixed_creative_looks'),
