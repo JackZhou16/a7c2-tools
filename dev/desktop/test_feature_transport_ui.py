@@ -9,6 +9,11 @@ from desktopapp import window,worker,sshupdates
 from desktopapp.actions import sound,catalog
 
 
+def api_info(state='idle'):
+    return dict(state=state,api_protocol=2,slots=list(range(1,7)),menu_icons_protocol=2,
+                sound_operations=['on','off','custom','reset'],sound_loader_max_buffers=2)
+
+
 @pytest.fixture
 def view():
     app=W.QApplication.instance() or W.QApplication([])
@@ -18,13 +23,12 @@ def view():
 
 
 def test_normal_navigation_exposes_separate_editors_and_settings(view):
-    assert [(view.nav_items[i].text(),view.nav_items[i].isHidden()) for i in (4,6,10)]==[
-        ('滤镜',False),('快门音效',False),('连接设置',False)]
-    assert [view.nav.item(i).text() for i in range(7)]==[
-        '安装驱动','首次授信','生成固件','滤镜','快门音效','一键恢复','连接设置']
-    for page in (1,11,9,4,6,2,10):
+    assert [(view.nav_items[key].text(),view.nav_items[key].isHidden()) for key in ('looks','sound','advanced')]==[
+        ('滤镜',False),('快门音效',False),('高级设置',False)]
+    assert list(view.nav_items)==['install','drivers','trust','firmware','looks','sound','recovery','advanced']
+    for page in view.nav_items:
         view.select_page(page)
-        assert view.pages.currentIndex()==page
+        assert view.pages.currentWidget()==view.page_widgets[page]
     assert not hasattr(view,'ssh_look_editor')
     assert all(key in view.fields for key in ('sound_source','sound_work','ssh_update_ip'))
 
@@ -96,15 +100,16 @@ def test_ssh_sends_exact_current_volume_payload_once(tmp_path,selection):
     # An old unresolved camera transaction must not alter host selection.
     (root/'sound.private.json').write_text('old unreadable camera record')
     args=dict(workspace=str(tmp_path/'update'),sound_workspace=str(root),selection=selection,bind_ip='192.168.1.2',power_confirmed=True)
-    with patch.object(sshupdates,'Connection') as connection,patch('desktopapp.cameraapi.call',return_value=dict(state='pending_reload')) as call:
+    with patch.object(sshupdates,'Connection'),patch('desktopapp.cameraapi.call',
+            side_effect=[api_info(),dict(state='pending_reload')]) as call:
         result=worker.run('ssh_sound_custom',args,tmp_path/'job')
-    assert call.call_count==1
+    assert call.call_count==2 and call.call_args_list[0].args[1:]==('info',)
     assert call.call_args.args[1:]==('sound',selection,'custom')
     assert call.call_args.kwargs['payload']==adjusted
     assert result['reload_required'] and result['phase']=='AWAITING_RELOAD'
-    with patch.object(sshupdates,'Connection') as connection:
-        with pytest.raises(FileExistsError):worker.run('ssh_sound_custom',args,tmp_path/'retry')
-    connection.assert_not_called()
+    with patch.object(sshupdates,'Connection'),patch('desktopapp.cameraapi.call',return_value=api_info('pending_reload')) as call:
+        with pytest.raises(ValueError,match='任务尚未结束'):worker.run('ssh_sound_custom',args,tmp_path/'retry')
+    assert call.call_count==1 and call.call_args.args[1:]==('info',)
 
 
 def test_missing_conversion_is_rejected_before_ssh_connection(tmp_path):
@@ -115,23 +120,27 @@ def test_missing_conversion_is_rejected_before_ssh_connection(tmp_path):
     connection.assert_not_called()
 
 
-def test_ssh_filter_compiles_all_slots_then_applies_once(tmp_path):
+def test_ssh_filter_prepares_all_slots_then_sends_each_slot_once(tmp_path):
     operations=[dict(slot=1,action='restore'),dict(slot=3,action='restore')]
     args=dict(workspace=str(tmp_path/'update'),baseline='baseline',operations=operations,bind_ip='192.168.1.2',power_confirmed=True)
     with patch.object(sshupdates,'compile_look') as compile,patch.object(sshupdates,'Connection') as connection,\
-         patch('desktopapp.cameraapi.call',return_value=dict(state='idle')),\
+         patch('desktopapp.cameraapi.call',side_effect=[api_info(),dict(state='pending_reload'),dict(state='pending_reload')]) as call,\
          patch.object(sshupdates,'apply',return_value=dict(phase='AWAITING_RELOAD')) as apply:
         worker.run('ssh_save_looks',args,tmp_path/'job')
-    compile.assert_called_once_with('baseline',operations,Path(args['workspace']))
-    apply.assert_called_once_with(Path(args['workspace']),connection.return_value)
+    compile.assert_not_called();apply.assert_not_called()
+    assert [row.args[1:] for row in call.call_args_list]==[('info',),('look',1,'ST'),('look',3,'ST')]
+    from desktopapp.iconprotocol import unpack
+    assert all(unpack(row.kwargs['payload'])[0]==bytes(1324) for row in call.call_args_list[1:])
 
 
 def test_ssh_timeout_preserves_unknown_result_without_retry(tmp_path):
     args=dict(workspace=str(tmp_path/'update'),selection='mechanical',enabled=False,bind_ip='192.168.1.2',power_confirmed=True)
-    with patch.object(sshupdates,'Connection'),patch('desktopapp.cameraapi.call',side_effect=TimeoutError('lost response')) as call:
+    with patch.object(sshupdates,'Connection'),patch('desktopapp.cameraapi.call',
+            side_effect=[api_info(),TimeoutError('lost response'),dict(state='running')]) as call:
         with pytest.raises(TimeoutError):worker.run('ssh_sound_switch',args,tmp_path/'job')
-    assert call.call_count==1
-    assert json.loads((Path(args['workspace'])/'command.private.json').read_text())['phase']=='NEEDS_REVIEW'
+    assert [row.args[1] for row in call.call_args_list]==['info','sound','task']
+    record=json.loads((Path(args['workspace'])/'command.private.json').read_text())
+    assert record['phase']=='NEEDS_REVIEW' and record['observed_task']==dict(state='running')
 
 
 @pytest.mark.parametrize('state,phase',[('active','LOADED'),('pending_reload','AWAITING_RELOAD'),('idle','IDLE')])
@@ -171,33 +180,37 @@ def test_sound_reload_advances_cp_and_audio_but_keeps_filter_references(tmp_path
     assert (source/'cpapp-b.bin').read_bytes()==b'old CP'
 
 
-def test_pending_sound_task_stops_filter_publication(tmp_path):
+def test_pending_reload_allows_a_following_look_write(tmp_path):
     args=dict(workspace=str(tmp_path/'update'),baseline='baseline',operations=[dict(slot=1,action='restore')],
         bind_ip='192.168.1.2',power_confirmed=True)
-    with patch.object(sshupdates,'Connection'),patch('desktopapp.cameraapi.call',return_value=dict(state='pending_reload')),\
+    with patch.object(sshupdates,'Connection'),patch('desktopapp.cameraapi.call',
+            side_effect=[api_info('pending_reload'),dict(state='pending_reload')]) as call,\
          patch.object(sshupdates,'compile_look') as compile,patch.object(sshupdates,'apply') as apply:
-        with pytest.raises(ValueError,match='断电重开'):worker.run('ssh_save_looks',args,tmp_path/'job')
+        result=worker.run('ssh_save_looks',args,tmp_path/'job')
+    assert result['phase']=='AWAITING_RELOAD'
+    assert [row.args[1:] for row in call.call_args_list]==[('info',),('look',1,'ST')]
     compile.assert_not_called();apply.assert_not_called()
 
 
 def test_unverified_filter_update_stops_sound_before_connecting(tmp_path):
     prior=tmp_path/'look';prior.mkdir()
-    (prior/'update.private.json').write_text(json.dumps(dict(phase='AWAITING_RELOAD')))
+    (prior/'command.private.json').write_text(json.dumps(dict(phase='NEEDS_REVIEW')))
     args=dict(workspace=str(tmp_path/'update'),selection='electronic',enabled=True,
         bind_ip='192.168.1.2',previous_look_update=str(prior),power_confirmed=True)
     with patch.object(sshupdates,'Connection') as connection:
-        with pytest.raises(ValueError,match='滤镜页核对'):worker.run('ssh_sound_switch',args,tmp_path/'job')
+        with pytest.raises(RuntimeError,match='上次写入结果仍待核对'):worker.run('ssh_sound_switch',args,tmp_path/'job')
     connection.assert_not_called()
 
 
 def test_host_only_prepared_filter_does_not_block_sound(tmp_path):
     prior=tmp_path/'look';prior.mkdir()
-    (prior/'update.private.json').write_text(json.dumps(dict(phase='PREPARED')))
+    (prior/'command.private.json').write_text(json.dumps(dict(phase='PREPARED')))
     args=dict(workspace=str(tmp_path/'update'),selection='electronic',enabled=True,
         bind_ip='192.168.1.2',previous_look_update=str(prior),power_confirmed=True)
-    with patch.object(sshupdates,'Connection'),patch('desktopapp.cameraapi.call',return_value=dict(state='pending_reload')) as call:
+    with patch.object(sshupdates,'Connection'),patch('desktopapp.cameraapi.call',
+            side_effect=[api_info(),dict(state='pending_reload')]) as call:
         result=worker.run('ssh_sound_switch',args,tmp_path/'job')
-    assert result['phase']=='AWAITING_RELOAD' and call.call_count==1
+    assert result['phase']=='AWAITING_RELOAD' and call.call_count==2
 
 
 @pytest.mark.parametrize('selection',['electronic','mechanical','both'])

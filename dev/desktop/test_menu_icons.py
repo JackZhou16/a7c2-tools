@@ -177,7 +177,8 @@ def test_full_native_icon_edit_and_offline_selection_keep_the_dense_fit(tmp_path
     from desktopapp.iconprotocol import unpack
     _,packet=cameraapi.prepare_look(path)
     color,_=unpack(packet)
-    assert color[:8]==b'A7F2LOOK' and color[1223:]==packed
+    wire=editrecipe.wire_pack(document['edit_native'])
+    assert color==b'A7F3LOOK'+lookfile.writer_document(document)+wire
     plain=tmp_path/'full-plain.a7look';iconfile.save_copy(path,plain,None)
     assert lookfile.read(plain)==document
-    assert cameraapi.prepare_look(plain)[1]==b'A7F2LOOK'+lookfile.validate(document)+packed
+    assert cameraapi.prepare_look(plain)[1]==b'A7F3LOOK'+lookfile.writer_document(document)+wire
