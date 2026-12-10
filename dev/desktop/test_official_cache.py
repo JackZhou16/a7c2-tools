@@ -1,6 +1,10 @@
 """Exercise local reference publication with synthetic update archives."""
 import io
+import base64
+import hashlib
+import json
 import tarfile
+import zlib
 
 import pytest
 
@@ -107,3 +111,27 @@ def test_interrupted_pointer_update_leaves_complete_reference(tmp_path, monkeypa
 
     assert official.load(first['cache'])['cpapp-b.bin'] == b'CPA'
     assert official.load(cache)['cpapp-b.bin'] == (b'CPB' if after_replace else b'CPA')
+
+
+@pytest.mark.parametrize('variation', ['valid', 'oversized', 'trailing', 'truncated'])
+def test_recovery_region_enforces_exact_inflated_extent(tmp_path, monkeypatch, variation):
+    raw = b'stock'
+    region = dict(offset=3, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    expected = dict(model='ILCE-7CM2', version='2.01', programs={'appFw.so': {'regions': [region]}}, color_units={})
+    monkeypatch.setattr(official, 'layout', lambda: expected)
+    packed = zlib.compress(raw)
+    if variation == 'oversized':
+        packed = zlib.compress(raw * 1024)
+    if variation == 'trailing':
+        packed += b'extra'
+    if variation == 'truncated':
+        packed = packed[:-1]
+    supplied = dict(region, zlib_base64=base64.b64encode(packed).decode('ascii'))
+    reference = dict(expected, schema='a7c2-factory-regions/1', programs={'appFw.so': {'regions': [supplied]}})
+    path = tmp_path/'reference.json'
+    path.write_text(json.dumps(reference), encoding='utf-8')
+    if variation == 'valid':
+        assert official.load_restore(path) == reference
+    else:
+        with pytest.raises(ValueError, match='contents differ'):
+            official.load_restore(path)

@@ -24,7 +24,7 @@ umask 077
 /bin/busybox chmod 600 "$session/hostkey" "$session/password.hash"
 /bin/busybox test ! -f "$session/authorized_keys" || /bin/busybox chmod 600 "$session/authorized_keys"
 cd "$session"
-exec ./dropbear -F -p "$1:2222" -r "$session/hostkey" -D . -P "$session/dropbear.pid" -K 0 -I 0
+exec ./dropbear -F -p "$1:2222" -r "$session/hostkey" -D . -P "$session/dropbear.pid" -K 0 -I 300
 '''
 
 

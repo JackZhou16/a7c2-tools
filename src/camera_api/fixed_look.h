@@ -75,11 +75,11 @@ done:free(entry);if(!result)fixed_source_fd=fd;else close(fd);return result;
 static int fixed_install(int slot){
     if(!fixed_before||!fixed_after||!undo_active)return bad("fixed-source-not-prepared");
     char p[640];path(p,sizeof p,"/cp/cpapp-b.bin");int fd=open(p,O_RDWR|O_NOFOLLOW|O_CLOEXEC),result=-1;
-    if(fd<0)return bad("cp-open");struct stat file;unsigned char check[1024];
+    if(fd<0)return bad("cp-open");struct stat file;unsigned char *check=NULL;
     if(fstat(fd,&file)||file.st_dev!=fixed_source.st_dev||file.st_ino!=fixed_source.st_ino||
        file.st_mode!=fixed_source.st_mode||file.st_nlink!=1||file.st_size!=fixed_source.st_size){bad("fixed-source-changed");goto done;}
-    for(unsigned at=0;at<FIXED_BYTES;){unsigned n=FIXED_BYTES-at;if(n>sizeof check)n=sizeof check;
-        if(transfer(fd,check,n,FIXED_SOURCE+at,0)||memcmp(check,fixed_before+at,n)){bad("fixed-source-changed");goto done;}at+=n;}
+    check=malloc(FIXED_BYTES);if(!check){bad("memory");goto done;}
+    if(transfer(fd,check,FIXED_BYTES,FIXED_SOURCE,0)||memcmp(check,fixed_before,FIXED_BYTES)){bad("fixed-source-changed");goto done;}
     /* The existing base word is the publication boundary for cold loading.
        Persist zero before touching any record. The running CP RAM is unchanged;
        a CP cold load after interruption takes its already reviewed native fallback. */
@@ -89,14 +89,16 @@ static int fixed_install(int slot){
     const char *stop=getenv("A7C2_API_EXIT_FIXED");if(stop&&!strcmp(stop,"root"))_exit(85);
 #endif
     unsigned at=X_SLOTS+((unsigned)slot-1)*X_STRIDE,dir=X_DIRECTORY+((unsigned)slot-1)*16;
-    if(replace_bytes(fd,FIXED_SOURCE+at,fixed_after+at,X_STRIDE)||
-       replace_bytes(fd,FIXED_SOURCE+dir,fixed_after+dir,16)||
-       replace_bytes(fd,FIXED_SOURCE+8,fixed_after+8,4))goto done;
+    /* The root is durably zero, so no cold load can observe these rows until
+       fixed_publish() restores it: they share one flush and one readback. */
+    const struct edit rows[]={{FIXED_SOURCE+at,fixed_after+at,X_STRIDE},{FIXED_SOURCE+dir,fixed_after+dir,16},
+                              {FIXED_SOURCE+8,fixed_after+8,4}};
+    if(replace_unpublished(fd,rows,3))goto done;
 #ifdef CAMERA_API_TEST
     if(stop&&!strcmp(stop,"data"))_exit(86);
 #endif
     if(fstat(fd,&file)||file.st_size!=cp_file_size){bad("readback-size");goto done;}result=0;
-done:if(close(fd)&&!result)result=bad("write");return result;
+done:free(check);if(close(fd)&&!result)result=bad("write");return result;
 }
 static int fixed_publish(void){
     char p[640];path(p,sizeof p,"/cp/cpapp-b.bin");int fd=open(p,O_RDWR|O_NOFOLLOW|O_CLOEXEC);

@@ -90,7 +90,7 @@ static i64 mount_state(int ro) {
   n+=(u32)got;
  }
  i64 c=cl(&fd);if(c)return c;
- if(!n||n>=sizeof(mounts))return -75;
+ if(!n||n>=sizeof(mounts)||mounts[n-1]!='\n')return -75;
  const u8 prefix[]="/dev/nflasha15 /usr ext2 ";u32 len=sizeof(prefix)-1,count=0;
  for(u32 i=0;i+len+3<=n;i++)if((!i||mounts[i-1]=='\n')&&same(mounts+i,prefix,len)) {
   if(mounts[i+len]!='r'||mounts[i+len+1]!=(ro?'o':'w')||mounts[i+len+2]!=',')return -30;count++;}
@@ -243,8 +243,9 @@ static int project_backup(const char*n) {
 static void purge(void) {
  if(!prefixed(backup_prefix,"/usr/share/app/")){r.status=-22;return;}
  i64 fd=op("/usr/share/app",NAMES_DIRECTORY,0);if(fd<0){r.status=fd;return;}
- u32 found=0;
+ u32 found=0,retries=0;
  while(!r.status) {i64 n=sc(61,fd,(i64)dents,sizeof(dents),0,0,0);
+  if(n==-4&&retries++<3)continue;
   if(n<0){r.status=n;break;}if(!n)break;
   for(i64 at=0;at<n&&!r.status;) {struct Dirent*d=(struct Dirent*)(dents+at);
    if(d->reclen<20||at+d->reclen>n){r.status=-5;break;}

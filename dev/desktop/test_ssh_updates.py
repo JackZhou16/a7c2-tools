@@ -1,7 +1,9 @@
 """SSH publication preserves preimages, verifies bytes and stops unknown results."""
 import json
 import shlex
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -98,3 +100,39 @@ def test_matching_sound_switch_does_not_remount_or_request_reload(tmp_path):
     connection=Connection({})
     result=sshupdates.apply(folder,connection)
     assert result['phase']=='LOADED' and not connection.commands
+
+
+@pytest.mark.parametrize('payload', [None, b'pending input'])
+def test_password_command_drains_output_after_exit_status(tmp_path, monkeypatch, payload):
+    stdout, stderr = [], []
+    channel = SimpleNamespace(
+        closed=False, eof_received=False,
+        settimeout=lambda _: None, exit_status_ready=lambda: True, recv_exit_status=lambda: 0,
+        recv_ready=lambda: bool(stdout), recv_stderr_ready=lambda: bool(stderr),
+        recv=lambda _: stdout.pop(0), recv_stderr=lambda _: stderr.pop(0),
+        shutdown_write=lambda: None,
+    )
+
+    def deliver_in_order(_):
+        stdout.append(b'camera response')
+        stderr.append(b'diagnostic')
+        channel.eof_received=True
+
+    client = SimpleNamespace(
+        load_host_keys=lambda _: None, set_missing_host_key_policy=lambda _: None,
+        connect=lambda *args, **kwargs: None, close=lambda: None,
+        exec_command=lambda *args, **kwargs: (None, SimpleNamespace(channel=channel), None),
+    )
+    monkeypatch.setitem(sys.modules, 'paramiko', SimpleNamespace(SSHClient=lambda: client, AutoAddPolicy=object))
+    monkeypatch.setattr(sshupdates.time, 'sleep', deliver_in_order)
+    connection = sshupdates.Connection.__new__(sshupdates.Connection)
+    connection.ip, connection.password, connection.host_public = '192.0.2.1', 'fixture', None
+    connection.workspace = tmp_path/'connection'
+    if payload is not None:
+        with pytest.raises(RuntimeError, match='before receiving all input'):
+            connection._password_command('camera command', payload)
+    else:
+        result = connection._password_command('camera command')
+        assert result.returncode == 0
+        assert result.stdout == b'camera response'
+        assert result.stderr == b'diagnostic'

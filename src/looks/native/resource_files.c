@@ -34,10 +34,11 @@ static i64 inspect(const char*path,struct Info *info) {
     i64 fd=op(path,RESOURCE_READ);info->status=fd<0?fd:0;if(fd<0)return fd;
     u64 st[16];i64 v=regular(fd,st);SHA256 hash;sha_init(&hash);u64 at=0;
     if(!v){info->size=st[6];info->allocated=st[8]*512;}
+    u32 retries=0;
     while(!v&&at<info->size) {
         u32 n=info->size-at>sizeof(buffer)?sizeof(buffer):info->size-at;
         i64 got=sc(67,fd,(i64)buffer,n,at,0,0);
-        if(got==-4)continue;
+        if(got==-4&&retries++<3)continue;
         if(got<=0||(u64)got>n)v=got<0?got:-5;
         else {sha_add(&hash,buffer,got);at+=got;}
     }
@@ -103,15 +104,15 @@ static i64 append_chunk(u32 i) {
     i64 output=-1;
     if(!v)output=op(staging[i],req.offset?RESOURCE_WRITE:RESOURCE_CREATE);
     if(output<0&&!v)v=output;
-    u64 at=0;
+    u64 at=0;u32 r_retries=0,w_retries=0;
     while(!v&&at<req.count) {
         u32 want=req.count-at>sizeof(buffer)?sizeof(buffer):req.count-at;
         i64 n=sc(67,input,(i64)buffer,want,at,0,0);
-        if(n==-4)continue;if(n<=0||(u64)n>want){v=n<0?n:-5;break;}
+        if(n==-4&&r_retries++<3)continue;if(n<=0||(u64)n>want){v=n<0?n:-5;break;}
         u32 done=0;
         while(!v&&done<(u32)n) {
             i64 written=sc(68,output,(i64)(buffer+done),n-done,req.offset+at+done,0,0);
-            if(written==-4)continue;
+            if(written==-4&&w_retries++<3)continue;
             if(written<=0||written>n-done)v=written<0?written:-5;else done+=written;
         }
         at+=done;out.progress=req.offset+at;
@@ -126,8 +127,10 @@ __attribute__((visibility("default"))) void _init(void) {
     i64 n=read_all("/tmp/jiritsu/a7c2.install.request",(u8*)&req,sizeof(req)+0);
     /* read_all rejects exact-capacity files; request includes an explicit EOF check below. */
     if(n==-75) {
-        i64 fd=op("/tmp/jiritsu/a7c2.install.request",0);u8 extra;
-        n=fd<0?fd:sc(67,fd,(i64)&extra,1,sizeof(req),0,0);close_fd(&fd);if(!n)n=sizeof(req);
+        i64 fd=op("/tmp/jiritsu/a7c2.install.request",0);u8 extra;u32 retries=0;
+        if(fd<0)n=fd;
+        else {do{n=sc(67,fd,(i64)&extra,1,sizeof(req),0,0);}while(n==-4&&retries++<3);close_fd(&fd);}
+        if(!n)n=sizeof(req);
     }
     if(!out.status&&(n!=sizeof(req)||!equal(req.magic,"A7RSQ001",8)||req.reserved||req.mode>4||req.index>=FILE_COUNT))out.status=-22;
     out.mode=req.mode;out.index=req.index;

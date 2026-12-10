@@ -23,9 +23,15 @@ def write_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name+'.'+uuid.uuid4().hex+'.new')
-    with temporary.open('x',encoding='utf-8',newline='\n') as stream:
-        json.dump(value,stream,ensure_ascii=False,indent=2)
-        stream.write('\n');stream.flush();os.fsync(stream.fileno())
+    try:
+        with temporary.open('x',encoding='utf-8',newline='\n') as stream:
+            json.dump(value,stream,ensure_ascii=False,indent=2)
+            stream.write('\n');stream.flush();os.fsync(stream.fileno())
+    except BaseException:
+        # An incomplete temporary is never evidence.
+        temporary.unlink(missing_ok=True)
+        raise
+    # A complete file that the host will not publish stays as unpublished evidence (#44).
     for attempt in range(6):
         try:
             temporary.replace(path)

@@ -2,6 +2,7 @@
 
 ## 3.20 release preparation (2026-12-10)
 
+- Reduce boot initialization and API flush overhead, retain existing slot IDs and cross-volume handling, and publish firmware from a private build stage.
 - Adopt reviewed firmware input bounds and transaction fixes while retaining expanded slots, photo IDs and existing rebuild compatibility.
 - Handle the reported 1492 session stamp and retry temporarily blocked core task saves.
 - Archive inert probe leftovers before trust queries while retaining the original trust transaction files.

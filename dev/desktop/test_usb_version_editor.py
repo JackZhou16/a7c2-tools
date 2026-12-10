@@ -18,7 +18,7 @@ class EditableCamera(Camera):
 @pytest.mark.parametrize('version,raw',[('2.00',b'\x00\x02'),('2.01',b'\x01\x02'),('3.10',b'\x10\x03')])
 def test_standalone_editor_changes_only_metadata(tmp_path,version,raw):
     camera=EditableCamera(b'\x99\x01')
-    transport=SimpleNamespace(wait_normal_return=lambda seconds:True)
+    transport=SimpleNamespace(SERVICE_ATTEMPTS=3,wait_normal_return=lambda seconds:True)
     with patch.object(devicesession,'modules',return_value=(transport,None)):
         result=usbrecovery.set_version(dict(workspace=str(tmp_path/'version'),target_version=version,power_confirmed=True),tmp_path/'job',factory=lambda expected:camera)
     assert camera.writes==[(16,b'\0\xff\0'+raw)]

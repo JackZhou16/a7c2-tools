@@ -4,6 +4,7 @@ from pathlib import Path
 import shlex
 import struct
 import time
+import uuid
 
 from .paths import ROOT,write_json
 
@@ -51,7 +52,7 @@ class Connection:
         self.camera.link.select('/tmp/jiritsu/'+name)
         self.camera.link.jiritsu(16,b'\0\xff\0'+data)
 
-    def _collect(self,raw):
+    def _collect(self,raw,*,recovered=False):
         if len(raw)!=8:raise RuntimeError('USB API 结果尚未完整保存；不会重发。')
         code=struct.unpack('<q',raw)[0]
         output=self._read('a7c2.api.stdout',True)
@@ -67,7 +68,8 @@ class Connection:
                 self._clear_result(raw)
                 raise ApiNotStarted('机内 API 未能启动，退出码 %d；原始回复已保存到 %s'%(code>>8,evidence))
             raise RuntimeError('机内 API 回复不完整，原始回复已保存到 '+str(evidence))
-        (self.workspace/'last-response.private.json').write_text(json.dumps(response,ensure_ascii=False,indent=2),encoding='utf-8')
+        name=f'recovered-response-{uuid.uuid4().hex}.private.json' if recovered else 'last-response.private.json'
+        write_json(self.workspace/name,response)
         self._clear_result(raw)
         return response
 
@@ -97,7 +99,7 @@ class Connection:
         # The saved exit report is emitted only after the API child has exited.
         old=self._read('a7c2.api.result',True)
         if old is not None:
-            try:self._collect(old)
+            try:self._collect(old,recovered=True)
             except ApiNotStarted:
                 if arguments[0] not in ('info','task'):raise
             if arguments[0] not in ('info','task'):

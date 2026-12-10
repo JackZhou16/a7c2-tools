@@ -18,11 +18,11 @@ def describe(path):
     archive = checkpoint.archive_path(path).resolve()
     with ZipFile(archive) as stream:
         info = stream.getinfo('manifest.json')
-        if not 0 < info.file_size <= 1024 * 1024:
+        if not 0 < info.file_size <= checkpoint.MAX_MANIFEST_BYTES:
             raise ValueError('Invalid checkpoint manifest size')
         with stream.open(info) as source:
-            raw_manifest = source.read(1024 * 1024 + 1)
-        if len(raw_manifest) > 1024 * 1024 or len(raw_manifest) != info.file_size:
+            raw_manifest = source.read(checkpoint.MAX_MANIFEST_BYTES + 1)
+        if len(raw_manifest) != info.file_size:
             raise ValueError('Checkpoint manifest exceeds declared size')
         manifest = json.loads(raw_manifest)
         if manifest.get('schema') != checkpoint.SCHEMA or manifest.get('version') != '2.01':

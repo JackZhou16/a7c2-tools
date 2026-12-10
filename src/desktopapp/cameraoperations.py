@@ -15,6 +15,33 @@ SWITCHES={
     'sound_restore_sound':('both','reset'),'direct_sound_reset':('both','reset'),
     'direct_sound_restore':('both','reset')}
 SOUND_ACTIONS={'sound_install','sound_verify','ssh_sound_custom','ssh_sound_switch','ssh_sound_task',*SWITCHES}
+SSH_WRITES={'ssh_save_looks','ssh_sound_custom','ssh_sound_switch'}
+UNRESOLVED_PHASES={'ATTEMPTED','REPLIED','NEEDS_REVIEW'}
+
+
+def _rejected_before_write(state):
+    rows=state.get('results')
+    # The camera emits this exact reply when it cannot take the resource lock.
+    # A later busy reply in a partially committed batch still needs review.
+    return (state.get('phase') in ('REPLIED','NEEDS_REVIEW','NOT_STARTED')
+            and state.get('pending') is None and not state.get('partial_commits')
+            and isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict)
+            and rows[0].get('response')=={'state':'failed','error':'busy'})
+
+
+def require_resolved_previous_ssh(args):
+    for key in ('previous_look_update','previous_sound_update'):
+        if not args.get(key):
+            continue
+        record=Path(args[key])/'command.private.json'
+        try:
+            previous=json.loads(record.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            continue
+        if not isinstance(previous,dict):
+            raise ValueError('相机写入记录格式错误：'+str(record))
+        if previous.get('phase') in UNRESOLVED_PHASES and not _rejected_before_write(previous):
+            raise RuntimeError('上次写入结果仍待核对。请保留原记录：'+str(record))
 
 
 def look_rows(action,args,*,documents=None):
@@ -45,6 +72,8 @@ def look_rows(action,args,*,documents=None):
 
 
 def run(action,args,job,*,connection=None):
+    if action in SSH_WRITES:
+        require_resolved_previous_ssh(args)
     look=action in LOOK_ACTIONS
     query=action in ('sound_verify','ssh_sound_task','api_task')
     documents=[]
@@ -67,7 +96,8 @@ def run(action,args,job,*,connection=None):
     if record.is_file():
         previous=json.loads(record.read_text(encoding='utf-8'))
         if not isinstance(previous,dict):raise ValueError('历史机内 API 任务记录格式无效，请保留原记录')
-        had_unknown=previous.get('phase') in ('ATTEMPTED','NEEDS_REVIEW')
+    known_rejection=_rejected_before_write(previous)
+    had_unknown=previous.get('phase') in UNRESOLVED_PHASES and not known_rejection
     if connection is None:
         if action.startswith('ssh_') or args.get('_api_transport')=='ssh':
             from .sshupdates import Connection
@@ -83,18 +113,18 @@ def run(action,args,job,*,connection=None):
         if previous.get('schema')=='a7c2-camera-api-job/1':state.update(previous,action=action)
     def observe_incomplete(response):
         phase=previous.get('phase')
-        state.update(previous,action=action,phase=phase if phase in ('PARTIALLY_APPLIED','REJECTED')else'NEEDS_REVIEW',
+        state.update(previous,action=action,phase='NOT_STARTED'if known_rejection else phase if phase in ('PARTIALLY_APPLIED','REJECTED','NOT_STARTED')else'NEEDS_REVIEW',
             observed_task=response,write_resubmitted=False,result_reconciled=False,
             message='已读取相机任务状态。上次批次结果需要逐槽核对，详情已保留在任务记录中。')
         if 'slots'in response:state['available_slots']=response['slots']
         write_json(record,state)
         return state
     with session as channel:
-        if had_unknown:
+        if had_unknown or (query and known_rejection):
             return observe_incomplete(cameraapi.call(channel,'task'))
         if query:
             response=cameraapi.call(channel,'task')
-            if had_unknown or previous.get('phase')in ('PARTIALLY_APPLIED','REJECTED'):
+            if had_unknown or previous.get('phase')in ('PARTIALLY_APPLIED','REJECTED','NOT_STARTED'):
                 return observe_incomplete(response)
         else:
             info=cameraapi.preflight(channel,look=look)
@@ -124,6 +154,7 @@ def run(action,args,job,*,connection=None):
                 phase='ROLLED_BACK'if replied and not committed and response.get('rollback_complete')else'NEEDS_REVIEW'
                 if replied and response.get('write_attempted')is False:
                     phase='PARTIALLY_APPLIED'if committed else'REJECTED'
+                if _rejected_before_write(state):phase='NOT_STARTED'
                 state.update(phase=phase,error=str(exc))
                 if committed:state['partial_commits']=committed
                 if not replied:
