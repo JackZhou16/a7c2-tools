@@ -3,6 +3,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import sys
+import traceback
 import uuid
 from PySide6 import QtCore, QtGui, QtWidgets as W
 from . import VERSION
@@ -847,6 +848,7 @@ class Window(W.QMainWindow):
     def look_pending_state(self):
         prior=self.settings.get('look_direct_work')or self.settings.get('ssh_look_work')
         if not prior:return None
+        if not isinstance(prior,str):return str(prior),dict(phase='UNREADABLE',error='保存的外观任务路径无效。')
         def read_record(path):
             value=json.loads(Path(path).read_text(encoding='utf-8'))
             if not isinstance(value,dict):raise ValueError('历史滤镜任务记录格式无效：'+str(path))
@@ -861,7 +863,7 @@ class Window(W.QMainWindow):
                             'ROLLED_BACK','REJECTED','PARTIALLY_APPLIED'):
                         return candidate,state
             job=self.settings.get('look_job_dir')
-            if job and Path(job,'status.private.json').is_file():
+            if isinstance(job,str) and job and Path(job,'status.private.json').is_file():
                 status=read_record(Path(job,'status.private.json'))
                 request=read_record(Path(job,'request.private.json'))
                 arguments=request.get('arguments')or{}
@@ -869,19 +871,19 @@ class Window(W.QMainWindow):
                 if not isinstance(arguments,dict) or not isinstance(result,dict):
                     raise ValueError('历史滤镜任务参数或结果格式无效')
                 matches=prior in (arguments.get('workspace'),result.get('workspace'))
-                if matches and status.get('phase')=='SUCCEEDED' and result.get('workspace'):
+                if matches and status.get('phase')=='SUCCEEDED' and isinstance(result.get('workspace'),str):
                     prior=result['workspace']
                 elif matches and status.get('phase') in ('RUNNING','QUEUED') and self.process is None:
                     return prior,dict(phase='BACKGROUND_UNCONFIRMED',error='后台任务尚未确认结束，请等待原结果或查看日志，不重复写入。')
             if Path(prior,'command.private.json').is_file():return None
             if not Path(prior,'direct.private.json').is_file():
                 prior=self.settings.get('look_resume_source')
-                if not prior or not Path(prior,'direct.private.json').is_file():return None
+                if not isinstance(prior,str) or not prior or not Path(prior,'direct.private.json').is_file():return None
             state=read_record(Path(prior,'direct.private.json'))
             nested=Path(prior,'program-install/direct.private.json')
             if state.get('phase')=='RESOURCE_RELOAD_VERIFIED' and nested.is_file():
                 prior=str(nested.parent);state=read_record(nested)
-        except (ValueError,OSError,KeyError) as exc:return str(prior),dict(phase='UNREADABLE',error=str(exc))
+        except (ValueError,OSError,KeyError,TypeError,AttributeError) as exc:return str(prior),dict(phase='UNREADABLE',error=str(exc))
         return None if state.get('phase') in ('AWAITING_RELOAD','LOADED','COMPLETE') else (prior,state)
 
     def refresh_look_controls(self):
@@ -905,14 +907,11 @@ class Window(W.QMainWindow):
                 prior,state=pending;phase=state.get('phase')
                 token=(prior,phase)
                 if self._look_displayed_pending!=token and state.get('schema')!='a7c2-camera-api-job/1':
-                    options=state.get('bundle_options')or{};by_slot={r['slot']:r for r in options.get('looks',[])}
-                    operations=options.get('slot_operations') or [dict(r,action='write') for r in by_slot.values()]+[dict(slot=n,action='restore') for n in options.get('reset_slots',[])]
-                    if not operations and state.get('mode')=='slot_default':operations=[dict(slot=state['slot'],action='restore')]
-                    if not operations and state.get('mode')=='look_import':operations=[dict(slot=state['slot'],action='write',path=str(Path(prior)/'reference.a7look'),name=state.get('name') or '')]
-                    operations=[dict(r,**{k:v for k,v in by_slot.get(r['slot'],{}).items() if k!='slot'}) if r.get('action')=='write' else r for r in operations]
+                    try:operations=self.pending_look_operations(prior,state)
+                    except (ValueError,TypeError,KeyError,AttributeError):operations=[]
                     self.look_editor.set_operations(operations);self._look_displayed_pending=token
                 self.look_editor.setEnabled(False);self.look_button.setEnabled(not busy)
-                if phase in ('AWAITING_RESOURCE_RELOAD','RESOURCE_RELOAD_VERIFIED') or (phase=='NEEDS_REVIEW' and state.get('forward_name_build',{}).get('stream_install') and 'readonly=-16' in state.get('error','')):
+                if phase in ('AWAITING_RESOURCE_RELOAD','RESOURCE_RELOAD_VERIFIED') or (phase=='NEEDS_REVIEW' and isinstance(state.get('forward_name_build'),dict) and state['forward_name_build'].get('stream_install') and 'readonly=-16' in str(state.get('error') or '')):
                     text='上次操作正在等待资源续接，将沿用已保存的清单。'
                     self.look_button.setText('继续槽位更改')
                 else:
@@ -935,6 +934,24 @@ class Window(W.QMainWindow):
                 self.look_button.setEnabled(bool(rows) and not self.look_editor.errors() and not busy)
         finally:self._look_refreshing=False
 
+    @staticmethod
+    def pending_look_operations(prior,state):
+        """Rebuild the saved slot list for display; malformed rows are skipped, never written."""
+        def rows(value):
+            if not isinstance(value,list):return []
+            return [r for r in value if isinstance(r,dict) and isinstance(r.get('slot'),int)
+                    and all(r.get(key) is None or isinstance(r.get(key),str) for key in ('path','file','name'))]
+        options=state.get('bundle_options');options=options if isinstance(options,dict) else {}
+        by_slot={r['slot']:r for r in rows(options.get('looks'))}
+        reset=[n for n in options.get('reset_slots') or [] if isinstance(n,int)] if isinstance(options.get('reset_slots'),list) else []
+        operations=rows(options.get('slot_operations')) or [dict(r,action='write') for r in by_slot.values()]+[dict(slot=n,action='restore') for n in reset]
+        slot=state.get('slot')
+        if not operations and state.get('mode')=='slot_default' and isinstance(slot,int):operations=[dict(slot=slot,action='restore')]
+        if not operations and state.get('mode')=='look_import' and isinstance(slot,int):
+            operations=[dict(slot=slot,action='write',path=str(Path(prior)/'reference.a7look'),name=state.get('name') or '')]
+        return rows([dict(r,**{k:v for k,v in by_slot.get(r['slot'],{}).items() if k!='slot'}) if r.get('action')=='write' else r for r in operations])
+
+
     def look_batch_args(self):
         return self.direct_args('look',operations=self.look_editor.values())
 
@@ -945,7 +962,7 @@ class Window(W.QMainWindow):
         pending=self.look_pending_state()
         if pending:
             prior,state=pending;phase=state.get('phase')
-            if phase in ('AWAITING_RESOURCE_RELOAD','RESOURCE_RELOAD_VERIFIED') or (phase=='NEEDS_REVIEW' and state.get('forward_name_build',{}).get('stream_install') and 'readonly=-16' in state.get('error','')):
+            if phase in ('AWAITING_RESOURCE_RELOAD','RESOURCE_RELOAD_VERIFIED') or (phase=='NEEDS_REVIEW' and isinstance(state.get('forward_name_build'),dict) and state['forward_name_build'].get('stream_install') and 'readonly=-16' in str(state.get('error') or '')):
                 self.launch('direct_resume_looks',dict(self.common(),workspace=self.work('look'),failed_workspace=prior));return
             from .lookbatch import read_only_failure
             if read_only_failure(state):
@@ -1418,6 +1435,18 @@ class Window(W.QMainWindow):
             event.accept()
 
 
+def startup_failure(details):
+    """Show why the window could not open instead of exiting without a window."""
+    log=data_root()/'startup-error.log'
+    try:
+        log.parent.mkdir(parents=True,exist_ok=True)
+        with log.open('a',encoding='utf-8') as stream:stream.write(datetime.now().isoformat(timespec='seconds')+'\n'+details+'\n')
+        where='\n\n详细信息已写入：\n'+str(log)
+    except OSError:where=''
+    W.QMessageBox.critical(None,'A7C2Tools 无法启动',
+        '程序窗口初始化失败，没有访问相机。'+where+'\n\n可将该日志附在问题报告中；如果问题来自旧任务记录，可备份后删除：\n'+str(log.parent/'desktop.json'))
+
+
 def main():
     app = W.QApplication.instance() or W.QApplication(sys.argv)
     if '--smoke-test' in sys.argv and sys.platform == 'win32':
@@ -1431,7 +1460,12 @@ def main():
     app.setOrganizationName('QAQLeonard')
     if '--smoke-test' not in sys.argv and not require_consent():
         return 0
-    window = Window()
+    try:
+        window = Window()
+    except Exception:
+        if '--smoke-test' in sys.argv:raise
+        startup_failure(traceback.format_exc())
+        return 1
     window.show()
     if '--smoke-test'in sys.argv:
         for key in window.page_widgets:

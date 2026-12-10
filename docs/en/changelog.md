@@ -2,6 +2,7 @@
 
 ## 3.20 release preparation (2026-12-10)
 
+- Handle malformed saved tasks during startup and retain unfinished SSH work for reconciliation.
 - Restore the five White Balance presets hidden by accessibility cleanup. The existing speech guards control accessibility audio.
 - Fix historical null LOOK records at startup, expanding look-list scrolling and the remembered browse directory. Handle cross-volume output moves and disappearing macOS metadata files.
 - Preserve partial API batches and unknown write outcomes. Report native undo-creation errno and whether target writes started. Archive existing temporary installation files before the first probe.

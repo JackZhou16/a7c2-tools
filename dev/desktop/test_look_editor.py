@@ -244,3 +244,34 @@ class LookEditorTests(unittest.TestCase):
         self.assertTrue(window.config_fl23.isChecked())
         self.assertEqual(window.feature_settings_args()['fl23'],True)
         self.assertEqual(json.loads((root/'setup.private.json').read_text()),state)
+
+    def test_stale_null_job_records_do_not_break_startup(self):
+        """Issue #94: saved records with null/non-object values must not stop the window."""
+        root,state=self.pending('NEEDS_REVIEW');job=self.root/'old-job'
+        write_json(job/'request.private.json',dict(action='direct_looks_import',arguments=None))
+        write_json(job/'status.private.json',dict(phase='SUCCEEDED',action='direct_looks_import',result=None))
+        write_json(data_root()/'desktop.json',dict(look_direct_work=str(root),look_job_dir=str(job)))
+        self.assertEqual(self.window().look_pending_state()[1]['phase'],'NEEDS_REVIEW')
+        for bad in (None,[],'text',dict(phase='NEEDS_REVIEW',bundle_options=None,journal=None,forward_name_build=None,error=None),
+                    dict(phase='NEEDS_REVIEW',bundle_options=dict(looks=None,reset_slots=None,slot_operations=[None,'x',dict(slot='2')]))):
+            (root/'direct.private.json').write_text(json.dumps(bad),encoding='utf-8')
+            window=self.window();pending=window.look_pending_state()
+            self.assertIsNotNone(pending)
+            if not isinstance(bad,dict):self.assertEqual(pending[1]['phase'],'UNREADABLE')
+            self.assertEqual(window.look_editor.values(),[]);self.assertFalse(window.look_editor.isEnabled())
+
+
+    def test_unreadable_settings_file_is_kept_aside(self):
+        from desktopapp.paths import load_settings
+        config=data_root()/'desktop.json';config.parent.mkdir(parents=True,exist_ok=True)
+        for text in ('{truncated','null','[1]'):
+            config.write_text(text,encoding='utf-8')
+            self.assertEqual(load_settings(),{});self.assertFalse(config.exists())
+        self.assertEqual(sorted(p.read_text(encoding='utf-8') for p in config.parent.glob('desktop.invalid-*.json')),['[1]','null','{truncated'])
+
+
+    def test_malformed_journal_is_not_treated_as_read_only(self):
+        from desktopapp.lookbatch import read_only_failure
+        for journal in ('x',[None],[1,dict(event='native_stage_intent')]):
+            self.assertFalse(read_only_failure(dict(phase='NEEDS_REVIEW',failed_during='READING',journal=journal)))
+        self.assertTrue(read_only_failure(dict(phase='NEEDS_REVIEW',failed_during='READING',journal=None)))
