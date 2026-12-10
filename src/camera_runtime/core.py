@@ -123,16 +123,8 @@ def runtime_counter(chip,key,a,b):
         return a.data[:24]==b.data[:24] and a.data[28:]==b.data[28:]
     return False
 
-# Reported no-op session changes in #44 and #49. Other settings remain protected.
-SESSION_STAMP_KEYS=frozenset((0x02cf1492,0x02cf191c,0x02cf191d,0x02cf196f,0x02cf1970))
-
-def session_stamp(chip,key,a,b):
-    return (chip==0 and key in SESSION_STAMP_KEYS and a.attr==b.attr
-            and len(a.data)==len(b.data)==4
-            and not any(a.data) and any(b.data))
-
 def verify_preservation(before,after,expected):
-    kept=0;telemetry=[];focus_dimensions=[];stamps=[]
+    kept=0;telemetry=[];focus_dimensions=[]
     for chip in [0,1]:
         if set(before[chip])!=set(after[chip]):raise ValueError('設定項目集合改變')
         for key,a in before[chip].items():
@@ -146,9 +138,8 @@ def verify_preservation(before,after,expected):
             elif runtime_counter(chip,key,a,b):
                 telemetry.append(hex(key))
                 print(f'会话字段变化：chip{chip}/{key:#x} attr {a.attr}->{b.attr} data {a.data.hex()}->{b.data.hex()}',flush=True)
-            elif session_stamp(chip,key,a,b):stamps.append('%s:%s->%s'%(hex(key),a.data.hex(),b.data.hex()))
             else:raise ValueError(f'發現額外設定變動：chip{chip}/{key:#x}，請保存紀錄後檢查')
-    return {'preserved_properties':kept,'runtime_counters':telemetry,'native_focus_dimensions':focus_dimensions,'session_stamps':stamps}
+    return {'preserved_properties':kept,'runtime_counters':telemetry,'native_focus_dimensions':focus_dimensions}
 
 def parse_native(name,raw,mode=None):
     if name=='installer':

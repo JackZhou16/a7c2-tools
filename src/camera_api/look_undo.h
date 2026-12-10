@@ -1,4 +1,5 @@
 /* Internal bounded undo records. Input never selects a file or an offset. */
+#include <dirent.h>
 #define UNDO_LIMIT 256
 struct undo_row { int fd; off_t at, size; size_t count; unsigned char *before; unsigned file_id; int owns_fd, extended, attempted; };
 static struct undo_row undo_rows[UNDO_LIMIT];

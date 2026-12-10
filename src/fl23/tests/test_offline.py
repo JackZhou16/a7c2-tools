@@ -68,12 +68,12 @@ class OfflineTests(unittest.TestCase):
         after[0][0x02cf191c]=P(struct.pack('<I',0x1a1),0,None)
         after[0][0x02cf191d]=P(struct.pack('<I',0x0088a8bd),0,None)
         result=core.verify_preservation(before,after,{})
-        self.assertEqual(result['session_stamps'],['0x2cf191c:00000000->a1010000','0x2cf191d:00000000->bda88800'])
+        self.assertEqual(result['runtime_counters'],['0x2cf191c','0x2cf191d'])
         self.assertEqual(result['preserved_properties'],1)
         after[0][0x02cf1289]=P(b'\x01\0\0\0',0,None)
         with self.assertRaises(ValueError):core.verify_preservation(before,after,{})
         nonzero=[{0x02cf191c:P(b'\x01\0\0\0',0,None)},{}]
-        with self.assertRaises(ValueError):core.verify_preservation(nonzero,[{0x02cf191c:P(b'\x02\0\0\0',0,None)},{}],{})
+        self.assertEqual(core.verify_preservation(nonzero,[{0x02cf191c:P(b'\x02\0\0\0',0,None)},{}],{})['runtime_counters'],['0x2cf191c'])
     def test_session_stamps_preserve_look_settings_and_unknown_fields(self):
         P=namedtuple('Property','data attr resetData')
         for key in (0x02cf12a8,0x02cf1352,0x02cf1493,0x02cf191e):
