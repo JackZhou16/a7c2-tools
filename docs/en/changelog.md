@@ -2,6 +2,7 @@
 
 ## 3.20 release preparation (2026-12-10)
 
+- Handle the reported 1492 session stamp and retry temporarily blocked core task saves.
 - Archive inert probe leftovers before trust queries while retaining the original trust transaction files.
 - Handle malformed saved tasks during startup and retain unfinished SSH work for reconciliation.
 - Restore the five White Balance presets hidden by accessibility cleanup. The existing speech guards control accessibility audio.

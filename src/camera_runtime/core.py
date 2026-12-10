@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import struct
 import sys
+import time
 
 BASE=Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE.parent/'fl23/vendor'))
@@ -30,7 +31,13 @@ def save_json(path,data):
     with temp.open('w',encoding='utf-8') as f:
         json.dump(data,f,ensure_ascii=False,indent=2);f.flush()
         __import__('os').fsync(f.fileno())
-    temp.replace(path)
+    for attempt in range(6):
+        try:
+            temp.replace(path)
+            return
+        except PermissionError:
+            if attempt==5:raise
+            time.sleep(.05*2**attempt)
 
 def assets():
     manifest=read_json(BASE/'assets/manifest.json')
@@ -105,6 +112,8 @@ def runtime_counter(chip,key,a,b):
     # Keep the exception confined to the four observed 32-bit fields.
     if key in (0x02cf191c,0x02cf191d,0x02cf196f,0x02cf1970):
         return len(a.data)==len(b.data)==4
+    if key==0x02cf1492:
+        return len(a.data)==len(b.data)==4 and not any(a.data) and any(b.data)
     if key==0x01070000 and len(a.data)==len(b.data)==8:return True
     if key==0x02780000 and len(a.data)==len(b.data)==256:
         return a.data[:24]==b.data[:24] and a.data[28:]==b.data[28:]
