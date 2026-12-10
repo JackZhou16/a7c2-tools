@@ -36,6 +36,12 @@ ENVIRONMENT = 'A7C2_LANGUAGE'   # Manual override for testing and support.
 SETTING = 'language'            # Key in desktop.json, written by the picker.
 
 STRINGS = {
+    'firmware.hide_video_system_prompt': {
+        'zh-CN': '隐藏开机 PAL/NTSC 制式提示',
+        'en': 'Hide the PAL/NTSC startup notice'},
+    'firmware.hide_video_system_prompt_tip': {
+        'zh-CN': '制式切换菜单和录像帧率仍按原厂逻辑工作。取消勾选并重新生成刷卡包可恢复提示。',
+        'en': 'Keeps the video system menu and stock recording modes. Clear and rebuild to restore the notice.'},
     'firmware.histlevel': {'zh-CN': 'DISP 直方图页同时显示水平仪', 'en': 'Show the level on the DISP histogram page'},
     'firmware.histlevel_tip': {
         'zh-CN': '取景器与背屏的直方图页使用索尼内置的直方图和水平仪布局，实机显示待验证。',

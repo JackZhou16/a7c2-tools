@@ -45,6 +45,21 @@ def test_histogram_level_firmware_option_is_off_by_default(app):
     view.close()
 
 
+def test_video_system_notice_option_updates_the_firmware_request_and_guide(app):
+    with patch.object(window,'load_settings',return_value={}):view=window.Window()
+    option=view.local_hide_video_system_prompt
+    guide=view.install_guide
+    assert option.text()=='隐藏开机 PAL/NTSC 制式提示'
+    assert view.firmware_args()['hide_video_system_prompt'] is False
+    from pathlib import Path
+    guide.built={'options':guide.options(),'path':str(Path(__file__))}
+    option.setChecked(True)
+    assert view.firmware_args()['hide_video_system_prompt'] is True and guide.built is None
+    option.setChecked(False)
+    assert view.firmware_args()['hide_video_system_prompt'] is False
+    view.close()
+
+
 @pytest.mark.parametrize('selection',['mechanical','electronic','both'])
 def test_save_button_sends_the_current_target(app,selection):
     with patch.object(window,'load_settings',return_value={}):view=window.Window()

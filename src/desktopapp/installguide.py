@@ -98,7 +98,7 @@ class InstallGuide(W.QWidget):
             if button is None:continue
             button.clicked.disconnect()
             button.clicked.connect(lambda _checked=False,a=action,f=args:self.run_original(a,f))
-        for name in ('fl23','wb','sound','looks','vertical','ssh'):
+        for name in ('fl23','wb','sound','looks','vertical','ssh','histlevel','hide_video_system_prompt'):
             getattr(v,'local_'+name).toggled.connect(self.refresh)
         v.local_presets.toggled.connect(self.refresh)
         for key in ('firmware_source','firmware_output','firmware_update_version'):

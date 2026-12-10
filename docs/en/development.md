@@ -1,5 +1,9 @@
 # Development guide
 
+## PAL/NTSC startup notice (issue #82)
+
+The firmware option redirects the two video-format dialog pairs in the 2.01 startup controller. Their original guards, fallback dialogs and invalid-format diagnostics still run. The redirect reconstructs the local frame address held in `x20` before entering Sony's normal continuation, since the dialog selector has already used `w20` for a guard result. The build claims only the four edited AP regions, which the factory recovery layout also covers. Offline tests execute both original branch sequences with PAL, NTSC and fallback inputs and check the exact inverse. Full physical startup and recording remain to be verified.
+
 ## Firmware output and transport evidence (2026-12-09)
 
 Normal and recovery builds create a private stage on the selected output volume. The verified result replaces just the destination file after signing, readback and preparation of host records. A failed build leaves the old result and the selected directory’s other files in place. A sole `busy` response from the camera resource-lock check records `NOT_STARTED`; an incomplete reply or a partially written batch still needs review. USB reconciliation archives each recovered command reply before removing its camera-side files, independently of the latest status response.
