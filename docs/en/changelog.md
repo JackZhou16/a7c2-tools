@@ -4,6 +4,8 @@
 
 - White Balance presets (issue #101): voice cleanup no longer hides Incandescent and the four Fluor. presets. Builds up to 3.11 changed five White Balance option rows (0x7d0..0x7d4) that had been taken for screen-reader menu controls; Sony's own label IDs identify them as White Balance presets. The voice patch now leaves them unchanged and restores their original flags on bodies that carry the 3.11 change (rebuild the local firmware, run voice-disable or factory recovery). Deleting voice audio requires only the four loaded speech-code guards, and the completion message no longer claims greyed controls. Offline and Zig-native tests only; the restored menu has not been checked on a camera.
 
+- Desktop startup (issue #94): a stale or malformed saved look job (for example a job status with `result: null`, a non-object record, or missing slot lists) no longer stops the main window from opening. The look page shows the old record as unfinished or unreadable and never retries it automatically. A malformed journal is not treated as proof that writing never began. An unreadable `desktop.json` is renamed `desktop.invalid-*.json` and kept. If the window still cannot be built, a dialog shows the reason and the path of `startup-error.log` instead of exiting silently. Offline GUI tests only; no camera access.
+
 ## 3.11
 
 Fixed a known custom-look bug.
