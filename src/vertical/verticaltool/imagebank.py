@@ -33,6 +33,24 @@ def inspect(source,group):
     return dict(count=count,base=base,records=records,unused=unused)
 
 
+def extend_indices(source,group,count):
+    """Extend the native index at its tail; old relative records stay intact."""
+    parsed=inspect(source,group)
+    if type(count)is not int or not parsed['count']<=count<=8191:
+        raise ValueError('Image index count differs')
+    if count==parsed['count']:return source
+    descriptor=count|(((count+1)&~1)<<12)
+    base=16+((descriptor>>11)&0x7ffc)
+    target=bytearray(source[:parsed['base']]+b'\xff'*(base-parsed['base'])+source[parsed['base']:])
+    struct.pack_into('<I',target,12,descriptor)
+    result=bytes(target);after=inspect(result,group)
+    shift=base-parsed['base']
+    for index,row in parsed['records'].items():
+        expected=dict(row,at=row['at']+shift,start=row['start']+shift)
+        if after['records'][index]!=expected:raise ValueError('Original image index changed')
+    return result
+
+
 def add(source,group,images):
     """Return a small append and edited ranges, plus the host-side target.
 

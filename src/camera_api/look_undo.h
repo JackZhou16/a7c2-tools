@@ -41,8 +41,14 @@ static int undo_id(int fd) {
 static int undo_begin(int whole_files) {
     path(undo_path,sizeof undo_path,"/setting/a7c2-api.undo.XXXXXX");
     undo_fd=mkstemp(undo_path);
-    if(undo_fd<0)return bad("undo-create");
-    if(transfer(undo_fd,whole_files?"A7IUNDO2":"A7IUNDO1",8,0,1)||fsync(undo_fd))return bad("undo-create");
+    if(undo_fd<0){error_number=errno;return bad("undo-create");}
+    errno=0;
+    if(transfer(undo_fd,whole_files?"A7IUNDO2":"A7IUNDO1",8,0,1)||fsync(undo_fd)){
+        error_number=errno?errno:EIO;
+        close(undo_fd);undo_fd=-1;
+        if(!unlink(undo_path))undo_path[0]=0;
+        return bad("undo-create");
+    }
     undo_active=1;return 0;
 }
 

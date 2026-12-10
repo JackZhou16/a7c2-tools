@@ -4,6 +4,7 @@ No USB, SSH, block device or device updater operation occurs here.
 The FDAT model/header, auxiliary environment and unchanged TAR members retain
 their original identities. Signing and stock-device trust are separate stages.
 """
+import errno
 import io
 import json
 from pathlib import Path
@@ -20,10 +21,16 @@ from . import VERSION
 MODEL = 0x20030014
 BUILD_OUTPUTS = (
     'build.private.json','original.FDAT.private.bin','original-images','overlays',
-    'default-menu-icons','composition.private.json','baseline','fixed-look-source','custom-sound',
+    'default-menu-icons','composition.private.json','baseline','fixed-look-source','look-identity','custom-sound',
     'ssh','api','startup','edited-images','capacity.private.json','candidate-firmware.private.tar',
     'candidate.FDAT.UNSIGNED.bin','candidate.RESEARCH.DAT','BODYDATA.DAT','firmware-public.pem','signature.private.json',
 )
+
+
+def _cleanup_output_error(_function, filename, error_info):
+    error=error_info[1]
+    if not (isinstance(error,FileNotFoundError) and Path(filename).name.startswith('._')):
+        raise error
 
 
 def prepare_output(directory, *, inputs=()):
@@ -42,7 +49,7 @@ def prepare_output(directory, *, inputs=()):
     out.mkdir(parents=True,exist_ok=True)
     for target in targets:
         if target.is_symlink():target.unlink()
-        elif target.is_dir():shutil.rmtree(target)
+        elif target.is_dir():shutil.rmtree(target,onerror=_cleanup_output_error)
         elif target.exists():target.unlink()
     return out
 
@@ -63,14 +70,21 @@ def finish_output(out, report, job):
                  'composition.private.json','capacity.private.json'):
         source=out/name
         if source.exists():
-            shutil.move(str(source),str(records/name))
+            destination=records/name
+            try:source.rename(destination)
+            except OSError as error:
+                if error.errno!=errno.EXDEV:raise
+                if source.is_dir():
+                    shutil.copytree(source,destination,copy_function=shutil.copyfile,
+                                    ignore=shutil.ignore_patterns('._*','.DS_Store'))
+                else:shutil.copyfile(source,destination)
     if (records/'baseline').is_dir():
         report['baseline']=str(records/'baseline')
     report['build_record']=str(records/'build.private.json')
     write_json(records/'build.private.json',report)
     for target in targets:
         if target.is_symlink():target.unlink()
-        elif target.is_dir():shutil.rmtree(target)
+        elif target.is_dir():shutil.rmtree(target,onerror=_cleanup_output_error)
         elif target.exists():target.unlink()
     report['intermediate_files_removed']=True
     write_json(records/'build.private.json',report)
@@ -100,7 +114,23 @@ def version_bytes(value):
     return int(major,16),int(minor,16)
 
 
-def decode(source,destination):
+def source_header(source):
+    """Read only the source header for the offline firmware picker."""
+    fdat,dat,_,_=tools()
+    with Path(source).open('rb') as stream:
+        magic=stream.read(8);stream.seek(0)
+        if magic==fdat.fdatHeaderMagic:plain=stream
+        else:
+            chunks,_=dat.readChunks(stream)
+            _,plain=fdat.decryptFdat(dict(chunks)[dat.fdatChunkType])
+        prefix=plain.read(fdat.FdatHeader.size)
+        header=fdat.readFdat(io.BytesIO(prefix))
+    if header.model!=MODEL or header.version!='2.01':
+        raise ValueError('请选择官方 A7C II（ILCE-7CM2）2.01 BODYDATA.DAT')
+    return dict(version=header.version,custom_slots=6)
+
+
+def decode(source,destination,*,versions=('2.01',)):
     fdat,dat,_,_=tools()
     with Path(source).open('rb') as original,Path(destination).open('xb') as target:
         if original.read(8)==fdat.fdatHeaderMagic:
@@ -114,8 +144,10 @@ def decode(source,destination):
         while block:=plain.read(65536):target.write(block)
     with Path(destination).open('rb') as stream:
         contents=fdat.readFdat(stream)
-        if (contents.model,contents.version)!=(MODEL,'2.01'):
-            raise ValueError('请选择官方 ILCE-7CM2 2.01 固件')
+        supported=contents.version in versions if versions is not None else (
+            contents.version=='2.01' or contents.version.startswith(('3.','4.')))
+        if contents.model!=MODEL or not supported:
+            raise ValueError('请选择官方 ILCE-7CM2 2.01 固件'if versions==('2.01',)else'请选择 ILCE-7CM2 2.01／已有 3.x、4.x 固件')
     return cipher
 
 
@@ -206,11 +238,12 @@ def build(args,job):
     from .firmwarewbi import IMAGE_NAME as WBI_IMAGE_NAME, invalidate_packaged_wbi, audit_packaged_wbi
     from . import firmwarefeatures
     features=firmwarefeatures.options(args)
+    source_header(args['sony_firmware'])
     update_version=args.get('update_version',VERSION)
     major,minor=version_bytes(update_version)
     if args.get('looks'):
         from looktool import bundle
-        bundle.documents(dict(looks=args['looks']),allow_menu_icons=True)
+        bundle.documents(dict(looks=args['looks']),allow_menu_icons=True,custom_slots=18)
     if args.get('preset_pack'):
         from .presets import resolve
         resolve(args)
@@ -246,6 +279,7 @@ def build(args,job):
         replacements={};current={};default_members={};voice_sources={}
         with decoded.open('rb') as stream:
             header=fdat.FdatHeader.unpack(stream);contents=fdat.readFdat(stream)
+            report['source_header_version']=contents.version
             with tarfile.open(fileobj=contents.firmware,mode='r:') as archive:
                 members=archive.getmembers()
                 default_template_names(members)
@@ -266,12 +300,13 @@ def build(args,job):
                     if not stat.S_ISREG(entry.mode):continue
                     name=entry.path.lstrip('/')
                     if name=='lib/appFw.so':current['appFw.so']=stream_bytes(entry.contents)
+                    elif name=='lib/libmpr.so':current['libmpr.so']=stream_bytes(entry.contents)
                     elif name=='cpapp-b.bin':current['cpapp-b.bin']=stream_bytes(entry.contents)
                     elif name.startswith('share/app/'):
                         from looktool.nameworker import filenames
                         base=name.rsplit('/',1)[-1]
                         if base in filenames():current['resources/'+base]=entry.contents.read()
-                        if (features['vertical'] or args.get('looks')) and base in {f'image_{i:02d}_32_IPSX.uxc' for i in range(3)}:
+                        if base in {f'image_{i:02d}_{orientation}_IPSX.uxc'for i in range(3)for orientation in ('32','23')}:
                             current['images/'+base]=stream_bytes(entry.contents)
                     elif name.startswith('share/screenreader/'):
                         from .screenreader import NAMES
@@ -279,18 +314,28 @@ def build(args,job):
                         if base in NAMES:voice_sources[base]=entry.size
         wbi=overlays/'wbi.img'
         report['packaged_wbi']=invalidate_packaged_wbi(originals/'wbi.img',wbi)
-        replacements[WBI_IMAGE_NAME]=wbi
+        if report['packaged_wbi']['changed_offsets']:replacements[WBI_IMAGE_NAME]=wbi
         from .screenreader import NAMES,LANGUAGES
-        if set(voice_sources)!=set(NAMES):raise ValueError('官方无障碍语音资源不完整，未删除任何来源文件')
+        from . import lookidentity
+        from looktool import fixedbankcode
+        if not fixedbankcode.present(current['cpapp-b.bin']) and set(voice_sources)!=set(NAMES):
+            raise ValueError('官方无障碍语音资源不完整，未删除任何来源文件')
         source_records=modules()[1].backup_records(current['settings-ram.bin'])
         target,wanted,selected,resource_files,composition=firmwarefeatures.compose(current,source_records,args)
+        features=composition['features']
         write_json(out/'composition.private.json',composition)
         files={'usr':{},'cp':{},'rootfs':{}}
-        for language in LANGUAGES:files['usr']['/share/screenreader/'+language+'.bin']=dict(delete=True)
+        if composition.get('precapture_removal'):
+            for path in composition['precapture_removal']['removed_modules']:
+                files['usr'][path]=dict(delete=True)
+        for language in LANGUAGES:
+            if language+'.bin'in voice_sources:files['usr']['/share/screenreader/'+language+'.bin']=dict(delete=True)
         for path,raw in resource_files.items():
             dest=overlays/Path(path).name;dest.write_bytes(raw)
             files['usr'][path]=dict(source=str(dest),mode=0o644)
-        for name,role,path in (('appFw.so','usr','/lib/appFw.so'),('cpapp-b.bin','cp','/cpapp-b.bin')):
+        programs=[('appFw.so','usr','/lib/appFw.so'),('cpapp-b.bin','cp','/cpapp-b.bin')]
+        if target.get('libmpr.so')!=current.get('libmpr.so'):programs.append(('libmpr.so','usr','/lib/libmpr.so'))
+        for name,role,path in programs:
             dest=overlays/name;dest.write_bytes(target[name]);files[role][path]=dict(source=str(dest),mode=0o755 if role=='usr' else 0o644)
         for name,value in target.items():
             if name.startswith('resources/') and value!=current[name]:
@@ -301,7 +346,7 @@ def build(args,job):
         baseline=out/'baseline';baseline.mkdir()
         baseline_names=[]
         for name,value in target.items():
-            if name.startswith(('resources/','images/')) or name in ('appFw.so','cpapp-b.bin','settings-ram.bin','settings-saved.bin'):
+            if name.startswith(('resources/','images/')) or name in ('appFw.so','cpapp-b.bin','libmpr.so','settings-ram.bin','settings-saved.bin'):
                 if name.startswith('images/'):
                     value=resource_files.get('/share/app/'+name.split('/',1)[1],value)
                 path=baseline/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(value)
@@ -318,22 +363,25 @@ def build(args,job):
             if not name.endswith('.bin'):continue
             from looktool import voicelock,verticalpersist
             changed=patch_defaults(raw,wanted,source_records,scalar_fields=(voicelock.SETTING,voicelock.TRIGGER,verticalpersist.SETTING))
+            if composition.get('look_identity'):
+                changed,settings=lookidentity.extend_defaults(changed,composition['look_identity']['slots'])
+                if settings['mapping']!=composition['look_identity']['defaults']['mapping']:
+                    raise ValueError('地区默认模板的新增外观设置映射不一致：'+name)
             if changed!=raw:
                 dest=overlays/(name.replace('/','_'));dest.write_bytes(changed);replacements[name]=dest
         if args.get('ssh'):
             from .sshboot import prepare_boot
-            additions=prepare_boot(args,out/'ssh',originals/'rootfs.img',target)
+            additions=prepare_boot(args,out/'ssh',originals/'rootfs.img',target,usr=originals/'usr.img')
             for role,rows in additions.items():files[role].update(rows)
             report['camera_command']='/usr/bin/a7c2-api'
             report['camera_command_bytes']=(out/'ssh/api/a7c2-api').stat().st_size
-        else:
+        elif features['custom_looks'] or features['sound']:
             from .sshboot import prepare_api
-            from .startup import prepare_hook
-            files['usr'].update(prepare_api(target,out/'api',args.get('zig')))
+            files['usr'].update(prepare_api(target,out/'api',args.get('zig'),sound_available=features['sound']))
             report['camera_command']='/usr/bin/a7c2-api'
             report['camera_command_bytes']=(out/'api/a7c2-api').stat().st_size
-            files['rootfs'].update(prepare_hook(originals/'rootfs.img',out/'startup'))
-        report.update(log_startup_script='/log/a7c2-start.sh',log_startup_errors_ignored=True,
+        report.update(log_startup_script='/log/a7c2-start.sh'if features['ssh']else None,
+                      log_startup_errors_ignored=features['ssh'],log_startup_background=features['ssh'],
                       log_script_installed_on_device=False,SD_initialization_verified=False)
         edited=edit_images(originals,files,out/'edited-images')
         from .firmwarespace import report as capacity_report
@@ -388,8 +436,8 @@ def build(args,job):
                       menu_icon_slots=composition.get('menu_icon_slots',[]),
                       fixed_creative_looks=composition.get('fixed_creative_looks'),
                       fixed_look_storage=composition.get('fixed_look_storage'),
-                      features=features,voice_audio_removed=len(LANGUAGES),
-                      voice_bytes_removed=sum(voice_sources[name+'.bin'] for name in LANGUAGES),
+                      features=features,voice_audio_removed=sum(name+'.bin'in voice_sources for name in LANGUAGES),
+                      voice_bytes_removed=sum(voice_sources.get(name+'.bin',0) for name in LANGUAGES),
                       portrait_resources=sum(path.startswith('/share/app/')for path in resource_files),
                       custom_shutter_sound=composition.get('custom_shutter_sound'),
                       capacity=capacity,

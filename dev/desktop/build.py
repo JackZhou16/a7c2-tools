@@ -13,6 +13,12 @@ from profilepack import files as profile_files, default_files, install_files
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def check_build_inputs(root=ROOT):
+    from prepare_assets import FITTING_INPUTS
+    missing=[name for name in FITTING_INPUTS if not (Path(root)/name).is_file()]
+    if missing:raise FileNotFoundError('Prepare the existing native fitting inputs: '+', '.join(missing))
+
+
 def make_dmg(output):
     output=Path(output).resolve()
     app=output/'A7C2Tools.app'
@@ -67,6 +73,7 @@ def make_windows_zip(output):
     with zipfile.ZipFile(staging,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as stream:
         for source in sorted((output/'A7C2Tools').rglob('*')):
             relative=source.relative_to(output/'A7C2Tools')
+            if '__pycache__' in relative.parts:continue
             # Users may save diagnostic ZIPs beside the executable. Never
             # redistribute those local files in the next development bundle.
             if relative.parts[0] not in ('A7C2Tools.exe','_internal','README.md','README.zh-CN.md','LICENSE','VERSION.txt','Looks'):continue
@@ -84,6 +91,7 @@ def make_windows_zip(output):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,default=ROOT/'dist')
+    parser.add_argument('--workpath',type=Path,default=ROOT/'build/desktop')
     args=parser.parse_args()
     if sys.platform not in ('win32','darwin'):raise RuntimeError('Build on native Windows or macOS')
     if sys.platform=='darwin' and platform.machine()!='arm64':
@@ -95,8 +103,13 @@ def main():
     from desktopapp.presets import refresh_assets
     refresh_assets(ROOT)
     install_files()
+    check_build_inputs()
+    if sys.platform=='darwin' and any(not (ROOT/'src/desktopapp/assets/image-tools'/name).is_file()
+                                     for name in ('debugfs','e2fsck')):
+        from native_image_tools import prepare
+        prepare(args.workpath.resolve()/'native-image-tools')
     subprocess.run([sys.executable,'-m','PyInstaller','--noconfirm',
-                    '--distpath',str(output),'--workpath',str(ROOT/'build/desktop'),
+                    '--distpath',str(output),'--workpath',str(args.workpath.resolve()),
                     str(ROOT/'dev/desktop/desktop.spec')],cwd=ROOT,check=True)
     if sys.platform == 'darwin':
         from macos_binary import prepare_scipy

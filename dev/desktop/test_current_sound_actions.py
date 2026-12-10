@@ -57,33 +57,44 @@ def test_current_state_probe_compiles_and_reads_stock_or_custom_without_a_job(st
     assert result['model_index']==16
 
 
-@pytest.mark.parametrize('action,mode',[('sound_on','sound_enable'),('sound_off','sound_disable'),('sound_restore_sound','sound_reset'),
-    ('sound_mechanical_on','sound_mechanical_enable'),('sound_mechanical_off','sound_mechanical_disable')])
-def test_desktop_switch_and_restore_ignore_missing_or_unreadable_old_job(tmp_path,action,mode):
+@pytest.mark.parametrize('action,scope,mode',[
+    ('sound_on','electronic','on'),('sound_off','electronic','off'),
+    ('sound_restore_sound','both','reset'),('sound_mechanical_on','mechanical','on'),
+    ('sound_mechanical_off','mechanical','off')])
+def test_desktop_switch_and_restore_ignore_missing_or_unreadable_old_job(tmp_path,action,scope,mode):
+    import shlex
     root=tmp_path/'sound';root.mkdir();(root/'sound.private.json').write_text('unreadable old state')
-    job=tmp_path/'run';job.mkdir()
-    with patch.object(direct.DirectJob,'run_direct',return_value=dict(mode=mode,phase='AWAITING_RELOAD')) as run:
-        result=worker.run(action,dict(workspace=str(root),firmware='2.01',power_confirmed=True),job)
-    assert run.call_args.args[0]==mode and result['reload_required']
+    job=tmp_path/'run';job.mkdir();calls=[]
+    class Channel:
+        def __enter__(self):return self
+        def __exit__(self,*args):return False
+        def execute_api(self,command,data=None):
+            args=shlex.split(command)[1:];calls.append(args)
+            if args==['info']:
+                return dict(api_protocol=2,state='idle',sound_operations=['on','off','reset'])
+            return dict(state='pending_reload')
+    with patch('desktopapp.usbapi.Connection',return_value=Channel()):
+        result=worker.run(action,dict(workspace=str(root),power_confirmed=True),job)
+    assert calls==[['info'],['sound',scope,mode]]
+    assert result['reload_required'] and result['uses_camera_api']
+    assert result['phase']=='AWAITING_RELOAD' and not result['runtime_verified']
     assert (root/'sound.private.json').read_text()=='unreadable old state'
-    if action=='sound_restore_sound':assert result['phase']=='restored_cold_test_pending'
 
 
 def test_current_verify_uses_no_saved_installation_record(tmp_path):
     root=tmp_path/'sound';root.mkdir();(root/'sound.private.json').write_text('unreadable old state')
-    class Camera:
-        identity=dict(model='ILCE-7CM2',serial_sha256='fixture')
+    calls=[]
+    class Channel:
         def __enter__(self):return self
         def __exit__(self,*args):return False
-        def read(self,path,missing=False):return None if missing else b'current program'
-        def temp_read(self,name,missing=False):return None
-    path=tmp_path/'probe';path.write_bytes(b'read-only probe')
-    with patch('trial.factory',return_value=Camera()),patch('candidate.is_enabled',return_value=False), \
-         patch('candidate.guard'),patch('candidate.sound_state',return_value='off'),patch('candidate.require_registry'),patch('boot_sound.installed',return_value=False), \
-         patch('boot_trial.current_probe',return_value=path),patch('looktool.devicesession.invoke',return_value={}), \
-         patch.object(sound_cli,'verify',side_effect=AssertionError('No old-job verifier')):
+        def execute_api(self,command,data=None):
+            calls.append((command,data))
+            return dict(state='active',operation='sound')
+    with patch('desktopapp.usbapi.Connection',return_value=Channel()):
         result=worker.run('sound_verify',dict(workspace=str(root),accepted=False),tmp_path)
-    assert result['loaded_code_and_current_descriptor_verified'] and not result['camera_firmware_written']
+    assert calls==[('/usr/bin/a7c2-api task',None)]
+    assert result['phase']=='LOADED' and result['uses_camera_api']
+    assert not result['cp_file_updated'] and not result['runtime_verified']
     assert (root/'sound.private.json').read_text()=='unreadable old state'
 
 

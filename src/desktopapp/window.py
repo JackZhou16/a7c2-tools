@@ -195,12 +195,14 @@ class Window(W.QMainWindow):
         body = W.QWidget()
         body.setObjectName('pageBody')
         outer = W.QHBoxLayout(body)
+        outer.setSizeConstraint(W.QLayout.SetMinAndMaxSize)
         outer.setContentsMargins(44, 34, 36, 28)
         column = W.QWidget()
         column.setMaximumWidth(840)
         outer.addWidget(column, 1)
         outer.addStretch(0)
         layout = W.QVBoxLayout(column)
+        layout.setSizeConstraint(W.QLayout.SetMinAndMaxSize)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         label = W.QLabel(title)
@@ -352,14 +354,21 @@ class Window(W.QMainWindow):
         return line
 
     def browse(self, field, kind, filter):
+        previous=self.settings.get('last_browse_directory','')
+        initial=field.text() or previous
+        if kind in ('folder','directory') and previous and not Path(initial).is_dir():
+            initial=previous
         if kind in ('folder','directory'):
-            path = W.QFileDialog.getExistingDirectory(self, '选择目录', field.text())
+            path = W.QFileDialog.getExistingDirectory(self, '选择目录', initial)
         elif kind == 'save':
-            path = W.QFileDialog.getSaveFileName(self, '保存文件', field.text(), filter)[0]
+            path = W.QFileDialog.getSaveFileName(self, '保存文件', initial, filter)[0]
         else:
-            path = W.QFileDialog.getOpenFileName(self, '选择文件', field.text(), filter)[0]
+            path = W.QFileDialog.getOpenFileName(self, '选择文件', initial, filter)[0]
         if path:
             field.setText(path)
+            self.settings['last_browse_directory']=path if kind in ('folder','directory') else str(Path(path).parent)
+            if field.objectName() in self.fields:self.settings[field.objectName()]=path
+            write_json(data_root()/'desktop.json',self.settings)
 
     def button(self, layout, text, action, arguments=lambda: {}, *, primary=False):
         button = W.QPushButton(text)
@@ -450,8 +459,15 @@ class Window(W.QMainWindow):
         self.recovery_usb_panel.setVisible(usb);self.recovery_ssh_panel.setVisible(not usb)
 
     def advanced_settings_page(self):
-        layout=self.page('高级设置','连接设置、USB 版本修改与恢复授信。日常安装请使用“安装向导”。')
+        layout=self.page('高级设置','连接设置、竖屏显示、USB 版本修改与恢复授信。日常安装请使用“安装向导”。')
         self.connection_settings_controls(layout)
+        vertical=self.box(layout,'竖屏显示')
+        vertical.addRow(W.QLabel('直接保存竖屏显示开关。启用需要固件已包含竖屏资源。'))
+        controls=W.QHBoxLayout();vertical.addRow(controls)
+        self.button(controls,'启用竖屏显示','firmware_settings_install',
+            lambda:dict(self.common(),workspace=self.work('vertical-settings'),vertical=True,standalone=True))
+        self.button(controls,'关闭竖屏显示','firmware_settings_install',
+            lambda:dict(self.common(),workspace=self.work('vertical-settings'),vertical=False,standalone=True))
         self.advanced_trust_restore_button=self.trust_restore_control(layout)
         form=self.box(layout,'通过 USB 修改版本号')
         self.field(form,'usb_version_target','目标版本',value='2.00')
@@ -503,18 +519,28 @@ class Window(W.QMainWindow):
         self.factory_status.setText(message)
 
 
+    def firmware_slot_count(self):
+        if not self.local_looks.isChecked() or not self.local_more_slots.isChecked():
+            return 6
+        return self.local_slot_count.currentData()
+
+    def refresh_firmware_source(self):
+        self.firmware_look_editor.set_slots(list(range(1,self.firmware_slot_count()+1)))
+
     def firmware_args(self):
         from looktool import bundle
+        self.refresh_firmware_source()
         use_custom=self.local_looks.isChecked() and self.local_custom_looks.isChecked()
         errors=self.firmware_look_editor.errors() if use_custom else []
         if errors:raise ValueError(' '.join(errors))
         custom=[{k:v for k,v in row.items() if k!='action'} for row in self.firmware_look_editor.values()] if use_custom else []
-        if custom:bundle.documents(dict(looks=custom),allow_menu_icons=True)
+        if custom:bundle.documents(dict(looks=custom),allow_menu_icons=True,custom_slots=len(self.firmware_look_editor.slots))
         return dict(sony_firmware=self.text('firmware_source'),workspace=self.text('firmware_output'),
                     update_version=self.text('firmware_update_version'),
                     fl23=self.local_fl23.isChecked(),whitebalance=self.local_wb.isChecked(),
                     sound=self.local_sound.isChecked(),ssh=self.local_ssh.isChecked(),
                     custom_looks=self.local_looks.isChecked(),vertical=self.local_vertical.isChecked(),
+                    custom_slots=self.firmware_slot_count(),
                     precapture=False,voice_cleanup=True,
                     automatic_identity=True,
                     looks=custom,custom_sound=self.firmware_sound_args(),
@@ -533,7 +559,7 @@ class Window(W.QMainWindow):
         layout=self.page('本地修改官方固件',
             '选择固件保存位置，可直接选 SD 卡根目录。生成后继续首次授信和刷前配置，再手动卡刷。')
         form=self.box(layout,'来源与输出')
-        self.field(form,'firmware_source','官方 A7C II 2.01 BODYDATA.DAT',kind='file',filter='Sony firmware (*.DAT);;All files (*)')
+        self.field(form,'firmware_source','官方 A7C II 2.01 BODYDATA.DAT',kind='file',filter='Sony firmware (*.DAT)')
         self.field(form,'firmware_output','保存位置（可选 SD 卡）',value=self.work('local-firmware'),kind='directory')
         self.field(form,'firmware_update_version','更新头版本',value=VERSION).setText(VERSION)
         layout.setSizeConstraint(W.QLayout.SetMinimumSize)
@@ -545,13 +571,25 @@ class Window(W.QMainWindow):
         self.local_sound=W.QCheckBox('加入快门音效与自定义声音支持');self.local_sound.setChecked(True)
         self.local_looks=W.QCheckBox('应用自定义外观');self.local_looks.setChecked(True)
         self.local_vertical=W.QCheckBox('加入竖屏显示资源');self.local_vertical.setChecked(True)
-        self.local_voice=W.QCheckBox('删除无障碍语音音频并禁用语音指南（必选，保留索引）')
+        self.local_voice=W.QCheckBox('删除无障碍音频并禁用无障碍功能（必选，保留索引）')
         self.local_voice.setChecked(True);self.local_voice.setEnabled(False)
         self.local_ssh=W.QCheckBox('加入索尼云创内置接口');self.local_ssh.setChecked(True)
         self.local_ssh.setToolTip('需要先应用自定义外观。')
         layout.addWidget(self.local_looks)
         self.local_looks_panel=W.QFrame();self.local_looks_panel.setProperty('subpanel',True)
         looks=W.QVBoxLayout(self.local_looks_panel);looks.setContentsMargins(16,12,16,14);looks.setSpacing(10)
+        slots_row=W.QHBoxLayout();slots_row.setSpacing(12)
+        self.local_more_slots=W.QCheckBox('启用更多 LUT 槽位')
+        self.local_more_slots.setObjectName('firmwareMoreLookSlots')
+        self.local_more_slots.setChecked(True)
+        self.local_slot_count=W.QComboBox()
+        self.local_slot_count.setObjectName('firmwareLookSlotCount')
+        self.local_slot_count.addItem('12 槽',12)
+        self.local_slot_count.addItem('18 槽',18)
+        slots_row.addWidget(self.local_more_slots)
+        slots_row.addWidget(self.local_slot_count)
+        slots_row.addStretch()
+        looks.addLayout(slots_row)
         choices=W.QHBoxLayout();choices.setSpacing(22)
         self.local_presets=W.QRadioButton('使用默认六款')
         self.local_custom_looks=W.QRadioButton('自选外观')
@@ -574,7 +612,7 @@ class Window(W.QMainWindow):
         custom_box.setContentsMargins(0,0,0,0);custom_box.setSpacing(8)
         from .lookeditor import LookEditor
         self.firmware_look_editor=LookEditor(write_only=True,for_firmware=True);custom_box.addWidget(self.firmware_look_editor)
-        custom_note=W.QLabel('外观文件中附带的菜单图标会一同加入固件；未选择的槽位使用原生 ST。')
+        custom_note=W.QLabel('外观文件中附带的菜单图标会一同加入固件；未选择的已有槽位保持原样，新槽位使用原生 ST。')
         custom_note.setWordWrap(True);custom_note.setProperty('note',True);custom_box.addWidget(custom_note)
         looks.addWidget(self.local_custom_looks_panel)
         panel_row=W.QHBoxLayout();panel_row.setContentsMargins(48,4,0,8);panel_row.addWidget(self.local_looks_panel)
@@ -588,7 +626,13 @@ class Window(W.QMainWindow):
             self.local_ssh.setEnabled(checked)
             if not checked:self.local_ssh.setChecked(False)
             refresh_looks()
+            self.refresh_firmware_source()
+        def slots_changed(checked):
+            self.local_slot_count.setEnabled(checked)
+            self.refresh_firmware_source()
         self.local_looks.toggled.connect(custom_changed)
+        self.local_more_slots.toggled.connect(slots_changed)
+        self.local_slot_count.currentIndexChanged.connect(lambda _index:self.refresh_firmware_source())
         self.local_look_choices.idToggled.connect(lambda _index,_checked:refresh_looks())
         refresh_looks()
         for item in (self.local_voice,self.local_fl23,self.local_wb,self.local_sound):layout.addWidget(item)
@@ -645,6 +689,8 @@ class Window(W.QMainWindow):
         self.firmware_config_notice.setWordWrap(True);layout.addWidget(self.firmware_config_notice)
         layout.addSpacing(6)
         self.button(layout,'生成本地固件候选（不访问相机）','firmware_build',self.firmware_args,primary=True)
+        self.fields['firmware_source'].textChanged.connect(self.refresh_firmware_source)
+        self.refresh_firmware_source()
         layout.addStretch()
 
     def trust_page(self):
@@ -657,7 +703,7 @@ class Window(W.QMainWindow):
         self.config_group=W.QGroupBox('刷前写入配置');config=W.QVBoxLayout(self.config_group)
         self.config_fl23=W.QCheckBox('启用 FL2／FL3')
         self.config_vertical=W.QCheckBox('启用竖屏显示（不增加机内开关菜单）')
-        self.config_voice=W.QCheckBox('关闭语音指南及快捷触发')
+        self.config_voice=W.QCheckBox('关闭无障碍功能及快捷触发')
         for widget in (self.config_fl23,self.config_vertical,self.config_voice):
             widget.setChecked(True);config.addWidget(widget)
             widget.toggled.connect(self.refresh_trust_controls)
@@ -768,7 +814,9 @@ class Window(W.QMainWindow):
         layout=self.page('滤镜','选择槽位、名称和 A7Look 文件，批量应用；DCP／LUT 转换在电脑完成。')
         self.look_transport=self.transport_controls(layout,'look')
         self.look_pending=W.QLabel();self.look_pending.setWordWrap(True);self.look_pending.setProperty('callout',True);layout.addWidget(self.look_pending)
-        self.look_editor=LookEditor();layout.addWidget(self.look_editor)
+        self.look_editor=LookEditor()
+        self.look_editor.set_slots(range(1,19))
+        layout.addWidget(self.look_editor)
         self.look_button=W.QPushButton('添加操作项后继续');self.look_button.setProperty('primary',True)
         self.look_button.setObjectName('action_direct_looks_import');self.look_button.clicked.connect(self.launch_look_changes)
         layout.addWidget(self.look_button);self.buttons.append(self.look_button)
@@ -797,26 +845,42 @@ class Window(W.QMainWindow):
             W.QMessageBox.warning(self,'无法打开配对库','系统未能打开配对库文件夹。位置：\n'+str(folder))
 
     def look_pending_state(self):
-        prior=self.settings.get('look_direct_work')
+        prior=self.settings.get('look_direct_work')or self.settings.get('ssh_look_work')
         if not prior:return None
+        def read_record(path):
+            value=json.loads(Path(path).read_text(encoding='utf-8'))
+            if not isinstance(value,dict):raise ValueError('历史滤镜任务记录格式无效：'+str(path))
+            return value
         try:
+            for candidate in dict.fromkeys((prior,self.settings.get('ssh_look_work'))):
+                if not candidate:continue
+                command=Path(candidate,'command.private.json')
+                if command.is_file():
+                    state=read_record(command)
+                    if state.get('phase')not in ('AWAITING_RELOAD','LOADED','COMPLETE','IDLE',
+                            'ROLLED_BACK','REJECTED','PARTIALLY_APPLIED'):
+                        return candidate,state
             job=self.settings.get('look_job_dir')
             if job and Path(job,'status.private.json').is_file():
-                status=json.loads(Path(job,'status.private.json').read_text(encoding='utf-8'))
-                request=json.loads(Path(job,'request.private.json').read_text(encoding='utf-8'))
-                matches=prior in (request.get('arguments',{}).get('workspace'),status.get('result',{}).get('workspace'))
-                if matches and status.get('phase')=='SUCCEEDED':
-                    prior=status['result']['workspace']
+                status=read_record(Path(job,'status.private.json'))
+                request=read_record(Path(job,'request.private.json'))
+                arguments=request.get('arguments')or{}
+                result=status.get('result')or{}
+                if not isinstance(arguments,dict) or not isinstance(result,dict):
+                    raise ValueError('历史滤镜任务参数或结果格式无效')
+                matches=prior in (arguments.get('workspace'),result.get('workspace'))
+                if matches and status.get('phase')=='SUCCEEDED' and result.get('workspace'):
+                    prior=result['workspace']
                 elif matches and status.get('phase') in ('RUNNING','QUEUED') and self.process is None:
                     return prior,dict(phase='BACKGROUND_UNCONFIRMED',error='后台任务尚未确认结束，请等待原结果或查看日志，不重复写入。')
             if Path(prior,'command.private.json').is_file():return None
             if not Path(prior,'direct.private.json').is_file():
                 prior=self.settings.get('look_resume_source')
                 if not prior or not Path(prior,'direct.private.json').is_file():return None
-            state=json.loads(Path(prior,'direct.private.json').read_text(encoding='utf-8'))
+            state=read_record(Path(prior,'direct.private.json'))
             nested=Path(prior,'program-install/direct.private.json')
             if state.get('phase')=='RESOURCE_RELOAD_VERIFIED' and nested.is_file():
-                prior=str(nested.parent);state=json.loads(nested.read_text(encoding='utf-8'))
+                prior=str(nested.parent);state=read_record(nested)
         except (ValueError,OSError,KeyError) as exc:return str(prior),dict(phase='UNREADABLE',error=str(exc))
         return None if state.get('phase') in ('AWAITING_RELOAD','LOADED','COMPLETE') else (prior,state)
 
@@ -826,7 +890,7 @@ class Window(W.QMainWindow):
         try:
             pending=self.look_pending_state();busy=self.process is not None
             self.look_transport.setEnabled(not busy and not pending)
-            if pending:self.look_transport.select('usb')
+            if pending and pending[1].get('schema')!='a7c2-camera-api-job/1':self.look_transport.select('usb')
             ssh=self.look_transport.value()=='ssh'
             self.look_verify_button.setVisible(ssh)
             self.look_help.setText('连接相机热点后直接应用；能力和状态自动读取，不需要旧构建记录。完成后按提示断电加载。' if ssh else
@@ -840,8 +904,8 @@ class Window(W.QMainWindow):
             if pending:
                 prior,state=pending;phase=state.get('phase')
                 token=(prior,phase)
-                if self._look_displayed_pending!=token:
-                    options=state.get('bundle_options',{});by_slot={r['slot']:r for r in options.get('looks',[])}
+                if self._look_displayed_pending!=token and state.get('schema')!='a7c2-camera-api-job/1':
+                    options=state.get('bundle_options')or{};by_slot={r['slot']:r for r in options.get('looks',[])}
                     operations=options.get('slot_operations') or [dict(r,action='write') for r in by_slot.values()]+[dict(slot=n,action='restore') for n in options.get('reset_slots',[])]
                     if not operations and state.get('mode')=='slot_default':operations=[dict(slot=state['slot'],action='restore')]
                     if not operations and state.get('mode')=='look_import':operations=[dict(slot=state['slot'],action='write',path=str(Path(prior)/'reference.a7look'),name=state.get('name') or '')]
@@ -1119,6 +1183,12 @@ class Window(W.QMainWindow):
             if not source or not Path(source).is_file():
                 W.QMessageBox.information(self,'请选择本地固件','请先选择电脑上的官方 A7C II 2.01 BODYDATA.DAT，再生成固件。')
                 return False
+            if action=='firmware_build':
+                from .firmwarelocal import source_header
+                try:source_header(source)
+                except Exception as exc:
+                    W.QMessageBox.information(self,'请选择官方 2.01 固件',str(exc))
+                    return False
             arguments=dict(arguments,sony_firmware=source)
         if action=='firmware_build' and not (hasattr(self,'install_guide')and self.install_guide.pending=='firmware_build'):
             W.QMessageBox.information(self,'卡刷前先写入配置',
@@ -1266,6 +1336,7 @@ class Window(W.QMainWindow):
         status=json.loads(path.read_text(encoding='utf-8'))if path.exists()else{}
         success=code==0 and status.get('phase')=='SUCCEEDED'
         action=status.get('action');result=status.get('result',{})
+        if success and 'available_slots' in result:self.look_editor.set_slots(result['available_slots'])
         if success and action in ('usb_prepare','connect'):self.settings['connection_verified']=True
         if success and action=='firmware_trust_verify':self.settings['trust_latest_work']=result['workspace']
         if success and action=='firmware_trust_install':self.remember_trust_install(result)
@@ -1292,12 +1363,15 @@ class Window(W.QMainWindow):
         for button in self.buttons:button.setEnabled(True)
         self.stop.setEnabled(False);self.process.deleteLater();self.process=None
         self.refresh_status_dot()
-        if success and action in ('direct_looks_import','direct_verify')and result.get('mode')in ('install_all','look_import','slot_default')and result.get('phase')in ('COMPLETED','AWAITING_RELOAD','LOADED','COMPLETE'):
+        if success and action=='direct_looks_import'and result.get('mode')in ('install_all','look_import','slot_default')and result.get('phase')in ('COMPLETED','AWAITING_RELOAD','LOADED','COMPLETE'):
             self.look_editor.set_operations([])
         self.refresh_look_controls();self.refresh_factory_controls();self.refresh_trust_controls()
         self.install_guide.finished(status,success);self.install_guide.refresh()
         driver_notice=connectionguide.completion(action,result)if success else None
         if driver_notice:self.status.setText(driver_notice[0]);W.QMessageBox.information(self,*driver_notice)
+        elif success and action=='firmware_settings_install'and result.get('standalone'):
+            self.status.setText(result['message'])
+            W.QMessageBox.information(self,'竖屏配置已保存',result['message'])
         elif success and action=='firmware_settings_install':
             self.status.setText('刷前配置已保存；拔 USB 后保持开机，直接手动卡刷。')
             W.QMessageBox.information(self,'刷前配置已保存',reloadguide.PREFLASH_SETTINGS)

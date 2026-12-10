@@ -36,11 +36,46 @@ def test_wbi_full_extent_and_sum_update(tmp_path):
     assert revised.endswith(b'\r\n')
 
 
-@pytest.mark.parametrize('payload',[b'WBI2',b'WBI3'+bytes(508),b'BAD!'+bytes(508)])
+@pytest.mark.parametrize('payload',[b'WBI2',b'BAD!'+bytes(508)])
 def test_invalid_wbi_cannot_create_an_output(tmp_path,payload):
     source=tmp_path/'source';source.write_bytes(payload);output=tmp_path/'output'
     with pytest.raises(ValueError):firmwarewbi.invalidate_packaged_wbi(source,output)
     assert not output.exists() and source.read_bytes()==payload
+
+
+def test_existing_WBI3_is_retained_byte_for_byte(tmp_path):
+    payload=b'WBI3'+bytes(range(256))*8
+    source=tmp_path/'source';source.write_bytes(payload);output=tmp_path/'output'
+    report=firmwarewbi.invalidate_packaged_wbi(source,output)
+    assert output.read_bytes()==source.read_bytes()==payload
+    assert report['method']=='RETAINED_WBI3' and report['changed_offsets']==[]
+
+
+def test_existing_SSH_credentials_are_preserved(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    hostkey=b'\0\0\0\x0bssh-ed25519\0\0\0\x40'+bytes(range(64))
+    authorized=b'ssh-ed25519 existing-client\n';password=b'existing-password\n'
+    credentials={'hostkey':hostkey,'authorized_keys':authorized,'password.hash':password}
+    usr=tmp_path/'usr.img';usr.write_bytes(b'image')
+    monkeypatch.setattr(firmwarelocal,'tools',lambda: (None,None,SimpleNamespace(readExt2=lambda _: [
+        SimpleNamespace(path='/lib/a7c2-tools/ssh/'+name,contents=io.BytesIO(raw))
+        for name,raw in credentials.items()]),None))
+    assert sshboot.installed_credentials(usr)==credentials
+    original=b'#!/bin/busybox sh\n    /usr/bin/bootin.elf &\n'
+    rootfs=tmp_path/'rootfs.img';rootfs.write_bytes(b'image')
+    monkeypatch.setattr(firmwarelocal,'tools',lambda: (None,None,SimpleNamespace(readExt2=lambda _: [
+        SimpleNamespace(path='/sbin/init2',contents=io.BytesIO(sshboot.patch_startup(original)))]),None))
+    assets=tmp_path/'assets';assets.mkdir()
+    for name in ('dropbear','password.hash','dropbear-LICENSE.txt'):(assets/name).write_bytes(b'new-'+name.encode())
+    monkeypatch.setattr(sshboot,'installed_credentials',lambda _:credentials)
+    monkeypatch.setattr(sshboot,'engine',lambda:SimpleNamespace(executable=lambda _:None))
+    def receiver(output,zig):output.write_bytes(b'receiver');return output
+    monkeypatch.setattr(sshboot,'build_wifi_receiver',receiver)
+    out=tmp_path/'ssh'
+    result=sshboot.prepare_boot({'artifacts':str(assets)},out,rootfs,usr=usr)
+    for name,raw in credentials.items():assert (out/name).read_bytes()==raw
+    assert (out/'init2').read_bytes()==sshboot.patch_startup(original)
+    assert result['rootfs']=={}
 
 
 def test_wbi_refuses_same_or_existing_output(tmp_path):
@@ -80,10 +115,12 @@ def test_ssh_only_adds_async_dispatch_after_vendor_boot():
     original=b'#!/bin/busybox sh\nif true; then\n    /usr/bin/bootin.elf &\nfi\necho continue\n'
     revised=sshboot.patch_startup(original)
     addition=b'    /usr/lib/a7c2-tools/ssh/wifi-ssh </dev/null >/dev/null 2>&1 &\n'
-    assert revised.replace(addition,b'')==original
+    from desktopapp.startup import patch_log_hook
+    assert revised.replace(addition,b'')==patch_log_hook(original)
     assert revised.index(b'bootin.elf &')<revised.index(b'wifi-ssh')
     assert b'sleep' not in revised and b'wait' not in revised and b'a7c2-api' not in revised
-    with pytest.raises(ValueError):sshboot.patch_startup(revised)
+    assert sshboot.patch_startup(revised)==revised
+    with pytest.raises(ValueError):sshboot.patch_startup(revised.replace(addition,addition+addition))
 
 
 @pytest.mark.skipif(os.name!='posix',reason='Executes the real shell background semantics on Linux')

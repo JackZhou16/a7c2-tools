@@ -1,5 +1,5 @@
-/* Existing C2 records only. The wire carries masks, never paths/IDs/offsets. */
-#define I_PACKET_MAX 4249U
+/* Existing C2 records only. The wire carries artwork, never device offsets. */
+#define I_PACKET_MAX 4253U
 #define I_MASK_BYTES 846U
 #if API_MENU_ICONS
 #define I_MAX_FILE (16U*1024U*1024U)
@@ -18,7 +18,7 @@ static int icon_unwrap(const unsigned char **data,size_t *size) {
     if(*size<8||memcmp(*data,"A7ICLK02",8))return 0;
     if(*size<16+1324+I_MASK_BYTES)return bad("icon-packet-size");
     unsigned n=get32(*data+8),m=get32(*data+12);
-    if((n!=1324&&n!=3387)||m!=I_MASK_BYTES||*size!=16U+n+m)return bad("icon-packet-size");
+    if((n!=1324&&n!=1328&&n!=3387&&n!=3391)||m!=I_MASK_BYTES||*size!=16U+n+m)return bad("icon-packet-size");
     icon_masks=*data+16+n;unsigned a=0,b=0;
     for(unsigned i=0;i<494;i++)a|=icon_masks[i];
     for(unsigned i=494;i<I_MASK_BYTES;i++)b|=icon_masks[i];
@@ -108,9 +108,11 @@ static int i_one(unsigned bank,unsigned slot) {
        descriptor!=(count|(((count+1)&~1U)<<12))||base>v->size||16U+2U*count>v->size)
         return bad("icon-bank-layout");
     unsigned indices[3],selected[3],compact[3],families;
-    if(!group){families=3;indices[0]=0x6c5+slot-1;indices[1]=0x8ef+13*(slot-1);indices[2]=0x181a+13*(slot-1);
+    if(!group){families=3;
+        if(slot<=6){indices[0]=0x6c5+slot-1;indices[1]=0x8ef+13*(slot-1);indices[2]=0x181a+13*(slot-1);}
+        else{unsigned first=0x1ea4+3*(slot-7);indices[0]=first;indices[1]=first+1;indices[2]=first+2;}
         selected[0]=0;selected[1]=selected[2]=1;compact[0]=compact[1]=0;compact[2]=1;
-    }else{families=1;indices[0]=0x13a3+slot-1;selected[0]=0;compact[0]=1;}
+    }else{families=1;indices[0]=slot<=6?0x13a3+slot-1:0x1ec8+slot-7;selected[0]=0;compact[0]=1;}
     for(unsigned i=0;i<families;i++){
         unsigned index=indices[i];if(index>=count)return bad("icon-record");
         unsigned pointer=i_u16(source+16+2*index);

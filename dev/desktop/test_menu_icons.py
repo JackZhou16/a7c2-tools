@@ -17,16 +17,24 @@ from looktool import bundle,iconfile,lookfile
 def sample():return lookfile.read(presets.catalog()[0]['path'])
 
 
+@pytest.mark.parametrize('identity',[None,'NC','CC','FC20'])
+def test_document_icon_uses_explicit_artwork_then_identity(identity):
+    doc={}if identity is None else dict(id=identity)
+    assert iconfile.for_document(doc)==iconfile.from_text(identity or 'ST')
+    artwork=iconfile.from_text('K400')
+    assert iconfile.for_document(dict(doc,menu_icon=artwork)) is artwork
+
+
 def test_embedded_icon_copy_preserves_every_color_and_source_field(tmp_path):
     source=Path(presets.catalog()[0]['path']);before=source.read_bytes();doc=sample()
     output=tmp_path/'icon.a7look';icon=iconfile.from_text('Po')
     changed=iconfile.save_copy(source,output,icon)
-    assert {k:v for k,v in changed.items() if k!='menu_icon'}==doc
+    assert {k:v for k,v in changed.items() if k!='menu_icon'}=={k:v for k,v in doc.items()if k!='menu_icon'}
     assert source.read_bytes()==before and lookfile.read(output)==changed
     assert len(iconfile.mask(icon))==494
     with pytest.raises(FileExistsError):iconfile.save_copy(source,output,icon)
     removed=iconfile.save_copy(output,tmp_path/'removed.a7look',None)
-    assert removed==doc
+    assert removed=={k:v for k,v in doc.items()if k!='menu_icon'}
     assert 'png_base64' not in lookfile.inventory(changed)['menu_icon']
 
 
@@ -60,7 +68,7 @@ def test_usb_guard_remains_and_fixed_api_encodes_artwork_without_connecting(tmp_
     assert title==sample()['name'] and len(unpack(packet)[1])==846
     selection,rows=bundle.documents(options,allow_menu_icons=True)
     assert rows[0]['slot']==6 and rows[0]['document']['menu_icon']
-    assert bundle.documents(dict(looks=[presets.catalog()[0]]))[1][0]['document']==sample()
+    assert bundle.documents(dict(looks=[presets.catalog()[0]]),allow_menu_icons=True)[1][0]['document']==sample()
 
 
 def bank(*,group=0,all_views=False):
@@ -157,7 +165,7 @@ def test_recommended_examples_use_RP_RN_and_uppercase_AS_without_refitting(tmp_p
     for old,row,label in zip(source,rows,presets.MENU_ICON_LABELS):
         document=lookfile.read(row['path'])
         assert document['menu_icon']['label']==label
-        assert {k:v for k,v in document.items() if k!='menu_icon'}==old
+        assert {k:v for k,v in document.items() if k!='menu_icon'}=={k:v for k,v in old.items()if k!='menu_icon'}
 
 
 def test_full_native_icon_edit_and_offline_selection_keep_the_dense_fit(tmp_path):
@@ -170,14 +178,17 @@ def test_full_native_icon_edit_and_offline_selection_keep_the_dense_fit(tmp_path
     before=source.read_bytes();packed=editrecipe.pack(document['edit_native'])
     path=tmp_path/'full-icon.a7look'
     changed=iconfile.save_copy(source,path,iconfile.from_text('AS'))
-    assert {k:v for k,v in changed.items()if k!='menu_icon'}==document
+    assert {k:v for k,v in changed.items()if k!='menu_icon'}=={k:v for k,v in document.items()if k!='menu_icon'}
     assert editrecipe.pack(changed['edit_native'])==packed and source.read_bytes()==before
     _,rows=bundle.documents(dict(looks=[dict(slot=4,path=str(path))]),allow_menu_icons=True)
     assert rows[0]['document']==changed
     from desktopapp.iconprotocol import unpack
     _,packet=cameraapi.prepare_look(path)
     color,_=unpack(packet)
-    assert color[:8]==b'A7F2LOOK' and color[1223:]==packed
+    compact=editrecipe.wire_pack(document['edit_native'])
+    identity=lookfile.normalize_id(document['id']).encode('ascii').ljust(4,b'\0')if 'id'in document else b''
+    assert color[:8]==b'A7F3LOOK' and color[1223:1223+len(compact)]==compact
+    assert color[1223+len(compact):]==identity
     plain=tmp_path/'full-plain.a7look';iconfile.save_copy(path,plain,None)
-    assert lookfile.read(plain)==document
-    assert cameraapi.prepare_look(plain)[1]==b'A7F2LOOK'+lookfile.validate(document)+packed
+    assert lookfile.read(plain)=={k:v for k,v in document.items()if k!='menu_icon'}
+    assert cameraapi.prepare_look(plain)[1]==color

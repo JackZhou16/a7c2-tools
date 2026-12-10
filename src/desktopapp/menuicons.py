@@ -59,10 +59,10 @@ def paint(original,icon,selected,*,compact=False):
     return bytes(result)
 
 
-def replace(source,icons,*,group=0,all_views=False):
+def replace(source,icons,*,group=0,all_views=False,custom_slots=6):
     """Return one bank plus a source-bound byte plan, keeping old payloads."""
     imagebank,codec=vertical_modules();before=imagebank.inspect(source,group)
-    if not icons or any(type(s) is not int or s not in range(1,7) for s in icons):raise ValueError('Select C2 menu slots 1..6')
+    if type(custom_slots)is not int or not 6<=custom_slots<=18 or not icons or any(type(s) is not int or s not in range(1,custom_slots+1) for s in icons):raise ValueError('Select an enabled C2 menu slot')
     target=bytearray(source);windows=[];chosen={}
     for slot,icon in sorted(icons.items()):
         families=[]
@@ -71,6 +71,9 @@ def replace(source,icons,*,group=0,all_views=False):
             if all_views:families.append((True,0x181a+13*(slot-1),True))
         elif group==1 and all_views:families=[(False,0x13a3+slot-1,True)]
         else:raise ValueError('Unsupported Creative Look image bank')
+        if slot>=7:
+            extra=slot-7
+            families=[(False,0x1ea4+3*extra,False),(True,0x1ea5+3*extra,False),(True,0x1ea6+3*extra,True)] if group==0 else [(False,0x1ec8+extra,True)]
         for selected,index,compact in families:
             row=before['records'].get(index)
             shape=(58,30) if compact else (70,35);decoded_bytes=3840 if compact else 5600

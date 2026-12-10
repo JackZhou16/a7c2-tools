@@ -1,4 +1,4 @@
-"""Automatically apply a captured custom-slot's source DCP when importing RAW."""
+"""Apply a captured A7Look ID's source DCP, retaining dated slots for old RAWs."""
 import argparse
 import json
 from pathlib import Path
@@ -20,9 +20,10 @@ def main(argv=None):
     parser.add_argument('--registry',type=Path)
     parser.add_argument('--config',type=Path)
     commands=parser.add_subparsers(dest='command',required=True)
-    bind=commands.add_parser('bind',help='Record the DCP actually installed in a slot, in camera-local time')
-    bind.add_argument('--slot',type=int,required=True);bind.add_argument('--dcp',type=Path,required=True)
-    bind.add_argument('--since',required=True);bind.add_argument('--until');bind.add_argument('--look-name')
+    bind=commands.add_parser('bind',help='Associate an A7Look ID with its source DCP; dated slots support older photos')
+    bind.add_argument('--id',dest='a7look_id');bind.add_argument('--slot',type=int)
+    bind.add_argument('--dcp',type=Path,required=True)
+    bind.add_argument('--since');bind.add_argument('--until');bind.add_argument('--look-name')
     suspend=commands.add_parser('suspend',help='Record a temporary measurement/non-DCP period')
     suspend.add_argument('--slot',type=int,required=True);suspend.add_argument('--since',required=True)
     commands.add_parser('list',help='Show dated bindings')
@@ -41,7 +42,8 @@ def main(argv=None):
     if not args.registry and not registry_path.is_absolute():registry_path=config_file.parent/registry_path
     registry=rawprofiles.Registry(registry_path)
     if args.command=='bind':
-        print(json.dumps(registry.bind(args.slot,args.dcp,args.since,args.until,args.look_name),ensure_ascii=False,indent=2));return 0
+        print(json.dumps(registry.bind(args.slot,args.dcp,args.since,args.until,args.look_name,
+            a7look_id=args.a7look_id),ensure_ascii=False,indent=2));return 0
     if args.command=='suspend':registry.suspend(args.slot,args.since);print('Recorded temporary measurement period.');return 0
     if args.command=='list':print(json.dumps(registry.read(),ensure_ascii=False,indent=2));return 0
     exiftool=args.exiftool or config.get('exiftool') or shutil.which('exiftool')

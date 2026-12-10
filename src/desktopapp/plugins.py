@@ -2,10 +2,24 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import uuid
 from .paths import ROOT, data_root, write_json
+
+
+def installed_settings():
+    """Read the settings path written in the installed plugin's Config.lua."""
+    if sys.platform=='win32':modules=Path(os.environ['APPDATA'])/'Adobe/Lightroom/Modules'
+    elif sys.platform=='darwin':modules=Path.home()/'Library/Application Support/Adobe/Lightroom/Modules'
+    else:return None
+    config=modules/'A7LookAuto.lrplugin/Config.lua'
+    if not config.is_file():return None
+    match=re.search(r'(?m)^\s*settings\s*=\s*("(?:[^"\\]|\\.)*")',config.read_text(encoding='utf-8'))
+    if match is None:return None
+    path=Path(json.loads(match.group(1)))
+    return path if path.is_file()else None
 
 
 def install(arguments):
@@ -13,9 +27,11 @@ def install(arguments):
     tool = ensure(arguments.get('exiftool'))
     if sys.platform == 'win32':
         tool = persist_windows(tool)
+    previous=installed_settings()
+    root=Path(arguments.get('data_root')or(previous.parent if previous else data_root()/'raw-profiles'))
     if not getattr(sys, 'frozen', False):
         from looktool.rawauto import install as original_install
-        return original_install(tool, root=Path(arguments.get('data_root') or data_root() / 'raw-profiles'),
+        return original_install(tool, root=root,
                                 copy_exiftool=False)
     modules = (Path(os.environ['APPDATA']) / 'Adobe/Lightroom/Modules' if sys.platform == 'win32'
                else Path.home() / 'Library/Application Support/Adobe/Lightroom/Modules')
@@ -23,8 +39,8 @@ def install(arguments):
     plugin.mkdir(parents=True, exist_ok=True)
     for source in (ROOT / 'plugins/A7LookAuto.lrplugin').glob('*.lua'):
         shutil.copy2(source, plugin / source.name)
-    root = Path(arguments.get('data_root') or data_root() / 'raw-profiles')
     root.mkdir(parents=True, exist_ok=True)
+    retained=json.loads(previous.read_text(encoding='utf-8'))if previous and not arguments.get('data_root')else {}
     settings = dict(schema='a7c2-LR-auto-settings/1', library=str(root / 'library'),
                     registry=str(root / 'registry'),
                     adobe_profiles=str(Path(os.environ['APPDATA']) / 'Adobe/CameraRaw/CameraProfiles'
@@ -33,6 +49,8 @@ def install(arguments):
                     worker_prefix=['--raw-profile-worker'], work_root=str(root / 'jobs'),
                     install_id=uuid.uuid4().hex, interval=5,
                     log=str(root / 'plugin.log'), status=str(root / 'plugin-status.txt'))
+    for key in ('library','registry','adobe_profiles'):
+        if key in retained:settings[key]=retained[key]
     write_json(root / 'settings.json', settings)
     write_json(root / 'plugin-settings.json', settings)
     fields = {'settings': str(root / 'plugin-settings.json'), 'python': sys.executable,

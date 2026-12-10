@@ -63,24 +63,19 @@ def view(monkeypatch,tmp_path):
     result.close()
 
 
-def test_blank_source_blocks_only_advanced_offline_preparation(view):
-    assert not view.trust_prepare_button.isEnabled()
+def test_current_trust_controls_do_not_require_a_manual_updater_directory(view):
     assert view.trust_install_button.isEnabled()
-    assert not view.trust_restore_button.isEnabled()
-    assert not view.trust_verify_button.isEnabled()
+    assert view.trust_restore_button.isEnabled()
     assert 'USB' in view.trust_install_button.text()
-    assert '请先选择' in view.trust_hint.text()
+    assert view.config_install_button.isEnabled()
 
 
-def test_ui_recognizes_valid_source_and_preserves_output_rule(view,tmp_path):
-    source=source_fixture(tmp_path)
-    view.trust_advanced.setChecked(True)
-    view.fields['trust_source'].setText(str(source))
-    assert view.trust_prepare_button.isEnabled()
-    view.fields['trust_output'].setText(str(tmp_path))
-    assert not view.trust_prepare_button.isEnabled()
-    assert '已存在' in view.trust_hint.text()
+def test_feature_configuration_is_independent_from_trust_install(view):
+    for widget in (view.config_fl23,view.config_vertical,view.config_voice):widget.setChecked(False)
+    assert not view.config_install_button.isEnabled()
     assert view.trust_install_button.isEnabled()
+    view.config_fl23.setChecked(True)
+    assert view.config_install_button.isEnabled()
 
 
 def test_direct_gui_launch_checks_source_before_creating_worker(view,tmp_path):
@@ -95,5 +90,5 @@ def test_other_job_completion_does_not_enable_empty_trust_action(view,tmp_path):
     (job/'status.private.json').write_text(json.dumps(dict(phase='SUCCEEDED',action='compile_look',result={})))
     view.current_job=job;view.process=Mock()
     view.finished(0,None)
-    assert not view.trust_prepare_button.isEnabled()
+    assert view.config_install_button.isEnabled()
     assert view.trust_install_button.isEnabled()

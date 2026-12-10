@@ -20,23 +20,41 @@ class Choice(W.QComboBox):
         painter.drawPolygon(QtGui.QPolygon([QtCore.QPoint(x-4,y-2),QtCore.QPoint(x+4,y-2),QtCore.QPoint(x,y+3)]))
 
 
+class SlotInput(W.QSpinBox):
+    def stepBy(self,steps):
+        super().stepBy(-steps)
+
+    def stepEnabled(self):
+        flags=W.QAbstractSpinBox.StepEnabledFlag
+        enabled=super().stepEnabled()
+        reversed_enabled=flags.StepNone
+        if enabled & flags.StepUpEnabled:
+            reversed_enabled |= flags.StepDownEnabled
+        if enabled & flags.StepDownEnabled:
+            reversed_enabled |= flags.StepUpEnabled
+        return reversed_enabled
+
+
 class Operation(W.QFrame):
     changed=QtCore.Signal()
     remove_requested=QtCore.Signal(object)
 
-    def __init__(self,slot):
+    def __init__(self,slot,slots=tuple(range(1,7))):
         super().__init__()
         self.setProperty('card',True)
         self.file_path=''
         box=W.QVBoxLayout(self);box.setContentsMargins(17,15,17,15);box.setSpacing(12)
         top=W.QHBoxLayout();box.addLayout(top)
         top.addWidget(label('目标槽位',muted=True))
-        self.slot=Choice()
-        for number in range(1,7):self.slot.addItem('自订 '+str(number),number)
-        self.slot.setCurrentIndex(slot-1);self.slot.setFixedWidth(115)
+        self.slot=SlotInput()
+        self.slot.setAccessibleName('目标槽位')
+        self.slot.setPrefix('自订 ')
+        self.slot.setKeyboardTracking(False)
+        self.set_slots(slots,selected=slot);self.slot.setMinimumWidth(115)
         top.addWidget(self.slot);top.addSpacing(18)
         top.addWidget(label('本次操作',muted=True))
         self.action=Choice();self.action.addItems(['恢复 ST 默认','写入 A7Look'])
+        self.action_model=self.action.model()
         self.action.setFixedWidth(160);top.addWidget(self.action);top.addStretch()
         remove=W.QPushButton('移除这项');remove.setProperty('quiet',True)
         remove.setToolTip('仅移除此操作项，该槽保持原样')
@@ -57,9 +75,17 @@ class Operation(W.QFrame):
         grid.addWidget(self.icon_button,2,1);grid.addWidget(self.icon_status,2,0,1,1)
         grid.setColumnStretch(0,3);grid.setColumnStretch(2,2);self.details.addWidget(write)
         self.action.currentIndexChanged.connect(self.update_mode)
-        self.slot.currentIndexChanged.connect(self.changed)
+        self.slot.valueChanged.connect(self.changed)
         self.name.textChanged.connect(self.changed)
         self.update_mode()
+
+    def set_slots(self,slots,*,selected=None):
+        if selected is None:selected=self.slot.value()
+        blocker=QtCore.QSignalBlocker(self.slot)
+        self.slot.setRange(1,max([1,selected or 1,*slots]))
+        self.slot.setValue(selected or 1)
+        self.slot.setToolTip('已启用槽位：'+'、'.join(map(str,slots)) if slots else '无已启用槽位')
+        del blocker
 
     def update_mode(self):
         self.details.setCurrentIndex(self.action.currentIndex())
@@ -89,7 +115,7 @@ class Operation(W.QFrame):
         if dialog.exec()==W.QDialog.Accepted and dialog.output:self.set_file(dialog.output)
 
     def value(self):
-        value=dict(slot=self.slot.currentData(),action='restore' if self.action.currentIndex()==0 else 'write')
+        value=dict(slot=self.slot.value(),action='restore' if self.action.currentIndex()==0 else 'write')
         if value['action']=='write':value.update(path=self.file_path,name=self.name.text().strip())
         return value
 
@@ -98,19 +124,20 @@ class LookEditor(W.QWidget):
     changed=QtCore.Signal()
 
     def __init__(self,*,write_only=False,for_firmware=False):
-        super().__init__();self.rows=[];self._loading=False;self.write_only=write_only;self.for_firmware=for_firmware;self.setStyleSheet(STYLE)
+        super().__init__();self.rows=[];self.slots=list(range(1,7));self._loading=False;self.write_only=write_only;self.for_firmware=for_firmware;self.setStyleSheet(STYLE)
         box=W.QVBoxLayout(self);box.setContentsMargins(0,0,0,0);box.setSpacing(12)
         top=W.QHBoxLayout();self.add=W.QPushButton('+ 添加外观' if for_firmware else '+ 添加操作项')
         self.add.clicked.connect(lambda:self.add_row());top.addWidget(self.add)
-        top.addWidget(label('选择槽位和 A7Look 文件，最多六款。' if for_firmware else
-            '添加要更新的槽位，选择 A7Look 文件。' if write_only else '新增项默认“恢复 ST 默认”，可切换为写入。',muted=True));top.addStretch();box.addLayout(top)
+        self.instructions=label('选择槽位和 A7Look 文件，最多 6 款。' if for_firmware else
+            '添加要更新的槽位，选择 A7Look 文件。' if write_only else '新增项默认“恢复 ST 默认”，可切换为写入。',muted=True)
+        top.addWidget(self.instructions);top.addStretch();box.addLayout(top)
         self.row_box=W.QVBoxLayout();self.row_box.setSpacing(12);box.addLayout(self.row_box)
         self.empty=W.QFrame();self.empty.setProperty('card',True)
         empty_box=W.QVBoxLayout(self.empty);empty_box.setContentsMargins(20,25,20,25)
         empty_title=label('尚未选择自选外观' if for_firmware else '尚未添加操作项');empty_title.setAlignment(QtCore.Qt.AlignCenter)
         empty_title.setStyleSheet('font-size:17px;font-weight:600;');empty_box.addWidget(empty_title)
-        note=label('点击“添加外观”选择文件；未选择的槽位使用原生 ST。' if for_firmware else
-            '点击“添加操作项”，选择目标槽位和操作。当前六个槽位均保持原样。',muted=True)
+        note=label('点击“添加外观”选择文件；未选择的已有槽位保持原样，新槽位使用原生 ST。' if for_firmware else
+            '点击“添加操作项”，选择目标槽位和操作。未选择的槽位保持原样。',muted=True)
         note.setWordWrap(True);note.setAlignment(QtCore.Qt.AlignCenter);empty_box.addWidget(note)
         self.row_box.addWidget(self.empty)
         summary=W.QFrame();summary.setProperty('card',True)
@@ -121,12 +148,12 @@ class LookEditor(W.QWidget):
         box.addWidget(summary);self.update_summary()
 
     def add_row(self,slot=None):
-        occupied={r.slot.currentData() for r in self.rows};free=[n for n in range(1,7) if n not in occupied]
-        if not free:return None
-        row=Operation(slot if slot is not None else free[0]);self.rows.append(row)
+        occupied={r.slot.value() for r in self.rows};free=[n for n in self.slots if n not in occupied]
+        if slot is None and not free:return None
+        row=Operation(slot if slot is not None else free[0],self.slots);self.rows.append(row)
         if self.write_only:
             row.action.setCurrentIndex(1)
-            row.action.model().item(0).setEnabled(False)
+            row.action_model.item(0).setEnabled(False)
         row.changed.connect(self.update_summary);row.remove_requested.connect(self.remove_row)
         self.row_box.addWidget(row);self.update_summary();return row
 
@@ -134,6 +161,12 @@ class LookEditor(W.QWidget):
         self.rows.remove(row);self.row_box.removeWidget(row);row.setParent(None);row.deleteLater();self.update_summary()
 
     def values(self):return [row.value() for row in self.rows]
+
+    def set_slots(self,slots):
+        self.slots=list(slots)
+        for row in self.rows:row.set_slots(self.slots)
+        if self.for_firmware:self.instructions.setText('选择槽位和 A7Look 文件，最多 %d 款。'%len(self.slots))
+        self.update_summary()
 
     def set_operations(self,operations):
         self._loading=True
@@ -149,6 +182,8 @@ class LookEditor(W.QWidget):
 
     def errors(self):
         values=self.values();slots=[r['slot'] for r in values];errors=[]
+        unavailable=[str(slot) for slot in slots if slot not in self.slots]
+        if unavailable:errors.append('槽位 '+'、'.join(unavailable)+' 未启用，请重新选择目标槽位。')
         if len(slots)!=len(set(slots)):errors.append('同一槽位只能添加一个操作。')
         missing=[str(r['slot']) for r in values if r['action']=='write' and not r['path']]
         if missing:errors.append('请为自订 '+'、'.join(missing)+' 选择 A7Look 文件。')
@@ -156,15 +191,13 @@ class LookEditor(W.QWidget):
 
     def update_summary(self):
         values=self.values();used={r['slot'] for r in values};writes=sum(r['action']=='write' for r in values)
-        self.empty.setVisible(not values);self.add.setEnabled(len(values)<6)
-        for row in self.rows:
-            for i in range(6):row.slot.model().item(i).setEnabled(i+1 not in used or i+1==row.slot.currentData())
+        self.empty.setVisible(not values);self.add.setEnabled(any(n not in used for n in self.slots))
         self.summary.setText('已选择 %d 款外观'%writes if self.for_firmware else
             '本次更改 %d 个槽位：%d 项写入 · %d 项恢复'%(len(values),writes,len(values)-writes))
-        kept=[str(n) for n in range(1,7) if n not in used]
-        self.preserved.setText(('使用原生 ST：' if self.for_firmware else '保持原样：')+
+        kept=[str(n) for n in self.slots if n not in used]
+        self.preserved.setText(('未选择：' if self.for_firmware else '保持原样：')+
             ('槽位 '+'、'.join(kept) if self.for_firmware and kept else
-             '自订 '+'、'.join(kept) if kept else '无（六个槽位均在本次清单中）'))
+             '自订 '+'、'.join(kept) if kept else '无（已启用槽位均在本次清单中）' if self.slots else '无已启用槽位'))
         errors=self.errors()
         self.validation.setText(' '.join(errors));self.validation.setVisible(bool(errors))
         if not self._loading:self.changed.emit()

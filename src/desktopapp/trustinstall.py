@@ -43,9 +43,12 @@ class UsbPartition:
 
     @contextmanager
     def session(self,job,expected=None):
-        from looktool.devicesession import Camera
+        from looktool.checkpointjob import CheckpointCamera
         from looktool.devicejob import Job,PROGRAM_PATHS
-        with Camera(expected) as camera:
+        from looktool.requestcleanup import supersede_temporary
+        with CheckpointCamera(expected) as camera:
+            if not getattr(job,'restore_source',None):
+                supersede_temporary(camera,job.root/'evidence/superseded-temporary',job.record)
             current={name:camera.read(path) for name,path in PROGRAM_PATHS.items()}
             camera.byte_checks=True;camera.pin_programs(current['appFw.so'],current['cpapp-b.bin'])
             runtime=Job._invoke(job,camera,'runtime',0)

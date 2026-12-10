@@ -39,7 +39,8 @@ class RegistryTests(unittest.TestCase):
 
     def test_only_project_custom_markers_identify_slots(self):
         self.assertEqual([raw.slot_number(x) for x in range(249,255)],list(range(1,7)))
-        for marker in (0,15,19,20,248,255,None,'Standard'):self.assertIsNone(raw.slot_number(marker))
+        self.assertEqual([raw.slot_number(x) for x in range(248,236,-1)],list(range(7,19)))
+        for marker in (0,15,19,20,236,255,None,'Standard'):self.assertIsNone(raw.slot_number(marker))
 
     def test_history_uses_capture_time_when_slot_changes(self):
         self.registry.bind(1,self.nc,'2026-10-18')

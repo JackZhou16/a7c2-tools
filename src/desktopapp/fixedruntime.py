@@ -14,7 +14,8 @@ def prepare_source(current,out,records,selected):
     source=current['cpapp-b.bin'];mask=device_layout.structural_ap(current['appFw.so'])['mask']
     prefix=source[0xa000:0x20000]
     if photofull.present(source):
-        image=fixedbank.from_cp(source,mask=mask)
+        documents={r['slot']:r['document'] for r in selected}
+        image=fixedbank.from_cp(source,mask=mask,ids=[documents.get(slot,{}).get('id') for slot in range(1,7)])
         if struct.unpack_from('<2I',prefix)!=(photofull.MAGIC,1):
             raise ValueError('Compiled full-record source ownership differs')
     else:

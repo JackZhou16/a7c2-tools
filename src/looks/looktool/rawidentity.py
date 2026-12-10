@@ -1,7 +1,7 @@
 """Immutable host-side DCP versions for automatic Lightroom matching.
 
-The descriptor travels inside .a7look on the COMPUTER. It is not a RAW tag,
-not a firmware payload, and does not change the camera's six ISP markers.
+The source-DCP descriptor stays on the computer. Its version UUID is separate
+from the optional root short ID captured in photo metadata by the firmware.
 """
 import base64
 from datetime import datetime
@@ -123,6 +123,10 @@ def activated(documents,slots,event_id,since,settings_path=None):
     registry=rawprofiles.Registry(settings['registry']);published=[]
     if len(documents)!=len(slots):raise ValueError('Each changed slot needs its own source-DCP record')
     for slot,document in zip(slots,documents):
+        identity=document.get('id')if document else None
+        if identity is not None:identity=rawprofiles.normalize_look_id(identity)
+        if since is None and identity is None:
+            published.append(dict(slot=slot,status='look_id_missing'));continue
         value=document.get('raw_profile') if document else None
         if value:
             alias=materialize(value,root)
@@ -136,24 +140,25 @@ def activated(documents,slots,event_id,since,settings_path=None):
             # later replaces a same-named canonical Adobe profile externally.
             selected=alias
             selected_name=rawprofiles.dcp_info(selected)['profile']
-            entry=registry.bind(slot,selected,since,look=document.get('name'))
+            entry=registry.bind(slot,selected,since,look=document.get('name'),a7look_id=identity)
             data=registry.read()
             for row in data['entries']:
                 if row['id']==entry['id']:row['look_id']=value['id']
             rawprofiles.write_json(registry.path,data)
             plan=dict(action='profile',profile=selected_name,dcp=str(selected))
             installed=rawprofiles.install_profiles([plan],settings.get('adobe_profiles'))
-            published.append(dict(slot=slot,look_id=value['id'],profile=selected_name,installed=installed))
+            published.append(dict(slot=slot,look_id=value['id'],a7look_id=identity,profile=selected_name,installed=installed))
         else:
             # A diagnostic, native restored slot, or old file without its source
             # must not inherit a later DCP just because its slot marker matches.
             existing=registry.read()['entries']
-            stamp=rawprofiles.camera_time(since)
-            if not any(row['slot']==slot and rawprofiles.camera_time(row['since'])==stamp for row in existing):
-                registry.suspend(slot,since)
+            if since is not None:
+                stamp=rawprofiles.camera_time(since)
+                if not any(row['slot']==slot and row.get('since') and rawprofiles.camera_time(row['since'])==stamp for row in existing):
+                    registry.suspend(slot,since)
             published.append(dict(slot=slot,status='no_source_DCP'))
     result=dict(status='published',event_id=str(event_id),effective_camera_local_time=since,slots=published,
-        clock_basis='Computer local clock; camera clock must agree',RAW_embedded_version_id=False)
+        clock_basis='Captured A7Look ID; camera-local time only for legacy photos'if any(row.get('a7look_id')for row in published)else'Computer local clock; camera clock must agree',RAW_embedded_version_id=False)
     rawprofiles.write_json(receipt,result)
     return result
 

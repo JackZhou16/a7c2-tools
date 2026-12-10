@@ -34,10 +34,14 @@ def install(exiftool, *, root=None, modules=None, interval=5, copy_exiftool=True
         else:raise ValueError('Lightroom Classic requires Windows or macOS')
     plugin=Path(modules)/'A7LookAuto.lrplugin';plugin.mkdir(parents=True,exist_ok=True)
     for path in (source/'plugins/A7LookAuto.lrplugin').glob('*.lua'):shutil.copy2(path,plugin/path.name)
+    previous=root/'settings.json'
+    retained=json.loads(previous.read_text(encoding='utf-8'))if previous.is_file()else {}
     settings=dict(schema='a7c2-LR-auto-settings/1',library=str(root/'library'),registry=str(root/'registry'),
         adobe_profiles=str(rawprofiles.adobe_profile_directory()),python=sys.executable,
         exiftool=str(exiftool),worker=str(runtime/'raw_auto.py'),work_root=str(root/'jobs'),
         install_id=uuid.uuid4().hex,interval=interval,log=str(root/'plugin.log'),status=str(root/'plugin-status.txt'))
+    for key in ('library','registry','adobe_profiles'):
+        if key in retained:settings[key]=retained[key]
     rawprofiles.write_json(root/'settings.json',settings)
     rawprofiles.write_json(root/'plugin-settings.json',settings)
     fields=['return {']+[f'    {key} = {value if isinstance(value,int) else lua_string(value)},' for key,value in
@@ -91,7 +95,7 @@ def main(argv=None):
     elif args.command=='attach-source':
         if args.output.exists():raise ValueError('Choose a new output file')
         document=json.loads(args.look.read_text(encoding='utf-8-sig'))
-        if document.get('schema')!='a7c2-creative-look/1':raise ValueError('Expected an A7Look file')
+        if document.get('schema')not in ('a7c2-creative-look/1','a7c2-creative-look/2'):raise ValueError('Expected an A7Look file')
         document['raw_profile']=rawidentity.descriptor(args.dcp,document.get('name'))
         args.output.parent.mkdir(parents=True,exist_ok=True)
         with args.output.open('x',encoding='utf-8') as stream:json.dump(document,stream,ensure_ascii=False,indent=2)

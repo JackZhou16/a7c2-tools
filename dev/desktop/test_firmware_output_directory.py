@@ -80,6 +80,7 @@ def test_missing_environment_does_not_remove_previous_build(tmp_path,monkeypatch
     previous=tmp_path/'candidate.RESEARCH.DAT';previous.write_bytes(b'old result')
     def unavailable():raise ValueError('Windows 镜像工具缺失')
     monkeypatch.setattr(imageedit,'check_environment',unavailable)
+    monkeypatch.setattr(firmwarelocal,'source_header',lambda path:dict(version='2.01',custom_slots=6))
     with pytest.raises(ValueError,match='Windows 镜像工具缺失'):
         firmwarelocal.build(dict(workspace=str(tmp_path),sony_firmware='unused.DAT',custom_looks=False),tmp_path)
     assert previous.read_bytes()==b'old result'

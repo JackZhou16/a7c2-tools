@@ -1,5 +1,6 @@
 """Compile a scoped native resource/reference plan, without device access."""
 from pathlib import Path
+import json
 import struct
 
 PATHS=('/usr/share/app/image_00_32_IPSX.uxc',
@@ -8,12 +9,13 @@ MAGIC=b'A7PFL001'
 FORMAT='<8s6IqqQII'
 
 
-def build(banks,ap,folder,*,ap_windows):
+def build(banks,ap,folder,*,ap_windows,paths=PATHS):
     from looktool.nativebuild import compile_worker,ROOT
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
     lines=['struct PfWindow {u64 at;u32 size;const u8 *old,*value,*previous;};',
            'struct PfFile {const char *path;u64 before_size,after_size;const u8 *tail;u32 tail_size,count,retain_tail;const struct PfWindow *windows;};']
     plans=[*banks,dict(source_bytes=len(ap),target_bytes=len(ap),append_hex='',windows=ap_windows)]
+    if len(paths)!=len(plans):raise ValueError('Native frame worker file paths and plans differ')
     files=[]
     for number,plan in enumerate(plans):
         tail=bytes.fromhex(plan['append_hex'])
@@ -28,16 +30,16 @@ def build(banks,ap,folder,*,ap_windows):
                 lines.append(f'static const u8 {label}_{number}_{index}[]='+cbytes(data)+';')
             windows.append(f'{{{row["offset"]}UL,{len(before)},old_{number}_{index},value_{number}_{index},previous_{number}_{index}}}')
         lines.append(f'static const struct PfWindow windows_{number}[]='+'{'+(','.join(windows) or '{0,0,0,0,0}')+'};')
-        files.append('{"'+PATHS[number]+'",'+f'{plan["source_bytes"]}UL,{plan["target_bytes"]}UL,tail_{number},{len(tail)},{len(windows)},{int(number<2)},windows_{number}'+'}')
+        files.append('{'+json.dumps(paths[number])+','+f'{plan["source_bytes"]}UL,{plan["target_bytes"]}UL,tail_{number},{len(tail)},{len(windows)},{int(number<len(banks))},windows_{number}'+'}')
     lines.append('static const struct PfFile pf_files[]={'+','.join(files)+'};')
-    lines.append('static const u32 pf_count=3;')
+    lines.append(f'static const u32 pf_count={len(plans)};')
     header=folder/'portrait.private.h';header.write_text('\n'.join(lines),encoding='ascii')
     path=folder/'portrait.so'
     compile_worker(ROOT/'src/vertical/native/portrait_frames.c',header,path,fingerprints=False)
-    return dict(path=str(path),files=3,windows=sum(len(p['windows']) for p in plans))
+    return dict(path=str(path),files=len(plans),paths=list(paths),windows=sum(len(p['windows']) for p in plans))
 
 
-def decode(raw,mode):
+def decode(raw,mode,*,files=3):
     if len(raw)!=struct.calcsize(FORMAT):raise ValueError('Portrait frame report length differs')
     magic,version,actual,phase,file,window,completed,status,readonly,byte_count,writes,cow=struct.unpack(FORMAT,raw)
     if magic!=MAGIC or version!=1 or actual!=mode:raise ValueError('Portrait frame report header differs')
@@ -45,11 +47,11 @@ def decode(raw,mode):
                 status=status,readonly=readonly,bytes_written=byte_count,writes=writes,cow_ranges=cow)
     if mode==3 and phase in (1,2) and status==-11 and byte_count==writes==completed==0:
         return dict(result,cleanup_deferred=True,reload_required=True)
-    busy=(mode in (1,2,3) and phase==5 and completed==3 and status==readonly==-16)
+    busy=(mode in (1,2,3) and phase==5 and completed==files and status==readonly==-16)
     if status and not busy:
         raise ValueError('竖屏线框操作停止：文件 %d，步骤 %d，窗口 %d，错误 %d；已写 %d 字节。原生报告：%s'%(
             file,phase,window,status,byte_count,result))
-    if mode and (phase!=5 or completed!=3):raise ValueError('Portrait frame operation did not finish: '+str(result))
+    if mode and (phase!=5 or completed!=files):raise ValueError('Portrait frame operation did not finish: '+str(result))
     if busy:result['readonly_deferred_busy']=True
     return result
 

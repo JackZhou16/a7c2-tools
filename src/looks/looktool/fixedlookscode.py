@@ -54,7 +54,7 @@ def status_icons(mask):
     # This internal fragment uses x21, already saved by the enclosing native
     # function, so its original stack frame and unwind description stay valid.
     current=asm(['mov x21,x30',
-        'mov w0,#0x5e4','bl 0x1b6bb2c',
+        'mov w0,#0x1d8','bl 0x1b6bb2c',
         'sub w1,w0,#0x7f8','cmp w1,#5','b.hi absent',
         f'mov w0,#{mask}','lsr w0,w0,w1','tbz w0,#0,absent',
         'ldr w2,[x19,#0x50]','cmp w2,#0x5e4',

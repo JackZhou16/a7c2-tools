@@ -28,6 +28,7 @@ def look_payload(document):
     if color.get('edit_native')is not None:
         from looktool.editrecipe import wire_pack
         packet=b'A7F3LOOK'+table+wire_pack(color['edit_native'],validated=True)
+        if 'id' in color:packet+=lookfile.normalize_id(color['id']).encode('ascii').ljust(4,b'\0')
         if icon is not None:
             from .iconprotocol import pack
             packet=pack(packet,icon)
@@ -40,17 +41,19 @@ def look_payload(document):
         values += [n for row in basis['matrix_planes'] for n in photoformat.expand_matrix(row,(0,0,0))]
         values += [n for row in basis['chroma_planes'] for n in row]
     packet=table+bytes((stage is not None,))+struct.pack('<54h',*values)
+    if 'id' in color:packet+=lookfile.normalize_id(color['id']).encode('ascii').ljust(4,b'\0')
     if icon is not None:
         from .iconprotocol import pack
         packet=pack(packet,icon)
     return packet
 
 
-def prepare_look(source,name=None):
+def prepare_look(source,name=None,*,include_document=False):
     """Read the user's .a7look directly; packed bytes stay in memory."""
     from looktool import lookfile
     document=json.loads(Path(source).read_text(encoding='utf-8-sig'))
-    return name or document['name'],look_payload(document)
+    prepared=(name or document['name'],look_payload(document))
+    return (*prepared,document)if include_document else prepared
 
 
 def preflight(connection,*,look=False):
@@ -106,7 +109,7 @@ def compile_native(source,output,*,zig=None,include=None):
     return output
 
 
-def configuration(current):
+def configuration(current,*,sound_available=True):
     """Compile known target locations into the camera side, never the client."""
     from looktool import device_layout,nameworker,six,photobuild,photoio,photofull,fixedbank,fixedbankcode,fixedregion
     sys.path.insert(0,str(ROOT/'src/shutter_sound'))
@@ -135,7 +138,7 @@ def configuration(current):
             '{'+f'{at},{size},(const unsigned char[])'+cbytes(source[at:at+size])+'}' for at,size in windows)+'};'
     look_cp=[(0x20124,48)]
     if fixed:
-        code,patches,_=fixedbankcode.generate()
+        code,patches,_=fixedbankcode.consumer_windows()
         look_cp += [(at,len(raw))for at,raw in patches.items()]
         look_cp += [(fixedbank.ROOT_VA-fixedbankcode.BASE,8),(fixedbank.NATIVE_TABLE-fixedbankcode.BASE,1400),
                     (fixedregion.SOURCE_CODE_START,len(code)),(fixedregion.SOURCE_DATA_START,8)]
@@ -150,9 +153,9 @@ def configuration(current):
     custom_ap=[(at,len(after)) for at,_,after in targeted_sound.windows(ap) if at not in upgrades] if custom else sound_ap
     lines=[f'#define API_FULL_NATIVE {int(full_photo)}',f'#define API_FIXED_BANK {int(fixed)}',
         '#define API_MENU_ICONS 2',
-        f'static const unsigned slot_mask={mask},photo_available={int(photo)},sound_available=1,custom_audio_available={int(custom)};',
+        f'static const unsigned slot_mask={mask},photo_available={int(photo)},sound_available={int(bool(sound_available))},custom_audio_available={int(custom and sound_available)};',
         f'static const unsigned cp_file_size={len(cp)},ap_file_size={len(ap)};',
-        guards('look_cp_guards',cp,look_cp),guards('look_ap_guards',ap,[(0x35287f0,132)]),
+        guards('look_cp_guards',cp,look_cp),guards('look_ap_guards',ap,[(0x35287f0,76)]),
         guards('sound_cp_guards',cp,sound_cp),guards('sound_ap_guards',ap,sound_ap),
         guards('custom_ap_guards',ap,custom_ap),
         'struct sound_ap_edit {unsigned offset,size;const unsigned char *before,*after,*previous;};',
@@ -188,7 +191,7 @@ def configuration(current):
     return '\n'.join(lines)+'\n'
 
 
-def build(current,output,zig=None):
+def build(current,output,zig=None,*,sound_available=True):
     output=Path(output);output.mkdir(parents=True,exist_ok=True)
-    header=output/'camera.private.h';header.write_text(configuration(current),encoding='ascii',newline='\n')
+    header=output/'camera.private.h';header.write_text(configuration(current,sound_available=sound_available),encoding='ascii',newline='\n')
     return compile_native(ROOT/'src/camera_api/command.c',output/'a7c2-api',zig=zig,include=header)

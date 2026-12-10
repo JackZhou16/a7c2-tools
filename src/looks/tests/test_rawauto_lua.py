@@ -41,6 +41,14 @@ class PluginTests(unittest.TestCase):
         status=self.logic.apply(self.lua.globals().catalog,self.lua.globals().photo,'NC','id','NC',self.verify)
         self.assertEqual(status,'applied');self.assertEqual(self.lua.globals().calls,0)
 
+    def test_captured_short_id_is_saved_as_text_and_other_edits_survive(self):
+        for identity in ('NC','K400','5207','0001'):
+            self.lua.execute('settings.CameraProfile="Adobe Standard"')
+            status=self.logic.apply(self.lua.globals().catalog,self.lua.globals().photo,'NC source',identity,'Adobe Standard',self.verify)
+            self.assertEqual(status,'applied')
+            self.assertEqual(self.lua.globals().saved['lookId'],identity)
+            self.assertEqual(self.lua.globals().settings['Exposure2012'],1.25)
+
     def test_echoed_name_with_actual_adobe_fallback_is_not_success(self):
         self.lua.execute('settings.Look={Name="Original overlay"}; settings.CameraProfileDigest="original"')
         fallback=self.lua.eval('function(photo) return "Adobe Standard" end')

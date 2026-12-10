@@ -5,6 +5,7 @@ an unsupported native photo stage or fit a supplied look again.
 """
 import base64
 import json
+import re
 from pathlib import Path
 from . import native
 
@@ -14,7 +15,18 @@ TARGET = {'model': 'ILCE-7CM2', 'firmware': '2.01'}
 FORMAT = 'native-5x9x9-s7-planar'
 
 
+def normalize_id(value):
+    if not isinstance(value, str):
+        raise ValueError('A7Look id must be 1..4 ASCII letters/digits')
+    value = value.strip().upper()
+    if re.fullmatch(r'[A-Z0-9]{1,4}', value) is None:
+        raise ValueError('A7Look id must be 1..4 ASCII letters/digits')
+    return value
+
+
 def validate(document):
+    if 'id' in document:
+        normalize_id(document['id'])
     if document.get('schema') not in (SCHEMA, FULL_SCHEMA) or document.get('table_format') != FORMAT:
         raise ValueError('Unknown compiled creative-look format')
     if document.get('target') != TARGET or document.get('base') != 'ST':
@@ -53,6 +65,8 @@ def read(path):
     if not isinstance(document, dict):
         raise ValueError('Compiled look must contain a JSON object')
     validate(document)
+    if 'id' in document:
+        document['id'] = normalize_id(document['id'])
     return document
 
 
@@ -83,7 +97,7 @@ def _require_backend(document):
 
 
 def write(path, name, table, *, method, attribution, metrics=None, native_photo=None,
-          physical_validation=False, raw_profile=None,source_reference=None,menu_icon=None,edit_native=None):
+          physical_validation=False, raw_profile=None,source_reference=None,menu_icon=None,edit_native=None,id=None):
     document = {'schema': FULL_SCHEMA if edit_native is not None else SCHEMA, 'name': name, 'target': TARGET, 'base': 'ST',
                 'table_format': FORMAT, 'table_base64': base64.b64encode(table).decode('ascii'),
                 'method': method, 'attribution': attribution,
@@ -95,6 +109,7 @@ def write(path, name, table, *, method, attribution, metrics=None, native_photo=
     if source_reference is not None:document['source_reference']=source_reference
     if menu_icon is not None:document['menu_icon']=menu_icon
     if edit_native is not None:document['edit_native']=edit_native
+    if id is not None:document['id']=normalize_id(id)
     validate(document)
     content=json.dumps(document, ensure_ascii=False, allow_nan=False, indent=2)+'\n'
     # Never overwrite a previous fitted look implicitly.

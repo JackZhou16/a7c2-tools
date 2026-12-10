@@ -13,7 +13,8 @@ def setup_runtime():
     sys.path[:0] = [str(ROOT / 'src/looks'), str(ROOT / 'src/camera_runtime'),
                    str(ROOT / 'src/fl23/vendor')]
     os.environ['A7C2_VERBOSE_ERRORS'] = '1'
-    os.environ.setdefault('A7LOOK_AUTO_SETTINGS', str(data_root() / 'raw-profiles/settings.json'))
+    from .plugins import installed_settings
+    os.environ.setdefault('A7LOOK_AUTO_SETTINGS', str(installed_settings()or data_root()/'raw-profiles/settings.json'))
     if getattr(sys, 'frozen', False):
         os.environ['A7C2_DESKTOP_EXECUTABLE'] = sys.executable
 
@@ -85,8 +86,14 @@ def run(action, args, job):
     if action == 'connect':
         from looktool.devicesession import Camera
         with Camera() as camera:
-            return {'model': camera.identity['model'], 'service_connected': True,
-                    'firmware_programs_written': False}
+            result={'model': camera.identity['model'], 'service_connected': True,
+                    'firmware_programs_written': False,'available_slots':[]}
+            if camera.read('/usr/bin/a7c2-api',True):
+                from .usbapi import Connection
+                from .cameraapi import call
+                with Connection(Path(job)/'usb-api',zig=args.get('zig'),camera=camera) as channel:
+                    result['available_slots']=call(channel,'info').get('slots',[])
+            return result
     if action=='usb_stability':
         from .usbcheck import run as check_usb
         return check_usb(job)

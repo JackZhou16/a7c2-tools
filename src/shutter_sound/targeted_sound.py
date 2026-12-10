@@ -155,6 +155,15 @@ def configuration(csv,payload,selection,*,installed=False,reserved_names=(),init
     return audio,result,filename,rows
 
 
+def loader_plan(ap):
+    """Upgrade known loader windows from their actual installed state."""
+    edits=[]
+    for at,old,new in windows(ap):
+        actual=ap[at:at+len(old)]
+        if actual!=new:edits.append((at,actual,new))
+    return boot_sound.patch(ap,edits),edits
+
+
 def program_plan(ap,cp,selection,*,mechanical_rows=False):
     import candidate
     switches=candidate.switches(cp)
@@ -165,13 +174,7 @@ def program_plan(ap,cp,selection,*,mechanical_rows=False):
         at,old,new=candidate.VARIANT_WINDOW
         out[at:at+len(new)]=new
         changed['cpapp-b.bin']=bytes(out)
-    edits=[]
-    for at,old,new in windows(ap):
-        actual=ap[at:at+len(old)]
-        if actual!=new:edits.append((at,actual,new))
-    result=bytearray(ap)
-    for at,old,new in edits:result[at:at+len(old)]=new
-    changed['appFw.so']=bytes(result)
+    changed['appFw.so'],edits=loader_plan(ap)
     return changed,edits
 
 

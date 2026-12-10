@@ -93,9 +93,9 @@ The interface is in Simplified Chinese. Button names below are given in Chinese 
 | --- | --- |
 | **Installation guide** | Prepare drivers, generate firmware, install trust and write settings, then update from the SD card. macOS skips driver installation. |
 | **FL2 / FL3** | Choose whether to include these two Creative Looks when generating firmware. |
-| **Custom Creative Looks** | Writes `.a7look` files into custom slots 1–6 with your own names, or resets slots to ST. Slots you don't list stay unchanged. |
+| **Custom Creative Looks** | Choose 12 or 18 custom slots when generating firmware, with 12 selected by default. Turning off additional slots selects six. Import `.a7look` files with your own names, or reset selected slots to ST. The write page reads available slots from the installed camera API. |
 | **Look conversion** | Produces paired `.a7look` and `.dcp` files offline, without Lightroom. Packages include six icon-bearing A7Look files; get other looks and DCPs from Sony Imaging Cloud. |
-| **Lightroom plugin** | When you import RAW files, applies the DCP that matches the custom slot used for each shot. |
+| **Lightroom plugin** | Applies the DCP registered for the photo's captured look ID. Older photos without an ID retain dated-slot matching. |
 | **Shutter speaker sounds** | Independent mechanical/electronic on/off controls; custom audio can target mechanical only, electronic only or both. |
 | **Vertical Display** | Rotates shooting information and icons when the camera is held vertically. The full MENU does not rotate. |
 | **Restore factory functions** | Generate a recovery DAT from official firmware, prepare the upgrade version, then update manually from the SD card. |
@@ -241,7 +241,7 @@ On the app's **高级设置 (Advanced settings)** page, the **用 Zadig 手动�
 ### Step 2: Generate firmware
 
 1. In **生成固件 (Generate firmware)**, select the official **ILCE-7CM2 2.01 `BODYDATA.DAT`** obtained from Sony.
-2. Select FL2/FL3, looks, sound, Vertical Display and other desired features. Use the default six looks or your own `.a7look` files; sound can use the default material or your own audio.
+2. Select FL2/FL3, looks, sound, Vertical Display and other desired features. Choose 12 or 18 LUT slots, with 12 selected by default. Use the default six looks or your own `.a7look` files; sound can use the default material or your own audio.
 3. Choose the save folder; the SD card root is supported. A successful build produces `BODYDATA.DAT`. Existing build files with the same name are replaced; unrelated files stay untouched.
 4. Safely eject the SD card containing that file, put it in the camera, and continue with trust and settings below.
 
@@ -272,7 +272,9 @@ Choose whether to include FL2/FL3 in **生成固件 (Generate firmware)**, then 
 
 Select target slots, `.a7look` files and camera names on the looks page, then apply the changes. Unselected slots stay unchanged. Full icon-bearing A7Look /2 files are supported. After saving, follow the cold-reload instructions and check colors, names and icons.
 
-The converter produces A7Look and DCP from a DCP or CUBE. For CUBE files, select the actual input and output spaces, including supported Log spaces such as S-Log3 and V-Log; see [LUT formats and color spaces](docs/en/lut-formats.md). The Lightroom plugin matches registered DCPs by the shooting slot without changing RAW data.
+The optional `/2` `id` identifies the look captured in each photo. Custom photos with an ID show it as unframed playback text; Sony ST/FL and old photos without an ID retain their original display. Replacing a slot does not change IDs in older photos.
+
+The converter produces A7Look and DCP from a DCP or CUBE. For CUBE files, select the actual input and output spaces, including supported Log spaces such as S-Log3 and V-Log; see [LUT formats and color spaces](docs/en/lut-formats.md). The Lightroom plugin matches registered DCPs by captured look ID without changing RAW data; older photos without an ID use dated-slot history.
 
 ### Shutter speaker sounds
 

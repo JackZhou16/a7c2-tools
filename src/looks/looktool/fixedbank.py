@@ -11,12 +11,15 @@ SLOTS_OFFSET=0x2000
 SLOT_STRIDE=0x3100
 RECORD_OFFSET=0x500
 GRID_BYTES=1215
+# Four bytes in the slot-owned gap between the grid and native record.
+ID_OFFSET=0x4C0
 FIXED_RECORD=8976
 NATIVE_ROWS=50
 NATIVE_TABLE=0x1209480
 
 
-def build(native,basis,entries,mask):
+def build(native,basis,entries,mask,*,ids=None):
+    from .lookfile import normalize_id
     count=len(entries)
     if len(native)!=1400 or len(basis)!=BASIS_BYTES or not 1<=count<=MAX_LOOK_SLOTS:
         raise ValueError('Fixed look image dimensions differ')
@@ -25,6 +28,7 @@ def build(native,basis,entries,mask):
     total=SLOTS_OFFSET+count*SLOT_STRIDE
     if total>DATA_BYTES:raise ValueError('Fixed look image exceeds512KiB')
     out=bytearray(total)
+    if ids is not None and len(ids)!=count:raise ValueError('Fixed look IDs differ from slot count')
     struct.pack_into('<4I',out,0,total,count,mask,SLOT_STRIDE)
     out[GAMMA_OFFSET:GAMMA_OFFSET+1400]=native
     out[BASIS_OFFSET:BASIS_OFFSET+BASIS_BYTES]=basis
@@ -34,6 +38,8 @@ def build(native,basis,entries,mask):
         start=SLOTS_OFFSET+index*SLOT_STRIDE;rec=start+RECORD_OFFSET
         if rec+len(record)>start+SLOT_STRIDE:raise ValueError('Fixed look record overlaps its neighbor')
         out[start:start+GRID_BYTES]=grid;out[rec:rec+len(record)]=record
+        if ids is not None and ids[index] is not None:
+            out[start+ID_OFFSET:start+ID_OFFSET+4]=normalize_id(ids[index]).encode('ascii').ljust(4,b'\0')
         struct.pack_into('<4I',out,DIRECTORY_OFFSET+index*16,DATA_START+start,DATA_START+rec,len(record),kind)
         struct.pack_into('<2I',out,MODES_OFFSET+index*8,50+index*2,51+index*2)
         for column in range(14):
@@ -43,13 +49,14 @@ def build(native,basis,entries,mask):
 
 
 def parse(raw):
+    from .lookfile import normalize_id
     if len(raw)<SLOTS_OFFSET:raise ValueError('Fixed image is truncated')
     total,count,mask,stride=struct.unpack_from('<4I',raw)
     if stride!=SLOT_STRIDE or not 1<=count<=MAX_LOOK_SLOTS or mask>>count:
         raise ValueError('Fixed image slot layout differs')
     if total!=len(raw) or total!=SLOTS_OFFSET+count*SLOT_STRIDE or total>DATA_BYTES:
         raise ValueError('Fixed image extent differs')
-    entries=[]
+    entries=[];ids=[]
     for index in range(count):
         grid,record,size,kind=struct.unpack_from('<4I',raw,DIRECTORY_OFFSET+index*16)
         expected=SLOTS_OFFSET+index*SLOT_STRIDE
@@ -68,12 +75,14 @@ def parse(raw):
             if struct.unpack_from('<I',raw,GAMMA_OFFSET+1400+index*56+column*4)[0]!=record+912+column*576:
                 raise ValueError('Fixed curve pointer differs')
         entries.append((g,rec,kind))
+        identity=raw[expected+ID_OFFSET:expected+ID_OFFSET+4].rstrip(b'\0')
+        ids.append(normalize_id(identity.decode('ascii')) if identity else None)
     return dict(count=count,mask=mask,bytes=total,capacity=DATA_BYTES,
                 native=raw[GAMMA_OFFSET:GAMMA_OFFSET+1400],
-                basis=raw[BASIS_OFFSET:BASIS_OFFSET+BASIS_BYTES],entries=entries)
+                basis=raw[BASIS_OFFSET:BASIS_OFFSET+BASIS_BYTES],entries=entries,ids=ids)
 
 
-def from_cp(cp,*,mask=None):
+def from_cp(cp,*,mask=None,ids=None):
     """Relocate the original static records without an intermediate bank."""
     from . import six
     if len(cp)<0x11019f8 or struct.unpack_from('<2I',cp,0xa000)!=(0x33465041,1):
@@ -89,7 +98,7 @@ def from_cp(cp,*,mask=None):
         grid=six.TABLE_FILE+32+index*GRID_BYTES
         entries.append((cp[grid:grid+GRID_BYTES],cp[0xa000+at:0xa000+at+size],kind))
     native_at=NATIVE_TABLE-0x108000
-    return build(cp[native_at:native_at+1400],cp[0xa080:0xa780],entries,mask)
+    return build(cp[native_at:native_at+1400],cp[0xa080:0xa780],entries,mask,ids=ids)
 
 
 def from_documents(cp,basis,documents,*,mask):
@@ -102,16 +111,20 @@ def from_documents(cp,basis,documents,*,mask):
         kind,record=photofull.entry(cp,basis,(doc.get('edit_native')or doc.get('native_photo'))if doc else None)
         entries.append((grid,record,kind))
     native_at=NATIVE_TABLE-0x108000
-    return build(cp[native_at:native_at+1400],basis.pack(),entries,mask)
+    return build(cp[native_at:native_at+1400],basis.pack(),entries,mask,
+                 ids=[documents.get(slot,{}).get('id') for slot in range(1,7)])
 
 
-def replace(raw,replacements):
+def replace(raw,replacements,*,ids=None):
     old=parse(raw);entries=list(old['entries'])
     if any(type(slot)is not int or not 1<=slot<=old['count']for slot in replacements):
         raise ValueError('Selected fixed look slot is outside the image')
-    for slot,entry in replacements.items():entries[slot-1]=entry
+    identities=list(old['ids'])
+    for slot,entry in replacements.items():
+        entries[slot-1]=entry
+        identities[slot-1]=(ids or {}).get(slot)
     return build(old['native'],old['basis'],entries,
-                 old['mask']|sum(1<<(slot-1)for slot in replacements))
+                 old['mask']|sum(1<<(slot-1)for slot in replacements),ids=identities)
 
 
 def update_documents(cp,raw,documents):
@@ -121,7 +134,7 @@ def update_documents(cp,raw,documents):
         grid=lookfile.writer_document(document)
         kind,record=photofull.entry(cp,basis,document.get('edit_native')or document.get('native_photo'))
         updates[slot]=(grid,record,kind)
-    return replace(raw,updates)
+    return replace(raw,updates,ids={slot:doc.get('id') for slot,doc in documents.items()})
 
 
 def extract_cp(cp):
@@ -137,6 +150,92 @@ def extract_cp(cp):
     native_at=NATIVE_TABLE-0x108000
     if info['native']!=cp[native_at:native_at+1400]:raise ValueError('Fixed CP original native rows differ')
     return raw
+
+
+def startup_copies(cp):
+    """Read the original ARM BOOT copy calls and their immediate operands."""
+    from .fixedregion import SOURCE_CODE_START,BOOT_STUB_FILE
+    from capstone import Cs,CS_ARCH_ARM,CS_MODE_ARM
+    engine=Cs(CS_ARCH_ARM,CS_MODE_ARM);engine.detail=True
+    operands={};result=[]
+    for instruction in engine.disasm(cp[BOOT_STUB_FILE:SOURCE_CODE_START],0x108000+BOOT_STUB_FILE):
+        mnemonic=instruction.mnemonic
+        if mnemonic.startswith(('movw','movt')):
+            reg=instruction.reg_name(instruction.operands[0].reg)
+            if reg not in ('r0','r1','r2'):continue
+            kind=mnemonic[:4];condition=mnemonic[4:];key=(reg,condition)
+            value=instruction.operands[1].imm
+            if kind=='movw':operands[key]=dict(value=value,low=instruction.address-0x108000,high=None,reg=reg,condition=condition)
+            elif key in operands:
+                operands[key].update(value=(operands[key]['value']&65535)|(value<<16),high=instruction.address-0x108000)
+        elif mnemonic=='bl'and instruction.operands[0].imm==0x108a04:
+            fields=[operands.get((reg,''))for reg in ('r0','r1','r2')]
+            if any(field is None or field['high']is None for field in fields):
+                raise ValueError('Fixed BOOT copy has non-immediate arguments')
+            result.append(dict(call=instruction.address-0x108000,destination=fields[0]['value'],
+                source=fields[1]['value']-0x108000,bytes=fields[2]['value'],
+                source_words=dict(fields[1]),length_words=dict(fields[2]),
+                NOR_words=dict(operands[('r1','ne')])if('r1','ne')in operands else None))
+            operands={}
+    return result
+
+
+def provision_cp(cp,raw):
+    """Provision colors and preserve the native state sources following them."""
+    from .fixedregion import SOURCE_DATA_START,NOR_FILE_BASE
+    from keystone import Ks,KS_ARCH_ARM,KS_MODE_ARM
+    old=extract_cp(cp);a=parse(old);b=parse(raw);copies=startup_copies(cp)
+    if a['native']!=b['native'] or a['basis']!=b['basis']:
+        raise ValueError('Fixed source native rows or basis differ')
+    data=[row for row in copies if row['destination']==DATA_START]
+    if len(data)!=1 or(data[0]['source'],data[0]['bytes'])!=(SOURCE_DATA_START,len(old)):
+        raise ValueError('Original fixed-data BOOT copy differs')
+    auxiliary=[row for row in copies if row['destination']!=DATA_START and
+               SOURCE_DATA_START<=row['source']<len(cp)]
+    for row in auxiliary:
+        if row['source']<SOURCE_DATA_START+len(old)or row['source']+row['bytes']>len(cp):
+            raise ValueError('Native state source overlaps the current color image')
+        if row['NOR_words']and row['NOR_words']['value']!=NOR_FILE_BASE+row['source']:
+            raise ValueError('Native state NOR source differs')
+    cursor=(SOURCE_DATA_START+len(raw)+15)&~15
+    placements=[]
+    for row in sorted(auxiliary,key=lambda row:row['source']):
+        placements.append((row,cursor,cp[row['source']:row['source']+row['bytes']]))
+        cursor=(cursor+row['bytes']+15)&~15
+    if cursor>len(cp):raise ValueError('Colors and native state exceed their declared source tail')
+    # Source ownership is the fixed-region reservation plus these named BOOT
+    # copies. Retain unknown occupants rather than treating them as padding.
+    for pos in range(SOURCE_DATA_START+len(old),cursor):
+        if cp[pos]and not any(row['source']<=pos<row['source']+row['bytes']for row in auxiliary):
+            raise ValueError('Another fixed-source occupant would be overwritten')
+    assembler=Ks(KS_ARCH_ARM,KS_MODE_ARM);target=bytearray(cp);edits=[]
+    def words(field,value):
+        before=cp[field['low']:field['low']+4]+cp[field['high']:field['high']+4]
+        for name,half in [('low',value&65535),('high',value>>16)]:
+            mnemonic=('movw'if name=='low'else'movt')+field['condition']
+            at=field[name];payload=bytes(assembler.asm(f'{mnemonic} {field["reg"]},#{half}',addr=0x108000+at)[0])
+            edits.append(dict(offset=at,before_hex=cp[at:at+4].hex(),after_hex=payload.hex()))
+            target[at:at+4]=payload
+        return before
+    before=words(data[0]['length_words'],len(raw))
+    target[SOURCE_DATA_START:SOURCE_DATA_START+len(raw)]=raw
+    moved=[]
+    for row,source,payload in placements:
+        target[source:source+len(payload)]=payload
+        words(row['source_words'],0x108000+source)
+        if row['NOR_words']:words(row['NOR_words'],NOR_FILE_BASE+source)
+        moved.append(dict(destination=row['destination'],old_source=row['source'],source=source,
+                          bytes=len(payload),source_bytes_preserved=True))
+    result=bytes(target)
+    if extract_cp(result)!=raw:raise ValueError('Provisioned fixed source differs')
+    for row,source,payload in placements:
+        if result[source:source+len(payload)]!=payload:raise ValueError('Native state source changed')
+    return result,dict(data_copy_length_offset=data[0]['length_words']['low'],
+        old_bytes=len(old),new_bytes=len(raw),old_slots=a['count'],new_slots=b['count'],
+        data_destination=DATA_START,original_copy_calls_and_order_preserved=True,
+        code_copy_unchanged=True,state_destinations_and_lengths_unchanged=True,
+        relocated_state_copies=moved,source_used_bytes=cursor-SOURCE_DATA_START,
+        BOOT_word_edits=edits,before_length_hex=before.hex(),camera_io=False)
 
 
 def replace_cp(cp,raw):
@@ -160,7 +259,7 @@ def state(cp,baseline=None):
                 fixed_slot_mask=info['mask'],stages=stages,bank=bank)
 
 
-def update_tables(cp,replacements,stages=None,baseline=None):
+def update_tables(cp,replacements,stages=None,baseline=None,*,ids=None):
     from . import photofull,native
     current=state(cp,baseline);updates={}
     for slot,grid in replacements.items():
@@ -168,7 +267,7 @@ def update_tables(cp,replacements,stages=None,baseline=None):
         native.decode(grid)
         kind,record=photofull.entry(cp,current['bank'],(stages or{}).get(slot))
         updates[slot]=(grid,record,kind)
-    return replace_cp(cp,replace(extract_cp(cp),updates))
+    return replace_cp(cp,replace(extract_cp(cp),updates,ids=ids))
 
 
 def refresh_native(cp):
@@ -177,6 +276,6 @@ def refresh_native(cp):
     total=struct.unpack_from('<I',cp,SOURCE_DATA_START)[0]
     raw=cp[SOURCE_DATA_START:SOURCE_DATA_START+total];old=parse(raw)
     at=NATIVE_TABLE-0x108000
-    image=build(cp[at:at+1400],old['basis'],old['entries'],old['mask'])
+    image=build(cp[at:at+1400],old['basis'],old['entries'],old['mask'],ids=old['ids'])
     out=bytearray(cp);out[SOURCE_DATA_START:SOURCE_DATA_START+len(image)]=image
     extract_cp(bytes(out));return bytes(out)

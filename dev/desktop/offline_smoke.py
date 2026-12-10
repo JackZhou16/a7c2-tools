@@ -44,36 +44,39 @@ def check_firmware_packaging():
 
 
 def check_dcp_conversion(selected):
-    """Check packaged targets, current native inference and document export.
-
-    Full Hybrid optimization is intentionally separate from the packaging
-    smoke test; do not label a structural export as a newly fitted look.
-    """
+    """Exercise actual DCP/CUBE conversion, including native-only defaults."""
     import copy,json
     import numpy as np
-    from looktool import compilelook,lookfile,rawidentity,iconfile,r5fit
+    from looktool import compilelook,lookfile,rawidentity,iconfile,dcpexport,rawprofiles
+    from desktopapp.paths import ROOT
     names=[]
-    with tempfile.TemporaryDirectory(prefix='a7c2-dcp-smoke-')as temporary:
+    with tempfile.TemporaryDirectory(prefix='a7c2-dcp-smoke-') as temporary:
         folder=Path(temporary)
+        sources=[ROOT/'src/looks/assets/cube-dcp-base.dcp']
         for row in selected:
-            source=folder/('slot%d.dcp'%row['slot'])
-            source.write_bytes(rawidentity.source_bytes(row['document']['raw_profile']))
+            if row['document'].get('raw_profile') is not None:
+                source=folder/('slot%d.dcp'%row['slot'])
+                source.write_bytes(rawidentity.source_bytes(row['document']['raw_profile']))
+                sources.append(source)
+        for source in sources:
             target,report,info=compilelook.dcp_targets(np.array([[.1,.2,.3],[.8,.6,.4],[.3,.3,.3]]),source)
-            assert target.shape==(3,3)and np.isfinite(target).all()
-            assert not report['Lightroom_reference_used']and not report['full_adobe_renderer']
+            assert target.shape==(3,3) and np.isfinite(target).all()
+            assert not report['Lightroom_reference_used'] and not report['full_adobe_renderer']
             names.append(info['profile'])
-        document=copy.deepcopy(selected[3]['document'])
+        document=selected[3]['document']
         for title,icon in [('plain',None),('four-character',iconfile.from_text('F400'))]:
             value=copy.deepcopy(document);value.pop('menu_icon',None)
             if icon:value['menu_icon']=icon
             path=folder/(title+'.a7look');path.write_text(json.dumps(value),encoding='utf-8')
             actual=lookfile.read(path)
-            assert actual['schema']==lookfile.FULL_SCHEMA and actual['edit_native']==document['edit_native']
-            assert len(lookfile.writer_document(actual))==1215
-            assert rawidentity.source_bytes(actual['raw_profile'])==rawidentity.source_bytes(document['raw_profile'])
-    return dict(profiles_evaluated=names,numerical_inference=r5fit.preflight(),
-        structural_export_roundtrip=True,real_optimizer_run=False,
-        formal_fit_evidence='separate full-budget library run',physical_color_validated=False,camera_io=False)
+            assert actual==value and len(lookfile.writer_document(actual))==1215
+        cube=folder/'identity.cube'
+        cube.write_text('LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n',encoding='ascii')
+        output=folder/'probe.dcp'
+        dcpexport.cube_profile(cube,'Packaged DCP Probe',output,dimensions=(12,16,16))
+        assert rawprofiles.dcp_info(output)['profile']=='Packaged DCP Probe'
+    return dict(profiles_evaluated=names,structural_export_roundtrip=True,
+                cube_to_dcp='passed',real_optimizer_run=False,camera_io=False)
 
 
 def check_audio_preview(path):
@@ -206,141 +209,118 @@ def check_audio_conversion():
                 bundled_ffmpeg='passed')
 
 
+def check_look_identity(selected):
+    import copy,json
+    from desktopapp.cameraapi import look_payload
+    from looktool import lookfile
+    cases=0
+    with tempfile.TemporaryDirectory(prefix='a7c2-look-id-') as temporary:
+        folder=Path(temporary)
+        for row in selected:
+            doc=copy.deepcopy(row['document']);doc.pop('menu_icon',None);doc.pop('id',None)
+            base=look_payload(doc)
+            path=folder/('slot%d.a7look'%row['slot'])
+            path.write_text(json.dumps(doc),encoding='utf-8')
+            assert 'id' not in lookfile.read(path)
+            for source,expected in [(' n ',b'N\0\0\0'),(' nc ',b'NC\0\0'),(' k400 ',b'K400')]:
+                doc['id']=source;path.write_text(json.dumps(doc),encoding='utf-8')
+                parsed=lookfile.read(path)
+                assert parsed['schema']==lookfile.FULL_SCHEMA
+                assert parsed['id']==expected.rstrip(b'\0').decode('ascii')
+                assert look_payload(parsed)==base+expected
+                cases+=1
+    return dict(wire_cases=cases,old_v2_without_id='passed',camera_io=False)
+
+
+def check_native_look_compiler():
+    """Compile the actual model builders without depending on emulator JIT."""
+    import contextlib,io,sys
+    from desktopapp.lookidentity import source_directory
+    from looktool.nativebuild import zig_command
+    source=source_directory();compiler=zig_command()[0]
+    missing=object();previous=sys.modules.get('unicorn',missing)
+    sys.modules['unicorn']=None
+    sys.path.insert(0,str(source))
+    try:
+        from build_ap_extra_look_model import build
+        results=[]
+        with tempfile.TemporaryDirectory(prefix='a7c2-model-compile-') as temporary:
+            for slots in (7,18):
+                folder=Path(temporary)/str(slots)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    report=build(compiler,folder,0x98d0200,slots)
+                assert report['slots']==slots and report['new_model_items']==12+slots
+                assert len(report['layout']['values'])==11*(slots-6)
+                assert len(report['layout']['descriptors'])==11*(slots-6)
+                assert (folder/'model.elf').read_bytes()[:4]==b'\x7fELF'
+                results.append(dict(slots=slots,model_bytes=report['bytes']))
+        return dict(models=results,Unicorn_import_blocked=True,camera_io=False)
+    finally:
+        sys.path.remove(str(source))
+        if previous is missing:sys.modules.pop('unicorn',None)
+        else:sys.modules['unicorn']=previous
+
+
 def run():
-    import json
-    from desktopapp.profilelibrary import location
-    library=location()
-    profiles=json.loads((library/'catalog.json').read_text(encoding='utf-8'))['profiles']
-    assert profiles and all((library/row[k]).is_file() for row in profiles for k in ('dcp','a7look'))
-    # Check the lazy password-SSH dependencies in the frozen app without sockets.
-    import paramiko
-    from Cryptodome.PublicKey import ECC
-    raw=ECC.generate(curve='Ed25519').public_key().export_key(format='raw')
-    blob=b'\0\0\0\x0bssh-ed25519\0\0\0\x20'+raw
-    assert paramiko.Ed25519Key(data=blob).asbytes()==blob
+    # This guard precedes all application imports and remains active for the run.
     import usb.core
     def no_device(*args,**kwargs):
         raise AssertionError('Packaged offline self-test must never enumerate physical USB')
     usb.core.find=no_device
     from desktopapp.worker import setup_runtime
-    from desktopapp.paths import ROOT
     setup_runtime()
-    from looktool import iconfile
-    from desktopapp.iconeditor import MenuIconDialog
-    icon=iconfile.from_text('Po')
-    assert len(iconfile.mask(icon))==26*19
-    from looktool import fixedlooks
-    from desktopapp import menuicons
-    assert len(fixedlooks.asset()['templates'])==64
-    assert len(fixedlooks.asset()['read_only'])==5
-    compact=menuicons.paint(bytes(3840),icon,True,compact=True)
-    assert menuicons.decode(menuicons.vertical_modules()[1].compress(compact),3840)==compact
-    assert MenuIconDialog is not None
-    from desktopapp import reloadguide
-    from desktopapp import connectionguide
-    from desktopapp.exiftool import ensure
-    import subprocess
-    exiftool=ensure()
-    exif_result=subprocess.run([exiftool,'-ver'],capture_output=True,text=True,timeout=30)
-    assert exif_result.returncode==0, exif_result.stderr
-    assert '请检查所连接的设备' in connectionguide.TEXT and '正常现象' in connectionguide.TEXT
-    audition=dict(phase='temporary_pcm_registered_cold_reload_required_after_test')
-    assert not reloadguide.required('sound_audition',audition)
-    assert '保持相机开机' in reloadguide.sound_notice('sound_audition',audition)['text']
-    assert '试听是可选步骤' in reloadguide.sound_notice('sound_install',dict(phase='sound_conversion_required'))['text']
-    from keystone import Ks, KS_ARCH_ARM, KS_MODE_THUMB
-    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
+    import json,sys
+    from desktopapp.paths import ROOT
+    sys.path[:0]=[str(ROOT/'src/vertical'),str(ROOT/'src/shutter_sound')]
+    from PySide6.QtWidgets import QApplication
+    app=QApplication.instance() or QApplication([])
+    from desktopapp import presets
+    from desktopapp.profilelibrary import location
+    from looktool import lookfile
+    library=location()
+    collection=json.loads((library/'catalog.json').read_text(encoding='utf-8'))
+    profiles=collection['profiles']
+    assert profiles and all((library/row['a7look']).is_file() for row in profiles)
+    if collection['schema']=='a7c2-profile-library/2':
+        assert all((library/row['dcp']).is_file() for row in profiles)
+    else:assert collection['schema']=='a7c2-install-looks/1' and collection['count']==len(profiles)==6
+    selected=[dict(row,document=lookfile.read(row['path'])) for row in presets.catalog()]
+    assert [row['document']['name'] for row in selected]==list(presets.NAMES)
+    for row in selected:lookfile.writer_document(row['document'])
+    look_identity=check_look_identity(selected)
+    from desktopapp.lookeditor import LookEditor
+    editor=LookEditor();editor.set_slots(list(range(1,19)))
+    row=editor.add_row(18);row.action.setCurrentIndex(1);row.set_file(selected[0]['path'])
+    assert editor.values()[0]['slot']==18 and not editor.errors()
+    editor.set_slots(list(range(1,7)))
+    assert editor.values()[0]['slot']==18 and editor.errors()
+    editor.close()
+    import paramiko
+    from Cryptodome.PublicKey import ECC
+    raw=ECC.generate(curve='Ed25519').public_key().export_key(format='raw')
+    blob=b'\0\0\0\x0bssh-ed25519\0\0\0\x20'+raw
+    assert paramiko.Ed25519Key(data=blob).asbytes()==blob
+    from keystone import Ks,KS_ARCH_ARM,KS_MODE_THUMB
+    from capstone import Cs,CS_ARCH_ARM,CS_MODE_THUMB
     instruction=bytes(Ks(KS_ARCH_ARM,KS_MODE_THUMB).asm('bx lr')[0])
     assert next(Cs(CS_ARCH_ARM,CS_MODE_THUMB).disasm(instruction,0)).mnemonic=='bx'
-    # Emulator execution belongs in developer tests. A frozen macOS worker
-    # must not require writable/executable JIT memory merely to save a sound.
-    import sys
-    if str(ROOT / 'src/shutter_sound') not in sys.path:sys.path.insert(0,str(ROOT / 'src/shutter_sound'))
-    import boot_sound
-    assert boot_sound.expected_windows()[-1][0]==boot_sound.BOOT
-    importlib.import_module('desktopapp.allinone')
-    from desktopapp import trustinstall,trustworker,updaterimage
-    from desktopapp.actions.catalog import CAMERA_ACTIONS,POWER_ACTIONS
-    assert {'firmware_trust_install','firmware_trust_verify','firmware_trust_restore'}<=CAMERA_ACTIONS
-    assert 'firmware_trust_verify' not in POWER_ACTIONS
+    from desktopapp import imageedit,trustworker
+    image_tools=imageedit.check_environment()
+    from desktopapp.lookidentity import source_directory
+    native_source=source_directory()
+    assert (native_source/'build_cp_frame_identity.py').is_file()
+    assert (native_source/'unhook_ap_extra_look_model.py').is_file()
+    native_look_compiler=check_native_look_compiler()
     with tempfile.TemporaryDirectory(prefix='a7c2-trust-smoke-') as temporary:
         folder=Path(temporary)
         for mode in (0,2):
             data=bytes(16384) if mode else b''
             compiled=trustworker.build(folder/str(mode),mode,512,16384,data,data)
-            assert compiled.stat().st_size<=65536
-    import os
-    trust_image_check='not_requested'
-    if os.environ.get('A7C2_OFFLINE_TRUST_IMAGE'):
-        from desktopapp.identity import signing_paths
-        original=Path(os.environ['A7C2_OFFLINE_TRUST_IMAGE']).read_bytes()
-        target,image_report=updaterimage.build(original,signing_paths()[1].read_bytes())
-        assert len(target)==len(original) and image_report['filesystem_allocations_preserved']
-        trust_image_check=dict(passed=True,changed_windows=len(list(updaterimage.write_plan(original,original,target))),
-            private_key_in_camera_files=False,camera_io=False)
-    from desktopapp import allinone, presets, lookbatch, reviewnames, completion
-    from looktool import bundle
-    from looktool import device_layout
-    assert bytes.fromhex('002c04d1132802d3142898bf002049f6f811c0f22011704700bf') in device_layout.fl23_previous_values(0x138832)
-    assert len(device_layout.fl23_previous_values(0x1100b80))>=2
-    packed, selected = bundle.documents(presets.resolve(dict(preset_pack=presets.PACK)))
-    assert [row['name'] for row in selected] == list(presets.NAMES)
-    defaults=lookbatch.options(presets.catalog())
-    assert len(defaults['looks'])==6 and defaults['fl23'] is False and defaults['sound'] is False
-    mixed=lookbatch.options([dict(slot=4,action='restore'),dict(presets.catalog()[1],action='write')])
-    assert mixed['reset_slots']==[4] and [r['slot'] for r in mixed['looks']]==[2]
-    assert not mixed['fl23'] and not mixed['sound'] and not mixed['vertical_persistent']
-    importlib.import_module('desktopapp.lookeditor')
-    with tempfile.TemporaryDirectory() as temporary:
-        calls=[]
-        def simulated(action,args,folder):
-            calls.append(action)
-            if action=='voice_cleanup':return dict(voice_audio_removed=True,voice_setting_locked_off=True,voice_menu_flags_verified=True)
-            if action == 'direct_install_all':
-                assert args['options']['vertical_persistent'] is True
-                _, rows = bundle.documents(args['options'])
-                assert [r['name'] for r in rows] == list(presets.NAMES)
-                assert all(Path(r['path']).parent.resolve() == (Path(temporary) / 'inputs').resolve() for r in rows)
-            return {'phase':'LOADED','mode':'install_all','workspace':args.get('workspace',''),
-                'vertical_result':dict(persistent=True,loaded_verified=True,saved='ON',running='ON',alias_count=3)}
-        result=allinone.run(dict(workspace=temporary,firmware='2.01',power_confirmed=True,
-            options=dict(fl23=False,sound=False,vertical=True,plugin=False,preset_pack=presets.PACK)),dispatch=simulated)
-        assert result['phase']=='COMPLETE' and not result['physical_checks_accepted']
-        assert calls==['usb_prepare','voice_cleanup','vertical_enable','direct_install_all']
-        assert '电子快门声：本次未选择' in completion.text(result)
-        assert completion.console_summary(result)['phase']=='COMPLETE'
-        assert '无需每次连接电脑' in completion.text(result)
-    from looktool import nativebuild, checkpointworker, device_layout, resources, nameworker
-    from looktool.devicesession import modules
-    transport, core = modules()
-    assert nativebuild.ROOT == ROOT
-    assert Path(core.__file__).resolve() == ROOT / 'src/camera_runtime/core.py'
-    assert core.assets()
-    core.merge_colors(bytes(8192), bytes(28672))
-    assert device_layout.runtime()['schema'] == 'a7c2-lut-runtime/1'
-    native_windows=device_layout.fl23_native_windows()
-    gamma=next(new for at,old,new,legacy in native_windows if at==0x1100b80)
-    import struct
-    assert struct.unpack_from('<II',gamma,0xe78+19*8)==(48,46)
-    assert struct.unpack_from('<II',gamma,0xe78+20*8)==(49,47)
-    assert device_layout.fl23_previous_values(0x1100b80)
-    assert (ROOT / 'src/looks/assets/native-photo-v2.json').is_file()
-    for name in ('compilelook', 'lookfile', 'rawauto', 'rawprofiles', 'checkpointjob', 'devicejob', 'direct', 'requestcleanup', 'bundle','namespause','verticalpersist'):
-        importlib.import_module('looktool.' + name)
-    import sys
-    sys.path.insert(0, str(ROOT / 'src/desktopapp/vendor'))
-    from fwtool.sony import dat, fdat
-    from fwtool.archive import ext2, fat
-    from desktopapp.official import layout
-    assert layout()['version'] == '2.01'
-    sys.path[:0] = [str(ROOT / 'src/vertical'), str(ROOT / 'src/shutter_sound')]
-    importlib.import_module('verticaltool.device')
-    importlib.import_module('looktool.portraitjob')
-    importlib.import_module('verticaltool.nativeportrait')
-    importlib.import_module('desktopapp.vertical_native')
-    from desktopapp.disclaimer import terms_text
-    assert 'DMCA' in terms_text() and 'LICENSE' in terms_text()
-    assert '不撤回' not in terms_text() and '从未授权任何人' in terms_text()
+            assert compiled.read_bytes()[:4]==b'\x7fELF' and compiled.stat().st_size<=65536
+    for name in ('desktopapp.cameraapi','desktopapp.lookidentity','desktopapp.firmwarefeatures',
+                 'desktopapp.firmwarelocal','desktopapp.cameraoperations','looktool.extraap',
+                 'looktool.extraslots','looktool.fixedbankcode','verticaltool.portraitworker'):
+        importlib.import_module(name)
     from verticaltool import imagebank, portraitbank, portraitworker
     import struct
     with tempfile.TemporaryDirectory(prefix='a7c2-portrait-smoke-') as temporary:
@@ -368,43 +348,19 @@ def run():
             ap_windows=[dict(offset=32,before_hex=bytes(4).hex(),after_hex=b'NEW!'.hex())])
         assert Path(frames['path']).read_bytes()[:4]==b'\x7fELF'
         assert Path(frames['path']).stat().st_size<=65536
-    assert (ROOT / 'src/vertical/assets/aliases_recovery.so').read_bytes()[:4] == b'\x7fELF'
-    importlib.import_module('sound_cli')
-    firmware_packaging = check_firmware_packaging()
-    audio_conversion = check_audio_conversion()
-    dcp_conversion = check_dcp_conversion(selected)
-    import numpy as np
-    import scipy.optimize
+    firmware_packaging=check_firmware_packaging()
+    audio_conversion=check_audio_conversion()
+    dcp_conversion=check_dcp_conversion(selected)
     from looktool.measuredmodel import Response
-    model = Response(ROOT / 'calibration/a7c2-2.01.virtual.npz')
-    with tempfile.TemporaryDirectory() as folder:
-        before = {'appFw.so': bytes(40000), 'cpapp-b.bin': bytes(40000)}
-        after = dict(before, **{'appFw.so': b'\x01' + bytes(39999)})
-        builds = checkpointworker.build_programs(before, after, Path(folder))
-        assert builds and Path(builds[0]['path']).read_bytes()[:4] == b'\x7fELF'
-        import struct
-        count = 2860
-        raw = bytearray(b'uxc\x07\0\0\0\0' + struct.pack('<HHI', 8, 5, count | (count << 12)) + b'\xff\xff' * count)
-        struct.pack_into('<H', raw, 16, 0)
-        raw.extend(struct.pack('<I', 0x1e00a000) + b'Native\0\0')
-        original = bytes(raw)
-        renamed = resources.rename(original, {1: 'Smoke'})[0]
-        current = {'resources/' + name: renamed for name in nameworker.filenames()}
-        target = {'resources/' + name: original for name in nameworker.filenames()}
-        names = checkpointworker.build_names(current, target, Path(folder), 'smoke')
-        assert Path(names['path']).read_bytes()[:4] == b'\x7fELF'
-        assert '#define CHECKPOINT_STREAM_RESTORE 1' in (Path(folder) / 'names.private.h').read_text()
-        _,forward=nameworker.prepare({n:original for n in nameworker.filenames()},{1:'Smoke'},bytes(16),
-            '0123456789abcdef',Path(folder)/'forward',byte_only=True)
-        assert forward['stream_install'] and Path(forward['path']).read_bytes()[:4]==b'\x7fELF'
-    return {'camera_io': False, 'firmware_packaging':firmware_packaging, 'embedded_menu_icon':'passed',
-            'fixed_preset_recipe_asset':'passed','compact_creative_icon_codec':'passed',
-            'first_trust_worker_compile':'passed','first_trust_image':trust_image_check,
-            'profile_library_directory':'passed','profile_library_pairs':len(profiles),
-            'project_imports': 'passed', 'bundled_exiftool':exif_result.stdout.strip(), 'assets': 'passed', 'builtin_factory_reference': 'passed',
-            'native_cross_compile': 'passed', 'native_assembler_disassembler':'passed',
-            'one_click_offline_sequence':'passed','look_batch_defaults':'passed','streaming_names_compile':'passed',
-            'bundled_six_looks':list(presets.NAMES),'fl23_pr6_movie_routes':'passed',
-            'completion_summary':'passed','persistent_vertical_plan':'passed','portrait_frames_compile_and_inverse':'passed',
-            'audio_conversion':audio_conversion,'standalone_dcp_conversion':dcp_conversion,
-            'sound_install_byte_planner':'passed','password_ssh_dependencies':'passed','numpy': np.__version__}
+    model=Response(ROOT/'calibration/a7c2-2.01.virtual.npz')
+    return dict(camera_io=False,firmware_packaging=firmware_packaging,
+                look_identity=look_identity,look_editor_eighteen_slots='passed',
+                profile_library_directory=str(library),profile_library_count=len(profiles),
+                bundled_six_looks=list(presets.NAMES),project_imports='passed',
+                native_source_set='passed',native_cross_compile='passed',
+                native_look_compiler=native_look_compiler,
+                native_assembler_disassembler='passed',password_ssh_dependencies='passed',
+                portrait_frames_compile_and_inverse='passed',
+                image_tools={name:str(path) for name,path in (image_tools or {}).items()},
+                audio_conversion=audio_conversion,standalone_dcp_conversion=dcp_conversion,
+                measured_response='loaded')

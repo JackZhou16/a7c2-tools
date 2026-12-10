@@ -6,16 +6,16 @@ import shutil
 from . import lookfile, nativebuild, resources
 
 
-def documents(options, destination=None, *, allow_menu_icons=False):
+def documents(options, destination=None, *, allow_menu_icons=False,custom_slots=6):
     options = copy.deepcopy(options)
     resets=options.get('reset_slots',[])
-    if not isinstance(resets,list) or any(type(s) is not int or s not in range(1,7) for s in resets) or len(set(resets))!=len(resets):
-        raise ValueError('Choose distinct reset slots 1..6')
+    if not isinstance(resets,list) or any(type(s) is not int or s not in range(1,custom_slots+1) for s in resets) or len(set(resets))!=len(resets):
+        raise ValueError('Choose distinct reset slots 1..'+str(custom_slots))
     selected, seen = [], set(resets)
     for row in options.get('looks', []):
         slot = row.get('slot')
-        if type(slot) is not int or slot not in range(1, 7) or slot in seen:
-            raise ValueError('Choose distinct custom slots 1..6')
+        if type(slot) is not int or slot not in range(1,custom_slots+1) or slot in seen:
+            raise ValueError('Choose distinct custom slots 1..'+str(custom_slots))
         seen.add(slot)
         path = Path(row['path']).resolve()
         doc = lookfile.read(path)

@@ -10,4 +10,7 @@ def location():
         if (external/'catalog.json').is_file():return external
         if (bundled/'catalog.json').is_file():return bundled
         return external
+    if (bundled/'catalog.json').is_file():return bundled
+    native=ROOT/'desktop-assets/presets/default-six-v1'
+    if (native/'catalog.json').is_file():return native
     return bundled

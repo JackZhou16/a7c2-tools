@@ -351,6 +351,8 @@ def run(action,args,job):
             result=dict(phase='SSH_VERIFIED',workspace=str(output),camera_io=True,persistent_startup=False,
                         wifi_trigger=True,
                         source_boot_id=lines[3],firmware_written=False)
+            info=connection.execute("if test -x /usr/bin/a7c2-api; then /usr/bin/a7c2-api info; else printf '{\"slots\":[]}\\n'; fi")
+            result['available_slots']=json.loads(info.decode('utf-8')).get('slots',[])
         elif action=='ssh_apply_update':result=apply(output,connection)
         else:result=verify_reload(output,connection)
     else:raise ValueError('Unknown SSH resource action: '+action)

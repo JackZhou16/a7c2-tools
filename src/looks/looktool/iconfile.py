@@ -77,6 +77,11 @@ def from_text(text,*,font=None):
     return from_mask(canvas.resize(SIZE,Image.Resampling.LANCZOS).tobytes(),label=text)
 
 
+def for_document(document):
+    """Use explicit artwork, then the captured identity, then the native ST glyph."""
+    return document.get('menu_icon') or from_text(document.get('id') or 'ST')
+
+
 def reject_device_import(document):
     if document.get('menu_icon') is not None:
         raise ValueError('此调用路径尚未支持菜单图标（USB 直接导入未接入）；请使用已更新的机内图标 API 或在生成固件时内嵌，未开始连接相机')

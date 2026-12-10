@@ -101,7 +101,10 @@ def structural_ap(ap):
     if fixedlooks.present(ap):
         fixed=fixedlooks.inspect(ap)
         if fixed['snapshot_base_normalized']:
-            return {'kind':base+'-lut','mask':fixed['mask'],'label_ids':labels,'fixed_snapshot_normalized':True}
+            count=fixed.get('custom_slots',6)
+            return {'kind':base+'-lut','mask':fixed['mask']|fixed.get('extra_mask',0),
+                    'label_ids':list(range(0x0200ab2c,0x0200ab2c+count)),
+                    'fixed_snapshot_normalized':True,'custom_slots':count}
     if template in asset['ap_templates']:
         mask=asset['ap_templates'].index(template)
         from . import fixedlooks
@@ -124,7 +127,8 @@ def structural(ap,cp):
     from . import photoio,fixedbankcode
     if fixedbankcode.present(cp):
         photo=fixedbankcode.inspect(cp)
-        if identity['mask']!=photo['mask']&63:raise ValueError('Fixed source and AP masks differ')
+        if len(identity['label_ids'])!=photo['count']:raise ValueError('Fixed source and AP slot counts differ')
+        if identity['mask']!=photo['mask']:raise ValueError('Fixed source and AP masks differ')
         uploadgate.validate(cp)
         return dict(identity,layout='cp-fixed-v1',native_photo=photo)
     photo=photoio.inspect(cp)
@@ -138,7 +142,7 @@ def structural(ap,cp):
 def tables(cp):
     """Read native-grid payloads, without comparing source table digests."""
     from . import fixedbankcode,fixedbank
-    if fixedbankcode.present(cp):return [e[0]for e in fixedbank.parse(fixedbank.extract_cp(cp))['entries'][:6]]
+    if fixedbankcode.present(cp):return [e[0]for e in fixedbank.parse(fixedbank.extract_cp(cp))['entries']]
     if len(cp)<six.TABLE_FILE+32+6*six.TABLE_BYTES or struct.unpack_from('<2I',cp,six.TABLE_FILE)!=(six.MAGIC,six.VERSION):
         raise ValueError('Custom table header/size differs')
     return [cp[six.TABLE_FILE+32+i*six.TABLE_BYTES:six.TABLE_FILE+32+(i+1)*six.TABLE_BYTES] for i in range(6)]
@@ -162,7 +166,8 @@ def same_selected_programs(expected,actual,slot):
             a=fixedbank.parse(fixedbank.extract_cp(before));b=fixedbank.parse(fixedbank.extract_cp(current))
             if a['count']!=b['count']or a['mask']!=b['mask']:return False
             entries=[b['entries'][i]if i==slot-1 else a['entries'][i]for i in range(b['count'])]
-            normalized=fixedbank.build(b['native'],b['basis'],entries,b['mask'])
+            ids=[b['ids'][i] if i==slot-1 else a['ids'][i] for i in range(b['count'])]
+            normalized=fixedbank.build(b['native'],b['basis'],entries,b['mask'],ids=ids)
             return fixedbank.replace_cp(current,normalized)==before
         except (ValueError,struct.error):return False
     try:
@@ -230,7 +235,7 @@ def identify(ap,cp):
     return dict(a,layout='full7-v4' if a['kind']=='legacy-six' else 'standalone-v1',AP=firmware.sha(ap),CP=c,
         physical_first_install_tested=False if a['kind']!='legacy-six' else None)
 
-def replace(ap,cp,replacements,*,hash_checks=True,native_photo=None,native_bank=None,transitions=True):
+def replace(ap,cp,replacements,*,hash_checks=True,native_photo=None,native_bank=None,transitions=True,look_ids=None):
     from . import fixedbankcode
     if fixedbankcode.present(cp):
         from . import fixedbank
@@ -238,7 +243,7 @@ def replace(ap,cp,replacements,*,hash_checks=True,native_photo=None,native_bank=
         if transitions:raise ValueError('Fixed-source desktop updates use byte-only planning')
         if any(type(s)is not int or not 1<=s<=6 or not identity['mask']&(1<<(s-1))for s in replacements):
             raise ValueError('This slot is not enabled in the fixed firmware; regenerate firmware')
-        result=fixedbank.update_tables(cp,replacements,native_photo,native_bank)
+        result=fixedbank.update_tables(cp,replacements,native_photo,native_bank,ids=look_ids)
         structural(ap,result)
         return None,None,{'appFw.so':ap,'cpapp-b.bin':result}
     identify_current=identify if hash_checks else structural

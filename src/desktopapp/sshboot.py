@@ -41,51 +41,77 @@ def build_wifi_receiver(output,zig=None):
 def patch_startup(original):
     """Dispatch vendor boot first; run SSH separately without waiting for it."""
     marker=b'    /usr/bin/bootin.elf &\n'
-    if original is None or original.count(marker)!=1 or b'wifi-ssh' in original:
+    addition=b'    /usr/lib/a7c2-tools/ssh/wifi-ssh </dev/null >/dev/null 2>&1 &\n'
+    if original is None or original.count(marker)!=1:
         raise ValueError('Original C2 startup seam differs')
     from .startup import patch_log_hook
     original=patch_log_hook(original)
-    addition=b'    /usr/lib/a7c2-tools/ssh/wifi-ssh </dev/null >/dev/null 2>&1 &\n'
+    if b'wifi-ssh' in original:
+        if original.count(b'wifi-ssh')==1 and marker+addition in original:return original
+        raise ValueError('Existing C2 Wi-Fi SSH startup seam differs')
     return original.replace(marker,marker+addition,1)
 
 
-def prepare_boot(args,output,rootfs,current=None):
+def installed_credentials(usr):
+    """Retain the existing SSH identity when rebuilding its containing image."""
+    if usr is None:return {}
+    from .firmwarelocal import tools
+    _,_,ext2,_=tools()
+    names={'/lib/a7c2-tools/ssh/'+name:name for name in ('hostkey','authorized_keys','password.hash')}
+    found={}
+    with Path(usr).open('rb') as image:
+        for entry in ext2.readExt2(image):
+            if entry.path in names:found[names[entry.path]]=entry.contents.read()
+            if len(found)==len(names):break
+    return found
+
+
+def prepare_boot(args,output,rootfs,current=None,*,usr=None):
     from Cryptodome.PublicKey import ECC
     from .firmwarelocal import tools
     module=engine();public=module.public_key(Path(args['client_key']).read_bytes()) if args.get('client_key') else b''
     assets=Path(args.get('artifacts') or ROOT/'desktop-assets/ssh')
     module.executable(assets/'dropbear')
     output=Path(output);output.mkdir(parents=True,exist_ok=False)
-    key=ECC.generate(curve='Ed25519');raw_public=key.public_key().export_key(format='raw')
-    hostkey=b'\0\0\0\x0bssh-ed25519\0\0\0\x40'+key.seed+raw_public
+    existing=installed_credentials(usr)
+    hostkey=existing.get('hostkey')
+    if hostkey:
+        if len(hostkey)!=83 or not hostkey.startswith(b'\0\0\0\x0bssh-ed25519\0\0\0\x40'):
+            raise ValueError('Existing SSH host key format differs')
+        raw_public=hostkey[-32:]
+    else:
+        key=ECC.generate(curve='Ed25519');raw_public=key.public_key().export_key(format='raw')
+        hostkey=b'\0\0\0\x0bssh-ed25519\0\0\0\x40'+key.seed+raw_public
+    if not args.get('client_key'):public=existing.get('authorized_keys',public)
+    password=existing.get('password.hash',(assets/'password.hash').read_bytes())
     rows={}
     for name,raw,mode in (('dropbear',(assets/'dropbear').read_bytes(),0o755),('hostkey',hostkey,0o600),
-                          ('authorized_keys',public,0o600),('password.hash',(assets/'password.hash').read_bytes(),0o600),
+                          ('authorized_keys',public,0o600),('password.hash',password,0o600),
                           ('boot.sh',BOOT.encode('ascii'),0o755)):
         path=output/name;path.write_bytes(raw)
         rows['/lib/a7c2-tools/ssh/'+name]=dict(source=str(path),mode=mode)
     receiver=build_wifi_receiver(output/'wifi-ssh',args.get('zig'))
     rows['/lib/a7c2-tools/ssh/wifi-ssh']=dict(source=str(receiver),mode=0o755)
     if current is not None:
-        rows.update(prepare_api(current,output/'api',args.get('zig')))
+        rows.update(prepare_api(current,output/'api',args.get('zig'),sound_available=bool(args.get('sound',True))))
     _,_,ext2,_=tools();original=None
     with Path(rootfs).open('rb') as image:
         for entry in ext2.readExt2(image):
             if entry.path=='/sbin/init2':original=entry.contents.read();break
-    script=output/'init2';script.write_bytes(patch_startup(original))
+    script=output/'init2';patched=patch_startup(original);script.write_bytes(patched)
     host_blob=b'\0\0\0\x0bssh-ed25519\0\0\0\x20'+raw_public
     write_json(output/'host-public.json',dict(algorithm='ssh-ed25519',public_key=base64.b64encode(host_blob).decode(),
         port=2222,authentication='password',persistent_startup=False,wifi_trigger=True,
         startup_dispatch='background_after_vendor_boot',startup_wait=False,physical_boot_verified=False))
     (output/'dropbear-LICENSE.txt').write_bytes((assets/'dropbear-LICENSE.txt').read_bytes())
-    return dict(usr=rows,rootfs={'/sbin/init2':dict(source=str(script),mode=0o755)})
+    return dict(usr=rows,rootfs={}if patched==original else{'/sbin/init2':dict(source=str(script),mode=0o755)})
 
 
-def prepare_api(current,output,zig=None):
+def prepare_api(current,output,zig=None,*,sound_available=True):
     """Install the local command independently of SSH listener/key setup."""
     from .cameraapi import build
     output=Path(output);output.mkdir(parents=True,exist_ok=True)
-    binary=build(current,output,zig)
+    binary=build(current,output,zig,sound_available=sound_available)
     entry=output/'a7c2-api.sh'
     entry.write_text('#!/bin/busybox sh\nexec /usr/lib/a7c2-tools/ssh/a7c2-api "$@"\n',encoding='ascii',newline='\n')
     return {'/lib/a7c2-tools/ssh/a7c2-api':dict(source=str(binary),mode=0o755),

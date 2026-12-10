@@ -7,6 +7,7 @@
 #define X_SLOTS 0x2000U
 #define X_STRIDE 0x3100U
 #define X_RECORD 0x500U
+#define X_ID 0x4c0U
 static unsigned char *fixed_before,*fixed_after;
 static struct stat fixed_source;
 /* Keep the VFAT inode referenced throughout preparation and publication. */
@@ -44,7 +45,7 @@ static int fixed_read(int fd,unsigned char **data){
     *data=malloc(FIXED_BYTES);if(!*data)return bad("memory");
     return transfer(fd,*data,FIXED_BYTES,FIXED_SOURCE,0)||fixed_validate(fd,*data)?-1:0;
 }
-static int fixed_prepare(int slot,const unsigned char *data,size_t input_size){
+static int fixed_prepare(int slot,const unsigned char *data,size_t input_size,const unsigned char id[4]){
     char p[640];path(p,sizeof p,"/cp/cpapp-b.bin");int fd=open(p,O_RDONLY|O_NOFOLLOW),result=-1;
     unsigned char *entry=NULL;unsigned kind=0,length=0;
     if(fd<0)return bad("cp-open");
@@ -57,6 +58,7 @@ static int fixed_prepare(int slot,const unsigned char *data,size_t input_size){
     if(length>X_STRIDE-X_RECORD){bad("fixed-record-space");goto done;}
     memset(fixed_after+at,0,X_STRIDE);
     memcpy(fixed_after+at,full_frame(data,input_size)?data+8:data,1215);
+    memcpy(fixed_after+at+X_ID,id,4);
     memcpy(fixed_after+rec,entry,length);
     put32(fixed_after+X_DIRECTORY+((unsigned)slot-1)*16+8,length);
     put32(fixed_after+X_DIRECTORY+((unsigned)slot-1)*16+12,kind);

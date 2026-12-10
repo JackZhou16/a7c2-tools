@@ -12,6 +12,7 @@ PACK = 'default-six-v1'
 from looktool.looklabels import defaults
 NAMES = tuple(row['name'] for row in defaults())
 MENU_ICON_LABELS = tuple(row['icon_text'] for row in defaults())
+DEFAULT_IDS = ('NC','CC','NN','AS','RP','RN')
 SUMMARY = ' · '.join('%d %s' % (slot,label) for slot,label in enumerate(MENU_ICON_LABELS,1))
 
 
@@ -26,6 +27,7 @@ def refresh_assets(root=None):
         document=lookfile.read(path)
         if looklabels.full_name(document['name'])!=row['name']:
             raise ValueError('Built-in slot identity differs: '+str(path))
+        document['id']=DEFAULT_IDS[slot-1]
         plain=looklabels.relabel(document,include_icon=False)
         menu=looklabels.relabel(document,include_icon=True)
         for target,value in [(path,plain),(folder/'MenuIcons'/path.name,menu)]:

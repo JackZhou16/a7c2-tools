@@ -1,11 +1,12 @@
-"""RAW slot -> dated source-DCP registry -> mergeable XMP, without USB.
+"""Captured look ID -> source DCP, with dated slots for older photos.
 
-Only the project's explicit 249..254 markers identify custom slots. A slot
-number alone cannot identify a look after that slot has been replaced.
+Captured text IDs identify looks independently of slots and camera dates.
+Only the project's explicit 237..254 markers identify legacy custom slots.
 """
 from datetime import datetime
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -59,7 +60,15 @@ def camera_time(value, subseconds=None):
 def slot_number(marker):
     try:number=int(marker)
     except (ValueError,TypeError):return None
-    return number-248 if 249<=number<=254 else None
+    if 249<=number<=254:return number-248
+    return 255-number if 237<=number<=248 else None
+
+
+def normalize_look_id(value):
+    if not isinstance(value,str):raise ValueError('A7Look id must be 1..4 ASCII letters/digits')
+    value=value.strip().upper()
+    if re.fullmatch(r'[A-Z0-9]{1,4}',value)is None:raise ValueError('A7Look id must be 1..4 ASCII letters/digits')
+    return value
 
 
 def write_json(path,value):
@@ -80,44 +89,87 @@ class Registry:
         if data.get('schema')!=SCHEMA:raise ValueError('Unknown RAW profile registry')
         return data
 
-    def bind(self,slot,dcp,since,until=None,look=None):
-        if slot not in range(1,7):raise ValueError('Custom slot must be1..6')
-        beginning=camera_time(since);ending=camera_time(until) if until else None
-        if ending and ending<=beginning:raise ValueError('Until must follow since')
+    def bind(self,slot,dcp,since=None,until=None,look=None,*,a7look_id=None):
+        identity=normalize_look_id(a7look_id)if a7look_id is not None else None
+        if slot is not None and slot not in range(1,19):raise ValueError('Custom slot must be1..18')
+        beginning=camera_time(since)if since is not None else None
+        ending=camera_time(until) if until else None
+        if identity is None and (slot is None or beginning is None):raise ValueError('Legacy bindings need a slot and capture time')
+        if ending and (beginning is None or ending<=beginning):raise ValueError('Until must follow since')
         info=dcp_info(dcp);data=self.read();raw=Path(dcp).read_bytes();retained=None
+        def associate(entry):
+            if identity is not None:
+                data.setdefault('look_ids',{})[identity]=entry['id']
+                write_json(self.path,data)
+            return entry
         for entry in data['entries']:
             if entry.get('profile')==info['profile'] and entry.get('dcp'):
                 if (self.root/entry['dcp']).read_bytes()!=raw:
                     raise ValueError('Different DCP versions share this profile name; give them distinct DCP profile names before registering')
                 retained=Path(entry['dcp'])
-            if entry['slot']==slot and camera_time(entry['since'])==beginning:
-                if entry.get('profile')==info['profile'] and entry.get('until')==(ending.isoformat() if ending else None):return entry
+            if beginning is None and identity is not None and entry['id']==data.get('look_ids',{}).get(identity) and entry.get('profile')==info['profile']:
+                return associate(entry)
+            if beginning is not None and entry['slot']==slot and entry.get('since') and camera_time(entry['since'])==beginning:
+                if entry.get('profile')==info['profile'] and entry.get('until')==(ending.isoformat() if ending else None):return associate(entry)
                 raise ValueError('This slot already has a different binding at the same camera time')
         event=uuid.uuid4().hex[:12];stored=retained or Path('profiles')/(event+'.dcp')
         (self.root/'profiles').mkdir(parents=True,exist_ok=True)
         if retained is None:shutil.copyfile(dcp,self.root/stored)
-        row=dict(id=event,slot=slot,since=beginning.isoformat(),until=ending.isoformat() if ending else None,
+        row=dict(id=event,slot=slot,since=beginning.isoformat()if beginning else None,until=ending.isoformat() if ending else None,
             state='profile',profile=info['profile'],dcp=stored.as_posix(),source_filename=Path(dcp).name,
             look_name=look,copyright=info['copyright'])
-        data['entries'].append(row);data['entries'].sort(key=lambda e:(e['slot'],e['since']))
+        data['entries'].append(row);data['entries'].sort(key=lambda e:(e['slot']or 0,e['since']or ''))
+        if identity is not None:data.setdefault('look_ids',{})[identity]=event
         write_json(self.path,data)
         return row
 
     def suspend(self,slot,since,reason='Temporary measurement parameters'):
-        if slot not in range(1,7):raise ValueError('Custom slot must be1..6')
+        if slot not in range(1,19):raise ValueError('Custom slot must be1..18')
         beginning=camera_time(since);data=self.read()
-        if any(e['slot']==slot and camera_time(e['since'])==beginning for e in data['entries']):
+        if any(e['slot']==slot and e.get('since') and camera_time(e['since'])==beginning for e in data['entries']):
             raise ValueError('A binding already exists at that camera time')
         data['entries'].append(dict(id=uuid.uuid4().hex[:12],slot=slot,since=beginning.isoformat(),
             until=None,state='suspended',reason=reason))
         self.root.mkdir(parents=True,exist_ok=True);write_json(self.path,data)
 
     def match(self,slot,shot):
-        candidates=[row for row in self.read()['entries'] if row['slot']==slot and camera_time(row['since'])<=shot]
+        candidates=[row for row in self.read()['entries'] if row['slot']==slot and row.get('since') and camera_time(row['since'])<=shot]
         if not candidates:return None
         row=max(candidates,key=lambda e:camera_time(e['since']))
         if row.get('state')!='profile' or (row.get('until') and shot>=camera_time(row['until'])):return None
         return row
+
+    def match_id(self,identity):
+        data=self.read();event=data.get('look_ids',{}).get(normalize_look_id(identity))
+        return next((row for row in data['entries']if row['id']==event and row.get('state')=='profile'),None)
+
+
+def captured_metadata(item):
+    """Select B020 by its tag number, apart from encrypted CreativeStyle."""
+    row={'SourceFile':item['SourceFile']};text=None;sr2=None;mode=None
+    for key,field in item.items():
+        name=key.rsplit(':',1)[-1];group=key.split(':',1)[0]
+        structured=isinstance(field,dict)and 'val'in field
+        value=field['val']if structured else field
+        tag=field.get('id')if structured else None
+        try:tag=int(tag,0)if isinstance(tag,str)and tag.lower().startswith('0x')else int(tag)
+        except (TypeError,ValueError):tag=None
+        if name in ('Model','DateTimeOriginal','SubSecTimeOriginal'):
+            if name not in row or group in ('IFD0','ExifIFD'):row[name]=value
+        if name=='CreativeStyle':
+            if tag==0xb020:text=value
+            elif tag==0x37 or not structured:row['CreativeStyle']=value
+        if name=='ColorMode':
+            if tag==0xb029:
+                try:mode=int(value)
+                except (ValueError,TypeError):pass
+            elif group=='SR2DataIFD'and tag==0x7770:sr2=value
+    value=text if text is not None else sr2
+    if isinstance(value,str):
+        value=value.rstrip('\0')
+        if re.fullmatch(r'[A-Z0-9]{1,4}',value)and (value not in ('BW','FL','IN','SH','VV2','FL2','FL3')or mode==0):
+            row['a7look_id']=value
+    return row
 
 
 def metadata(files,exiftool):
@@ -133,12 +185,13 @@ def metadata(files,exiftool):
             raise ValueError('ExifTool input paths cannot contain CR, LF or NUL characters')
         paths.append(path)
     if not paths:return []
-    command=[str(exiftool),'-j','-n','-charset','filename=UTF8','-Model','-DateTimeOriginal',
-             '-SubSecTimeOriginal','-Sony:CreativeStyle','-@','-']
+    command=[str(exiftool),'-j','-n','-D','-G1:4','-a','-api','structformat=jsonq',
+             '-charset','filename=UTF8','-Model','-DateTimeOriginal',
+             '-SubSecTimeOriginal','-CreativeStyle','-ColorMode','-@','-']
     result=subprocess.run(command,input='\n'.join(paths)+'\n',stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE,encoding='utf-8',errors='replace')
     if result.returncode:raise RuntimeError('ExifTool could not read RAW metadata: '+result.stderr.strip())
-    return json.loads(result.stdout)
+    return [captured_metadata(item)for item in json.loads(result.stdout)]
 
 
 def plan(files,registry,exiftool):
@@ -147,6 +200,12 @@ def plan(files,registry,exiftool):
         path=Path(item['SourceFile']);marker=item.get('CreativeStyle');slot=slot_number(marker)
         row=dict(file=str(path.resolve()),marker=marker,slot=slot)
         if item.get('Model')!='ILCE-7CM2':row.update(action='skip',reason='different_camera')
+        elif item.get('a7look_id'):
+            identity=item['a7look_id'];entry=registry.match_id(identity)
+            row.update(a7look_id=identity,look_id=identity)
+            if entry is None:row.update(action='skip',reason='look_id_not_registered')
+            else:row.update(action='profile',profile=entry['profile'],binding_id=entry['id'],
+                            dcp=str((registry.root/entry['dcp']).resolve()))
         elif slot is None:row.update(action='native',reason='native_style_unchanged')
         elif not item.get('DateTimeOriginal'):row.update(action='skip',reason='capture_time_missing')
         else:

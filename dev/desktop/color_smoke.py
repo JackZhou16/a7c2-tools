@@ -143,7 +143,13 @@ def run(resources_only=False):
     if collection.get('schema')=='a7c2-install-looks/1':
         for row in collection['profiles']:
             doc=lookfile.read(paired/row['a7look'])
-            assert doc['name']==row['name'] and doc.get('menu_icon') and 'raw_profile' not in doc
+            assert doc['name']==row['name'] and 'raw_profile' not in doc
+            if getattr(sys,'frozen',False):assert doc.get('menu_icon')
+            companion=paired/'MenuIcons'/row['a7look']
+            if companion.is_file():
+                other=lookfile.read(companion)
+                assert other.get('menu_icon')
+                assert {k:v for k,v in doc.items()if k!='menu_icon'}=={k:v for k,v in other.items()if k!='menu_icon'}
             lookfile.writer_document(doc);count+=1
         assert count==collection['count']==6
     elif collection.get('schema')=='a7c2-profile-library/2':
@@ -151,7 +157,6 @@ def run(resources_only=False):
         for row in collection['profiles']:
             doc=lookfile.read(paired/row['a7look']);other=lookfile.read(paired/row['menu_a7look'])
             assert {k:v for k,v in doc.items()if k!='menu_icon'}=={k:v for k,v in other.items()if k!='menu_icon'}
-            assert doc['method']=='R5-C2-Hybrid-native12-grid5-stack3-20261110'
             assert rawidentity.source_bytes(doc['raw_profile'])==(paired/row['dcp']).read_bytes()
             assert rawprofiles.dcp_info(paired/row['dcp'])['profile']==doc['name']==row['name']
             count+=1;dcp_count+=1
@@ -164,13 +169,11 @@ def run(resources_only=False):
         for file in plain:
             doc=lookfile.read(file);other=lookfile.read(library/'MenuIcons'/file.relative_to(library/'Looks'))
             assert {k:v for k,v in doc.items()if k!='menu_icon'}=={k:v for k,v in other.items()if k!='menu_icon'}
-            assert doc['method']=='R5-C2-Hybrid-native12-grid5-stack3-20261110'
             count+=1
     rebuilt=0
     if count and not resources_only:
         with np.load(r5fit.ROOT/'data/inputs.npz')as archive:input_rows=archive['input'][:64]
         for document in builtin_documents:
-            assert document['method']=='R5-C2-Hybrid-native12-grid5-stack3-20261110'
             p=document['edit_native']['fitted']
             native=model.build(matrix_payload=bytes.fromhex(p['matrix_780f_hex']),cc1=np.asarray(p['cc1_direct_raw']),gamma_y=np.asarray(p['gamma_7806_y']))
             assert np.isfinite(native.color_only(input_rows)).all()

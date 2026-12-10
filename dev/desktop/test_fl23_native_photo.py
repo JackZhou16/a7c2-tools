@@ -111,7 +111,8 @@ def test_native_fl23_and_custom_base_fl23_use_the_same_ap_mode(looks_first):
     current,records,installed,working,_=looks_first
     standalone,wanted,_=direct.plan(current,records,'fl23_enable')
     combined,_,_=direct.plan(installed,working,'fl23_enable')
-    assert wanted[0]=={0x02cf1287:b'\x0a',0x02cf1289:b'\x0b'}
+    assert wanted[0]=={0x02cf1287:b'\x0a',0x02cf1289:b'\x0b',
+                      0x02cf12a8:struct.pack('<I',1),0x02cf1352:struct.pack('<I',1)}
     for target in (standalone,combined):
         ap=target['appFw.so']
         cpu=Uc(UC_ARCH_ARM64,UC_MODE_ARM)

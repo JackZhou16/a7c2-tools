@@ -204,14 +204,34 @@ def present(cp):
              cp[SOURCE_CODE_START:SOURCE_CODE_START+8]==READER_ENTRY))
 
 
+def consumer_windows(*,profile_change_notification=True):
+    """Only instructions used by look consumers; retired padding may hold pre-capture.
+
+    generate() also initializes the surrounding retired window when composing
+    a fresh image. That padding is not part of a per-slot writer's contract.
+    """
+    code,patches,info=generate(profile_change_notification=profile_change_notification)
+    windows={at:raw for at,raw in patches.items() if at not in (START-BASE,CHECKER-BASE)}
+    for row in info['veneers'].values():
+        address,size=row['address'],row['bytes']
+        origin=START if START<=address<END else CHECKER
+        windows[address-BASE]=patches[origin-BASE][address-origin:address-origin+size]
+    return code,windows,info
+
+
 def inspect(cp):
     from .fixedlayout import DATA_START
     from .fixedregion import SOURCE_CODE_START,SOURCE_DATA_START
     # Existing installed fixed-layout firmware remains usable by API writers.
     # Only the recognized original clear or the new notification path is valid.
+    image=bank.extract_cp(cp);parsed=bank.parse(image)
+    extra=None
+    if parsed['count']!=6:
+        from .extraslots import canonical
+        cp,extra=canonical(cp)
     at=PROFILE_CHANGE_HOOK-BASE
     notification=cp[at:at+len(PROFILE_CHANGE_ORIGINAL)]!=PROFILE_CHANGE_ORIGINAL
-    code,patches,info=generate(profile_change_notification=notification)
+    code,patches,info=consumer_windows(profile_change_notification=notification)
     for at,raw in patches.items():
         if cp[at:at+len(raw)]!=raw:
             raise ValueError('Fixed look consumer differs at '+hex(at))
@@ -219,8 +239,9 @@ def inspect(cp):
         raise ValueError('Fixed look base/size differs')
     if cp[SOURCE_CODE_START:SOURCE_CODE_START+len(code)]!=code:
         raise ValueError('Fixed look code source differs')
-    image=bank.extract_cp(cp);parsed=bank.parse(image)
     return dict(revision='cp-fixed-v1',fixed=True,count=parsed['count'],mask=parsed['mask'],
                 source_offset=SOURCE_DATA_START,image_bytes=len(image),
                 base=DATA_START,size=DATA_BYTES,code_bytes=info['code_bytes'],
-                profile_change_notification=notification)
+                profile_change_notification=notification,
+                extra_consumers=extra is not None,
+                program_copy_bytes=extra['code_copy_bytes']if extra else None)

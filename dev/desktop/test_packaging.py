@@ -6,10 +6,35 @@ from unittest.mock import patch
 import zipfile
 import pytest
 import sys
+import json
+import shutil
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'dev/desktop'))
 import profilepack
+
+
+def test_native_mac_profiles_are_found_without_the_retired_paired_library(tmp_path,monkeypatch):
+    from desktopapp import profilelibrary
+    monkeypatch.setattr(profilelibrary,'ROOT',tmp_path)
+    monkeypatch.setattr(sys,'platform','darwin')
+    native=tmp_path/'desktop-assets/presets/default-six-v1';native.mkdir(parents=True)
+    (native/'catalog.json').write_text('{}')
+    assert profilelibrary.location()==native
+    paired=tmp_path/'desktop-assets/profile-library-v1';paired.mkdir()
+    (paired/'catalog.json').write_text('{}')
+    assert profilelibrary.location()==paired
+
+
+def test_windows_external_profiles_keep_priority(tmp_path,monkeypatch):
+    from desktopapp import profilelibrary
+    monkeypatch.setattr(profilelibrary,'ROOT',tmp_path/'internal')
+    monkeypatch.setattr(sys,'frozen',True,raising=False)
+    monkeypatch.setattr(sys,'platform','win32')
+    monkeypatch.setattr(sys,'executable',str(tmp_path/'A7C2Tools.exe'))
+    native=tmp_path/'Profiles';native.mkdir()
+    (native/'catalog.json').write_text('{}')
+    assert profilelibrary.location()==native
 
 
 def library_fixture(root):
@@ -36,6 +61,66 @@ def module(name):
 
 assets=module('prepare_assets')
 build=module('build')
+
+
+@pytest.mark.parametrize('repository',['a7c2-tools','a7c2-fl23-research'])
+def test_existing_build_asset_download_supports_both_project_repositories(repository,monkeypatch):
+    monkeypatch.setenv('GH_TOKEN','fixture-token')
+    class Response:
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def read(self):return b'fixture asset bytes'
+    def open_request(request,timeout):
+        assert request.full_url==f'https://api.github.com/repos/QAQLeonard/{repository}/releases/assets/123'
+        assert request.get_header('Accept')=='application/octet-stream'
+        assert request.unredirected_hdrs['Authorization']=='Bearer fixture-token'
+        assert 'Authorization'not in request.headers
+        assert timeout==90
+        return Response()
+    monkeypatch.setattr(assets.urllib.request,'urlopen',open_request)
+    assert assets.fetch(f'https://api.github.com/repos/QAQLeonard/{repository}/releases/assets/123')==b'fixture asset bytes'
+
+
+def test_native_six_asset_roundtrip_carries_existing_fitting_inputs_only(tmp_path):
+    from looktool import lookfile
+    before=tmp_path/'native-source';folder=before/'desktop-assets/presets/default-six-v1'
+    folder.mkdir(parents=True)
+    for slot in range(1,7):
+        shutil.copyfile(ROOT/f'desktop-assets/presets/default-six-v1/MenuIcons/slot{slot}.a7look',folder/f'slot{slot}.a7look')
+    for name in assets.FITTING_INPUTS:
+        path=before/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(('existing '+name).encode())
+    archive=assets.export_presets(tmp_path/'native-presets.zip',before)
+    with zipfile.ZipFile(archive,'a')as stream:
+        stream.writestr('unhook_ap_extra_look_model.py',b'not a data asset')
+        stream.writestr('../../outside.exe',b'not a data asset')
+    after=tmp_path/'native-import';target=assets.import_presets(archive,after)
+    for slot in range(1,7):
+        old=lookfile.read(folder/f'slot{slot}.a7look')
+        new=lookfile.read(target/f'slot{slot}.a7look')
+        assert new=={key:value for key,value in old.items()if key not in ('raw_profile','raw_profile_status')}
+    assert json.loads((target/'catalog.json').read_text())['schema']=='a7c2-install-looks/1'
+    for name in assets.FITTING_INPUTS:assert (after/name).read_bytes()==(before/name).read_bytes()
+    assert not list(after.rglob('*.exe'))and not list(after.rglob('*.py'))
+    build.check_build_inputs(after)
+    (after/assets.FITTING_INPUTS[0]).unlink()
+    with pytest.raises(FileNotFoundError,match='context.npz'):build.check_build_inputs(after)
+
+
+def test_current_native_windows_zip_can_supply_mac_build_data(tmp_path):
+    from looktool import looklabels
+    raw=io.BytesIO()
+    catalog=dict(schema='a7c2-install-looks/1',count=6,profiles=[
+        dict(slot=slot,a7look=f'slot{slot}.a7look',name=item['name'])for slot,item in enumerate(looklabels.defaults(),1)])
+    with zipfile.ZipFile(raw,'w')as stream:
+        stream.writestr('A7C2Tools/Profiles/catalog.json',json.dumps(catalog))
+        for slot in range(1,7):
+            stream.write(ROOT/f'desktop-assets/presets/default-six-v1/slot{slot}.a7look',f'A7C2Tools/Profiles/slot{slot}.a7look')
+        for name in assets.FITTING_INPUTS:stream.writestr('A7C2Tools/_internal/'+name,name.encode())
+        stream.writestr('A7C2Tools/A7C2Tools.exe',b'not imported')
+    raw.seek(0);target=assets.import_presets(raw,tmp_path/'imported')
+    assert len(list(target.glob('slot*.a7look')))==6
+    assert not list((tmp_path/'imported').rglob('*.exe'))
+    for name in assets.FITTING_INPUTS:assert (tmp_path/'imported'/name).read_bytes()==name.encode()
 
 
 def test_pack_export_import_preserves_six_files_and_notices(tmp_path):
@@ -105,6 +190,8 @@ def test_windows_output_path_unchanged(tmp_path):
     assert json.loads((folder/'catalog.json').read_text())==original
     exe=tmp_path/'A7C2Tools/A7C2Tools.exe';exe.parent.mkdir();exe.write_bytes(b'test')
     (exe.parent/'a7c2-diagnostics.zip').write_bytes(b'private local diagnostic')
+    cache=exe.parent/'_internal/__pycache__';cache.mkdir(parents=True)
+    (cache/'local.cpython-311.pyc').write_bytes(b'local runtime bytecode')
     native={}
     native_rows=[]
     for slot,item in enumerate(defaults(),1):
@@ -124,6 +211,7 @@ def test_windows_output_path_unchanged(tmp_path):
         assert [row['name']for row in catalog['profiles']]==[row['name']for row in defaults()]
         assert not any('Kodak UltraMax' in name for name in z.namelist())
         assert not any('diagnostics' in n for n in z.namelist())
+        assert not any('__pycache__' in n for n in z.namelist())
 
 
 def test_build_library_rejects_missing_or_mismatched_pair(tmp_path):

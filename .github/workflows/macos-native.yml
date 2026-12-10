@@ -37,6 +37,8 @@ jobs:
           target=folder/'firmware.private.pem';target.write_text(key);target.chmod(0o600)
           PY
       - name: Native build assets
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p src/desktopapp/assets/image-tools
           mkdir -p desktop-assets/macos/e2fsprogs-source
@@ -66,6 +68,11 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest -q -p no:cacheprovider -p no:faulthandler dev/desktop/test_macos_host.py dev/desktop/test_macadmin.py dev/desktop/test_macos_binary.py dev/desktop/test_compiler_cache.py
+      - name: Captured look ID and existing Lightroom profile directories
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONPATH: src:src/looks
+        run: python -m pytest -q -p no:cacheprovider -p no:faulthandler dev/desktop/test_rawprofile_id_sync.py dev/desktop/test_rawprofile_settings.py dev/desktop/test_macos_411_build_smoke.py dev/desktop/test_native_look_source_checkout.py dev/desktop/test_packaging.py::test_existing_build_asset_download_supports_both_project_repositories
       - name: Native shutter variants and saved selection contracts
         env:
           QT_QPA_PLATFORM: offscreen
@@ -81,6 +88,7 @@ jobs:
           "$(brew --prefix e2fsprogs)/sbin/mke2fs" -t ext2 -O none -F "$RUNNER_TEMP/synthetic-images/usr.img"
           export A7C2_MACOS_IMAGE_FIXTURE="$RUNNER_TEMP/synthetic-images"
           QT_QPA_PLATFORM=offscreen A7C2_DESKTOP_DATA="$RUNNER_TEMP/ui-smoke" "$app" --smoke-test
+          QT_QPA_PLATFORM=offscreen A7C2_DESKTOP_DATA="$RUNNER_TEMP/look-slots-smoke" "$app" --offline-self-test "$PWD/dist/macos-look-slots-self-test.json"
           python dev/desktop/macos_release_smoke.py --app "$app" --report dist/macos-guide-self-test.json
           python dev/desktop/startup_state_smoke.py --app "$app" --report dist/startup-state-self-test.json
           python dev/desktop/mac_authorization_smoke.py

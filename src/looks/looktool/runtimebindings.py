@@ -49,18 +49,19 @@ SIGNATURES={
 }
 
 def targets(ap,fields):
-    # Descriptor attributes are one greater than the native model attributes.
+    # Native registration entries start with their own 64-bit attribute, then
+    # kind/key/flags/padding/shadow. The following entry is not part of this one.
     result=[]
     known=BASE_KEYS
     from . import fixedlooks
     fixed=fixedlooks.inspect(ap)['mask'] if fixedlooks.present(ap) else 0
     for key,value in sorted(fields.items()):
         if key not in known:continue
-        index=known[key];attribute=0x14ea+index
+        index=known[key];attribute=0x14e9+index
         if 10<=index<=15 and fixed>>(index-10)&1 and value!=b'\0':
             raise ValueError('A fixed Creative Look cannot change its base style')
-        row=struct.unpack_from('<8I',ap,0x57c6710+index*32)
-        if row[:3]!=(3,key,0x10000) or row[6]!=attribute or len(value)!=1 or value[0]>11:
+        row=struct.unpack_from('<Q4IQ',ap,0x57c6708+index*32)
+        if row[:4]!=(attribute,3,key,0x10000) or len(value)!=1 or value[0]>11:
             raise ValueError('Creative Look runtime binding descriptor differs')
         result.append(dict(key=key,index=index,value=value[0]))
     return sorted(result,key=lambda row:row['index'])

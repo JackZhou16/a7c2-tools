@@ -1,4 +1,4 @@
-/* Small data-only portrait frame transaction. No code hooks or full-bank copy. */
+/* Scoped image-bank and AP byte-window transaction. */
 #define _init probe_init
 #include "probe.c"
 #undef _init
@@ -9,7 +9,7 @@ struct PfResult {u8 magic[8];u32 version,mode,phase,file,window,completed;i64 st
 _Static_assert(sizeof(struct PfStat)==128,"stat ABI");
 _Static_assert(sizeof(struct PfResult)==64,"portrait report ABI");
 static struct PfResult result;
-static i64 handles[3]={-1,-1,-1};
+static i64 handles[sizeof(pf_files) / sizeof(pf_files[0])];
 static u8 io_buf[4096],memory_buf[4096],verify_buf[4096];
 
 static int pf_same(const u8*a,const u8*b,u32 n){for(u32 i=0;i<n;i++)if(a[i]!=b[i])return 0;return 1;}
@@ -122,6 +122,7 @@ static i64 pf_apply_file(u32 index) {
  return 0;
 }
 __attribute__((visibility("default"))) void _init(void) {
+ for(u32 i=0;i<pf_count;i++)handles[i]=-1;
  probe_init();const u8 magic[8]={'A','7','P','F','L','0','0','1'};
  for(u32 i=0;i<8;i++)result.magic[i]=magic[i];result.version=1;result.mode=0xffffffffU;result.status=report.status;
  if(!result.status&&(report.index!=16||report.euid!=0))result.status=-22;

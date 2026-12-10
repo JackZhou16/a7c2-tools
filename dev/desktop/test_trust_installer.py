@@ -41,23 +41,25 @@ def test_record_selection_does_not_lose_original_on_restore_and_verify(view,tmp_
     state=json.loads((latest/trustinstall.STATE).read_text());state['mode']='trust_restore'
     (latest/trustinstall.STATE).write_text(json.dumps(state))
     view.settings.update(trust_install_work=str(original),trust_latest_work=str(latest))
-    view.fields['trust_record'].setText(str(original))
+    view.refresh_trust_controls()
     assert view.trust_verify_source()==str(latest)
-    assert view.trust_verify_button.isEnabled() and view.trust_restore_button.isEnabled()
-    assert not view.trust_install_button.isEnabled()
+    assert view.trust_restore_button.isEnabled()
+    assert view.trust_install_button.isEnabled()
+    assert '需要重新授信' in view.trust_state.text()
     state['phase']='LOADED';(latest/trustinstall.STATE).write_text(json.dumps(state))
     view.refresh_trust_controls()
-    assert view.trust_install_button.isEnabled() and not view.trust_verify_button.isEnabled()
-    assert view.text('trust_record')==str(original)
+    assert view.trust_install_button.isEnabled()
+    assert view.settings['trust_install_work']==str(original)
 
 
 def test_failed_install_with_unknown_write_cannot_be_started_again(view,tmp_path):
     original=tmp_path/'install';record(original)
     state=json.loads((original/trustinstall.STATE).read_text());state['phase']='NEEDS_REVIEW'
     (original/trustinstall.STATE).write_text(json.dumps(state))
-    view.fields['trust_record'].setText(str(original))
+    view.settings['trust_install_work']=str(original)
+    view.refresh_trust_controls()
     assert not view.trust_install_button.isEnabled()
-    assert view.trust_restore_button.isEnabled() and not view.trust_verify_button.isEnabled()
+    assert view.trust_restore_button.isEnabled()
 
 
 def test_preflight_preserves_existing_record_and_requires_explicit_source(tmp_path):
@@ -83,9 +85,12 @@ def test_changed_sectors_are_bounded_and_checksum_is_last(monkeypatch):
 
 
 def test_trust_reload_guidance_separates_readback_from_sd_acceptance():
-    for mode in ('trust_install','trust_restore'):
-        message=reloadguide.text(mode=mode)
-        assert '首次授信' in message and '核对只读取' in message and '实际卡刷' in message
+    install=reloadguide.text(mode='trust_install')
+    restore=reloadguide.text(mode='trust_restore')
+    assert '公钥写入与读回已结束' in install
+    assert reloadguide.PREFLASH_SETTINGS in install
+    assert '更新器原厂授信写入已结束' in restore
+    assert reloadguide.STEPS in restore
 
 
 @pytest.mark.parametrize('incomplete',('missing_result','pending_loader','foreign_worker','changed_result',None))

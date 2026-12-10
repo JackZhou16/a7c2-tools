@@ -28,10 +28,9 @@ def main(plan_path=None,*,debugfs='debugfs',e2fsck='e2fsck'):
     if not image.is_file() or image.suffix!='.img' or str(image).startswith('/dev/'):
         raise ValueError('Explicit regular .img file required')
     def command(text,write=False):
-        # Windows command-line quoting must not reinterpret debugfs's own quoted paths.
-        arguments=([str(debugfs),*(['-w'] if write else []),tool_path(image)] if os.name=='nt'
-                   else [str(debugfs),*(['-w'] if write else []),'-R',text,tool_path(image)])
-        result=subprocess.run(arguments,input=(text+'\nquit\n').encode('utf-8') if os.name=='nt' else None,
+        # Feed debugfs commands directly, preserving its own quoted path syntax.
+        arguments=[str(debugfs),*(['-w'] if write else []),tool_path(image)]
+        result=subprocess.run(arguments,input=(text+'\nquit\n').encode('utf-8'),
                               capture_output=True,
                               env=dict(os.environ,LANG='C.UTF-8',LC_ALL='C.UTF-8'),
                               creationflags=0x08000000 if os.name=='nt' else 0,timeout=120)
@@ -41,10 +40,8 @@ def main(plan_path=None,*,debugfs='debugfs',e2fsck='e2fsck'):
         return stdout
     def entry_command(operation,path,*,before='',after='',write=False):
         target=PurePosixPath(path)
-        # Keep image paths separate from the Windows port's host basename handling.
-        name=target.name if os.name=='nt' else str(target)
-        request=operation+' '+before+quoted(name)+after
-        if os.name=='nt':request='cd '+quoted(str(target.parent))+'\n'+request
+        # The bundled e2fsprogs basename handling also needs this on macOS.
+        request='cd '+quoted(str(target.parent))+'\n'+operation+' '+before+quoted(target.name)+after
         return command(request,write)
     for target,row in plan['files'].items():
         if not target.startswith('/') or '..' in Path(target).parts:raise ValueError('Invalid internal image path')

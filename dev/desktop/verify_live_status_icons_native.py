@@ -18,7 +18,7 @@ def verify(source,report):
                     assert cpu.missing(cpu.u,0,page,1,0,None)
             cpu.put(args[0],cpu.read(args[1],args[2]));cpu.ret(args[0])
         def current(cpu,args):
-            assert args[0]==0x5e4
+            assert args[0]==0x1d8
             cpu.ret(selected[0])
         cpu.hooks.update({0x165d3e0:memcpy,0x1b6bb2c:current})
         return cpu

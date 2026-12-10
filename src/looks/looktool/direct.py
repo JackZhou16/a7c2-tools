@@ -162,6 +162,8 @@ def plan(current, records, mode, *, factory=None, slot=None, look=None, name=Non
         import compat
         target.update(compat.plan(ap, cp, '2.01', transitions=False)[2])
         wanted[0] = dict(zip(checkpoint.AP_KEYS, (b'\x0a', b'\x0b')))
+        saved = core.backup_records(current['settings-saved.bin']) if 'settings-saved.bin' in current else records
+        wanted[0].update(devicesettings.fl23_initial_fields(ap, records, saved))
         units = {key: bytearray(records[1][key].data) for key in checkpoint.CP_KEYS}
         for row in core.read_json(core.BASE / 'assets/colors.json'):
             parameter, index = row['parameter'], row['slot']
@@ -202,7 +204,7 @@ def plan(current, records, mode, *, factory=None, slot=None, look=None, name=Non
                 records[1][0x02a4000d].data, gamma_table_va=0x1209480,
                 regular_row=0, still_row=10, color_parameter=0)[0] if stage is not None or photoio.present(cp) else None
             target.update(device_layout.replace(ap, cp, {slot: raw}, hash_checks=False,
-                native_photo={slot: stage}, native_bank=bank, transitions=False)[2])
+                native_photo={slot: stage}, native_bank=bank, transitions=False,look_ids={slot:look.get('id')})[2])
             rename = ({slot: name or look['name']}, identity['label_ids'])
         if rename:
             for filename in nameworker.filenames():

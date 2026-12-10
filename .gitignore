@@ -5,7 +5,8 @@ __pycache__/
 .venv-lut/
 .venv-desktop/
 build/
-desktop-assets/
+desktop-assets/*
+!desktop-assets/native-looks/
 private/
 *.private.*
 *.ARW

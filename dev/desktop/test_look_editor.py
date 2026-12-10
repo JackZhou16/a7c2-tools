@@ -44,9 +44,90 @@ class LookEditorTests(unittest.TestCase):
         self.assertTrue(window.look_button.isEnabled())
         self.assertIn('自订 2、3、4、5、6',window.look_editor.preserved.text())
 
-    def test_target_file_and_name_stay_together_and_duplicates_are_unselectable(self):
+    def test_invalid_historical_look_record_keeps_window_usable_and_preserves_evidence(self):
+        for value in (None,[],True,'invalid'):
+            with self.subTest(value=value):
+                root=self.root/('invalid-'+str(value))
+                record=root/'direct.private.json'
+                write_json(record,value)
+                original=record.read_bytes()
+                write_json(data_root()/'desktop.json',dict(look_direct_work=str(root)))
+                window=self.window()
+                self.assertEqual(window.look_pending_state()[1]['phase'],'UNREADABLE')
+                self.assertEqual(record.read_bytes(),original)
+                self.assertIn('未完成任务',window.look_button.text())
+
+    def test_completed_historical_job_with_null_result_keeps_saved_state(self):
+        root,state=self.pending('LOADED')
+        job=self.root/'null-result-job'
+        write_json(job/'request.private.json',dict(action='direct_verify',arguments=dict(workspace=str(root))))
+        write_json(job/'status.private.json',dict(action='direct_verify',phase='SUCCEEDED',result=None))
+        write_json(data_root()/'desktop.json',dict(look_direct_work=str(root),look_job_dir=str(job)))
+        window=self.window()
+        self.assertIsNone(window.look_pending_state())
+        self.assertTrue(window.look_editor.isEnabled())
+
+    def test_browse_remembers_directory_for_the_next_empty_field(self):
+        window=self.window()
+        selected=self.root/'chosen';selected.mkdir()
+        output=window.fields['firmware_output'];output.clear()
+        with patch.object(W.QFileDialog,'getExistingDirectory',return_value=str(selected)):
+            window.browse(output,'directory','All files (*)')
+        source=window.fields['firmware_source'];source.clear()
+        with patch.object(W.QFileDialog,'getOpenFileName',return_value=('',''))as choose:
+            window.browse(source,'file','Sony firmware (*.DAT)')
+        self.assertEqual(choose.call_args.args[2],str(selected))
+        saved=json.loads((data_root()/'desktop.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['last_browse_directory'],str(selected))
+
+    def test_unknown_api_work_blocks_new_gui_submissions_and_preserves_unsent_rows(self):
+        for key in ('look_direct_work','ssh_look_work'):
+            with self.subTest(key=key):
+                root=self.root/key
+                state=dict(schema='a7c2-camera-api-job/1',mode='install_all',phase='NEEDS_REVIEW',
+                    pending=dict(operation='look',arguments=[6,'Last']))
+                write_json(root/'command.private.json',state)
+                write_json(data_root()/'desktop.json',{key:str(root)})
+                window=self.window();window.look_editor.add_row(3)
+                before=window.look_editor.values();window.refresh_look_controls()
+                self.assertEqual(window.look_pending_state(),(str(root),state))
+                self.assertEqual(window.look_editor.values(),before)
+                with patch.object(window,'launch')as launch,patch.object(W.QMessageBox,'warning'), \
+                        patch('desktopapp.window.QtGui.QDesktopServices.openUrl'):
+                    window.launch_look_changes()
+                launch.assert_not_called()
+                self.assertEqual(json.loads((root/'command.private.json').read_text()),state)
+
+    def test_known_api_batch_results_allow_a_new_gui_plan(self):
+        for phase in ('REJECTED','PARTIALLY_APPLIED','ROLLED_BACK','AWAITING_RELOAD'):
+            with self.subTest(phase=phase):
+                root=self.root/phase
+                write_json(root/'command.private.json',dict(schema='a7c2-camera-api-job/1',phase=phase))
+                write_json(data_root()/'desktop.json',dict(look_direct_work=str(root)))
+                window=self.window();window.look_editor.add_row(6);window.refresh_look_controls()
+                self.assertIsNone(window.look_pending_state())
+                self.assertTrue(window.look_editor.isEnabled())
+                with patch.object(window,'launch')as launch:window.launch_look_changes()
+                self.assertEqual(launch.call_args.args[0],'direct_looks_import')
+
+    def test_eighteen_custom_looks_can_scroll_to_the_final_row(self):
+        window=self.window();window.resize(960,730)
+        window.local_slot_count.setCurrentIndex(window.local_slot_count.findData(18))
+        window.local_custom_looks.setChecked(True)
+        for slot in range(1,19):window.firmware_look_editor.add_row(slot)
+        window.select_page('firmware');window.show();self.app.processEvents()
+        scroll=window.page_widgets['firmware']
+        self.assertGreater(scroll.verticalScrollBar().maximum(),0)
+        scroll.ensureWidgetVisible(window.firmware_look_editor.rows[-1])
+        self.app.processEvents()
+        self.assertGreater(scroll.verticalScrollBar().value(),0)
+
+    def test_target_file_and_name_stay_together_and_duplicates_block_submission(self):
         window=self.window();one=window.look_editor.add_row(2);two=window.look_editor.add_row(4)
-        self.assertFalse(two.slot.model().item(1).isEnabled())
+        two.slot.setValue(2)
+        self.assertIn('同一槽位只能添加一个操作',' '.join(window.look_editor.errors()))
+        self.assertFalse(window.look_button.isEnabled())
+        two.slot.setValue(4)
         one.action.setCurrentIndex(1)
         self.assertFalse(window.look_button.isEnabled())
         one.set_file(presets.catalog()[1]['path']);one.name.setText('My CC')
@@ -57,14 +138,19 @@ class LookEditorTests(unittest.TestCase):
         self.assertNotIn('P:',one.file.text())
         window.look_editor.remove_row(one)
         self.assertEqual(window.look_editor.values(),[dict(slot=4,action='restore')])
-        self.assertTrue(two.slot.model().item(1).isEnabled())
+        two.slot.setValue(2)
+        self.assertFalse(window.look_editor.errors())
+        self.assertEqual(window.look_editor.values(),[dict(slot=2,action='restore')])
 
-    def test_max_six_items_all_default_restore(self):
-        window=self.window()
-        for _ in range(6):window.look_editor.add_row()
-        self.assertEqual([r['slot'] for r in window.look_editor.values()],list(range(1,7)))
-        self.assertTrue(all(r['action']=='restore' for r in window.look_editor.values()))
-        self.assertFalse(window.look_editor.add.isEnabled())
+    def test_maximum_items_follow_six_twelve_or_eighteen_slots(self):
+        for count in (6,12,18):
+            with self.subTest(count=count):
+                window=self.window()
+                window.look_editor.set_slots(range(1,count+1))
+                for _ in range(count):window.look_editor.add_row()
+                self.assertEqual([r['slot'] for r in window.look_editor.values()],list(range(1,count+1)))
+                self.assertTrue(all(r['action']=='restore' for r in window.look_editor.values()))
+                self.assertFalse(window.look_editor.add.isEnabled())
 
     def test_written_plan_does_not_lock_new_operations_or_require_verify(self):
         root,state=self.pending();window=self.window()
@@ -149,21 +235,12 @@ class LookEditorTests(unittest.TestCase):
         window.process=Mock();window.finished(0,None)
         self.assertEqual(window.look_editor.values(),[dict(slot=2,action='restore')])
 
-    def test_setup_label_follows_new_install_wait_and_completion(self):
+    def test_historical_setup_state_does_not_replace_current_install_controls(self):
         root=self.root/'setup';state=dict(phase='COMPLETE',options=dict(looks=[],fl23=True,sound=False,vertical=False))
         write_json(root/'setup.private.json',state);write_json(data_root()/'desktop.json',dict(setup_work=str(root)))
-        window=self.window();self.assertIn('开始新',window.setup_button.text())
-        state['phase']='WAIT_RELOAD';write_json(root/'setup.private.json',state)
-        window.current_job=jobs.new_job('setup_all',{})
-        write_json(window.current_job/'status.private.json',dict(action='setup_all',phase='SUCCEEDED',result=state))
-        window.process=Mock()
-        with patch.object(window,'show_reload_guide'):window.finished(0,None)
-        self.assertEqual(window.setup_button.text(),'继续安装')
-        self.assertFalse(window.setup_fl23.isEnabled())
-        self.assertEqual(window.setup_args()['workspace'],str(root))
-        state['phase']='COMPLETE';write_json(root/'setup.private.json',state)
-        write_json(window.current_job/'status.private.json',dict(action='setup_all',phase='SUCCEEDED',result=state))
-        window.process=Mock()
-        with patch.object(window,'show_setup_result'):window.finished(0,None)
-        self.assertIn('开始新',window.setup_button.text())
-        self.assertTrue(window.setup_fl23.isEnabled())
+        window=self.window()
+        self.assertTrue(window.trust_install_button.isEnabled())
+        self.assertTrue(window.config_install_button.isEnabled())
+        self.assertTrue(window.config_fl23.isChecked())
+        self.assertEqual(window.feature_settings_args()['fl23'],True)
+        self.assertEqual(json.loads((root/'setup.private.json').read_text()),state)

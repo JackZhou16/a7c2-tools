@@ -55,11 +55,16 @@ An `.a7look` file is UTF-8 JSON. The full `/2` format is organized as follows:
 | `table_format`, `table_base64` | Base64-encoded 1215-byte, three-channel signed7 5×9×9 grid |
 | `edit_native` | Baseline/fitted integer matrix, CC1 and Gamma parameters, Gamma coordinates and endpoint policy |
 | `menu_icon` | Optional embedded 26×19 grayscale PNG mask, with an optional descriptive label |
+| `id` | Optional unique look identity: 1–4 ASCII uppercase letters/digits, normalized with `strip().upper()` |
 | `raw_profile` | Optional companion DCP and RAW matching information |
 | `source_reference` | Optional original CUBE, input/output spaces and bridge reference |
 | `method`, `attribution`, `validation` | Conversion method, provenance and recorded error/physical acceptance status |
 
-No new root-level short `id` is introduced. Put an artwork abbreviation in `menu_icon.label`; this is a descriptive label rather than a globally unique identifier. Existing version identifiers inside `raw_profile` belong to the companion DCP and are separate from the deferred root-level ID.
+The optional root `id` identifies the look independently of its title and menu artwork. Color updates keep the same ID; different looks use different IDs. Existing `/2` files without it remain valid. `menu_icon.label` is only an artwork description, and the existing `raw_profile` identifiers belong to the companion DCP.
+
+The Lightroom plugin matches the captured B020 short ID to its registered source DCP. Current slots and camera dates do not affect this match. An unregistered ID stays unassigned; photos without an ID retain dated slot matching. Successful desktop USB/Wi-Fi imports register a supplied ID and companion DCP together. Manual association uses `python raw_import.py --registry <plugin-registry> bind --id NC --dcp source.dcp`, using the registry path from the plugin settings; the ID alone cannot supply a missing DCP. Original Sony styles and existing photo edits retain their existing behavior.
+
+The development transport appends four NUL-padded ASCII bytes to the color body before the existing artwork envelope. Packets without `id` remain byte-identical. The camera API stores the ID at slot offset `0x4C0`, inside the existing fixed slot layout, together with the color record. Saving updates the persisted source; both activate through the same cold-start copy. An anonymous replacement clears the selected slot's former ID. No protocol version or digest is added. Per-frame capture binding and playback text rendering are still separate pending work.
 
 Current conversion uses the numerical workflow from the author-supplied 2026-11-22 portable package and its 2026-11-18 asymmetric nonlinear response, retaining C2 native color context, parameter builders and Gamma constraints. It exports complete `a7c2-creative-look/2` native parameters and the packed 5×9×9 grid, with names and optional artwork. The response improves prediction error on existing C2 probes; it is not a new C2-specific calibration or physical color qualification. Source, the current unpacked Windows runtime and the shared cloud converter are updated. Previously distributed ZIP/DMG files do not update automatically.
 

@@ -1,5 +1,28 @@
 # Changelog
 
+## 3.20 release preparation (2026-12-10)
+
+- Fix historical null LOOK records at startup, expanding look-list scrolling and the remembered browse directory. Handle cross-volume output moves and disappearing macOS metadata files.
+- Preserve partial API batches and unknown write outcomes. Report native undo-creation errno and whether target writes started. Archive existing temporary installation files before the first probe.
+- Add independent portrait-display enable/disable actions. Initialize FL2/FL3 Fade to one on first enable, preserving existing adjustments and differing saved values.
+- FL2/FL3-only builds omit the optional camera API and log hook. Builds with custom looks or sound include their required API. SSH log dispatch runs in the background with redirected output. These fixes have local regression coverage, with release packaging and physical acceptance pending.
+
+- Add the additional LUT-slot selector with twelve slots selected by default and an eighteen-slot choice. The disabled selector uses six slots. Extend the ordinary 2.01 composition path and generate its matching camera API.
+- Use the installed API's advertised slots in the USB and Wi-Fi write page. Each API build carries its own slot count, resource identifiers and fixed-bank length.
+- Keep pre-capture activation exclusive to existing 4.x group outputs. Public 3.x output removes the optional AP modules and controller entry points. The desktop exposes the LUT selector.
+- Exclude development smoke scripts and third-party test data from the formal desktop package. Physical acceptance of the new ordinary-source variants remains pending.
+
+## Local development · Eighteen custom slots on existing 4.11 (2026-12-07)
+
+- Extend existing 4.11 builds to eighteen custom slots with capture-time IDs and unframed photo-derived playback text. Preserve Sony factory ST/FL behavior, pre-capture and its startup copies. The official 2.01 six-slot entry stays outside this change.
+- Verify final AP producer and CP selector boundaries alongside the existing color, Frame and settings/MR checks. The Windows candidate passes packaged-worker checks; prepare Mac slot 1/18 acceptance with 4.11 header and pre-capture assertions. Native Mac execution and deployment remain pending.
+- Permit the existing forty native build sources in the desktop checkout so Mac CI can stage them without an adjacent pre-capture repository. Add an isolated-source check and join actual CP metadata output to photo-copy MPR/AP parsing and the packaged Lightroom worker.
+
+## Local development · Captured look IDs in Lightroom (2026-12-07)
+
+- Match imported RAW photos by their captured B020 short ID and registered DCP; retain dated-slot matching for photos without an ID. Preserve Sony factory styles, numeric ID leading zeroes and other development edits.
+- Successful desktop USB/Wi-Fi saves associate a supplied ID and companion DCP from the transmitted document. Add `raw_import.py bind --id`; use the plugin's registry for manual associations. Host-profile failures do not retry a completed camera write.
+
 ## 3.11
 
 Fixed a known custom-look bug.

@@ -50,7 +50,12 @@ jobs:
       - name: Native dependency load check
         run: python -c "import platform, keystone, unicorn; k=keystone.Ks(keystone.KS_ARCH_ARM64, keystone.KS_MODE_LITTLE_ENDIAN); print(platform.machine(), k.asm('mov x0, 1'), unicorn.Uc(unicorn.UC_ARCH_ARM64, unicorn.UC_MODE_ARM))"
       - name: Prepare build assets
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python dev/desktop/prepare_assets.py
+      - name: Build native macOS image tools
+        if: runner.os == 'macOS'
+        run: python dev/desktop/native_image_tools.py
       - name: Focused desktop contracts
         env:
           QT_QPA_PLATFORM: offscreen

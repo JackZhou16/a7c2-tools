@@ -34,6 +34,7 @@ def candidate(tmp_path_factory):
 
 def execute(candidate,mode,contents=None,*,short=0,fail_window=None,fail_ro=False,shared=False):
     build,plans,before,after=candidate
+    paths=build.get('paths',portraitworker.PATHS)
     cpu=Uc(UC_ARCH_ARM64,UC_MODE_ARM);cpu.mem_map(0x10000000,0x400000)
     with Path(build['path']).open('rb') as f:
         elf=ELFFile(f)
@@ -45,10 +46,10 @@ def execute(candidate,mode,contents=None,*,short=0,fail_window=None,fail_ro=Fals
         entry=next(t.entry.d_val for t in elf.get_section_by_name('.dynamic').iter_tags() if t.entry.d_tag=='DT_INIT')
     cpu.mem_map(0x60000000,0x100000);cpu.mem_map(0x70000000,0x1000)
     cpu.reg_write(UC_ARM64_REG_SP,0x600f0000);cpu.reg_write(UC_ARM64_REG_X30,0x70000000)
-    files={path:bytearray(data) for path,data in zip(portraitworker.PATHS,contents or before)}
+    files={path:bytearray(data) for path,data in zip(paths,contents or before)}
     maps=(f'{BASE:x}-{BASE+0x51a7000:x} r-xp 00000000 00:01 12 /usr/lib/appFw.so\n'+
           f'{BASE+0x51b7000:x}-{BASE+0x9900000:x} rw-p 051a7000 00:01 12 /usr/lib/appFw.so\n')
-    for index,path in enumerate(portraitworker.PATHS[:2]):
+    for index,path in enumerate(paths[:-1]):
         address=0x30000000+index*0x10000;cpu.mem_map(address,0x10000);cpu.mem_write(address,bytes(files[path]))
         maps+=f'{address:x}-{address+0x10000:x} r--'+('s' if shared else 'p')+f' 00000000 00:01 {20+index} {path}\n'
     files.update({'/proc/self/maps':bytearray(maps.encode()),'/proc/self/cmdline':bytearray(b'/usr/bin/app\0'),
@@ -67,7 +68,7 @@ def execute(candidate,mode,contents=None,*,short=0,fail_window=None,fail_ro=Fals
 
     def memory_read(address,size):
         if address==BASE+0x5bc35b0:return struct.pack('<I',16)
-        if BASE<=address<BASE+0x51a7000:return bytes(before[2][address-BASE:address-BASE+size])
+        if BASE<=address<BASE+0x51a7000:return bytes(before[-1][address-BASE:address-BASE+size])
         return bytes(cpu.mem_read(address,size))
 
     def syscall(uc,number,user):
@@ -94,9 +95,9 @@ def execute(candidate,mode,contents=None,*,short=0,fail_window=None,fail_ro=Fals
             if path=='/proc/self/mem':
                 assert data==memory_read(offset,len(data));audit.append(('freeze',offset,len(data)))
             else:
-                if path in portraitworker.PATHS:
+                if path in paths:
                     assert not state['ro'];assert flags&2
-                    if fail_window and path==portraitworker.PATHS[fail_window[0]] and fail_window[1]<=offset<fail_window[1]+fail_window[2]+4096:
+                    if fail_window and path==paths[fail_window[0]] and fail_window[1]<=offset<fail_window[1]+fail_window[2]+4096:
                         remaining=fail_window[2]-state['fault_bytes']
                         if remaining<=0:ret=-5
                         else:data=data[:remaining];state['fault_bytes']+=len(data)
@@ -117,7 +118,7 @@ def execute(candidate,mode,contents=None,*,short=0,fail_window=None,fail_ro=Fals
         elif no==82:pass
         elif no==46:
             path=handles[a[0]][0];assert mode in (2,3) and not state['ro']
-            assert files[portraitworker.PATHS[2]]==before[2]
+            assert files[paths[-1]]==before[-1]
             del files[path][a[1]:];audit.append(('truncate',path,a[1]))
         else:raise AssertionError('Unexpected syscall '+str(no))
         uc.reg_write(UC_ARM64_REG_X0,ret&((1<<64)-1))
@@ -125,7 +126,7 @@ def execute(candidate,mode,contents=None,*,short=0,fail_window=None,fail_ro=Fals
     cpu.hook_add(UC_HOOK_INTR,syscall);cpu.emu_start(0x10000000+entry,0x70000000,count=12000000)
     assert cpu.reg_read(UC_ARM64_REG_PC)==0x70000000
     raw=bytes(files['/tmp/jiritsu/portrait.result'])
-    return raw,[bytes(files[path]) for path in portraitworker.PATHS],audit,state
+    return raw,[bytes(files[path]) for path in paths],audit,state
 
 
 def test_apply_repeat_restore_and_short_io(candidate):
@@ -147,6 +148,28 @@ def test_mode_zero_never_changes_files_mounts_or_process_memory(candidate):
     raw,files,audit,state=execute(candidate,0)
     assert portraitworker.decode(raw,0)['status']==0 and files==candidate[2] and state['ro']
     assert not audit
+
+
+def test_four_image_banks_and_AP_keep_the_same_transaction_contract(candidate,tmp_path):
+    plans=candidate[1]*2
+    before=candidate[2][:-1]*2+[candidate[2][-1]]
+    after=candidate[3][:-1]*2+[candidate[3][-1]]
+    paths=tuple(f'/usr/share/app/image_{group:02d}_{orientation}_IPSX.uxc'
+                for orientation in ('32','23')for group in (0,1))+('/usr/lib/appFw.so',)
+    windows=[dict(offset=32,before_hex=bytes(4).hex(),after_hex=b'NEW!'.hex())]
+    build=portraitworker.build(plans,before[-1],tmp_path,ap_windows=windows,paths=paths)
+    five=(build,plans,before,after)
+    raw,files,_,state=execute(five,1,short=7)
+    assert portraitworker.decode(raw,1,files=5)['completed']==5
+    assert files==after and state['ro']
+    raw,again,_,_=execute(five,1,files)
+    assert portraitworker.decode(raw,1,files=5)['bytes_written']==0 and again==files
+    raw,restored,_,state=execute(five,2,files,short=7)
+    expected=[old+new[len(old):]for old,new in zip(before[:-1],after[:-1])]+[before[-1]]
+    assert portraitworker.decode(raw,2,files=5)['completed']==5
+    assert restored==expected and state['ro']
+    raw,clean,_,_=execute(five,3,restored)
+    assert portraitworker.decode(raw,3,files=5)['completed']==5 and clean==before
 
 
 def test_interrupted_metadata_write_resumes_from_exact_current_bytes(candidate):

@@ -14,6 +14,7 @@
 #include <unistd.h>
 struct api_guard {unsigned offset,size;const unsigned char *bytes;};
 #include CAMERA_CONFIG
+enum { LOOK_SLOT_COUNT=sizeof(label_ids)/sizeof(label_ids[0]) };
 #ifndef API_FULL_NATIVE
 #define API_FULL_NATIVE 0
 #endif
@@ -28,6 +29,7 @@ static int fixed_commit_started,fixed_task_done;
 #endif
 
 static const char *root="",*error="io";
+static int error_number;
 static const char *mounts[]={"/setting","/cp","/usr"};
 static int remounted[3];
 static unsigned long mount_flags[3];
@@ -127,7 +129,7 @@ static int name_file(const char *filename,int slot,const char *name,int writing)
     if(fd<0)return bad("name-open");int result=-1;unsigned char header[16],pointer[2],tag[4];struct stat s;
     if(transfer(fd,header,16,0,0)||fstat(fd,&s))goto done;
     unsigned count=get32(header+12)&0x1fff;off_t base=(16+count*2+3)&~3;
-    if(memcmp(header,"uxc\7\0\0\0\0",8)||header[8]!=8||header[9]||header[10]!=5||header[11]||count!=2866||s.st_size%4||s.st_size<base){bad("name-layout");goto done;}
+    if(memcmp(header,"uxc\7\0\0\0\0",8)||header[8]!=8||header[9]||header[10]!=5||header[11]||count!=2866+LOOK_SLOT_COUNT-6||s.st_size%4||s.st_size<base){bad("name-layout");goto done;}
     unsigned rid=label_ids[slot-1];off_t index=16+2*((rid&0xffffff)-0xa000);
     if(transfer(fd,pointer,2,index,0)||transfer(fd,tag,4,base+4*(pointer[0]|pointer[1]<<8),0))goto done;
     if(get32(tag)!=(0x1e000000|(rid&0xffffff))){bad("name-layout");goto done;}
@@ -302,17 +304,18 @@ int main(int argc,char **argv) {
 #ifdef CAMERA_API_TEST
     root=getenv("A7C2_TEST_ROOT");if(!root)return 2;
 #endif
-    int result=-1,undo_closed=0;
+    int result=-1,undo_closed=0,mutation_started=0;
+    int write_command=argc==4&&(!strcmp(argv[1],"look")||!strcmp(argv[1],"sound"));
 #if API_MENU_ICONS
     unsigned char small[I_PACKET_MAX],*data=small;
 #elif API_FULL_NATIVE
-    unsigned char small[F_FRAME],*data=small;
+    unsigned char small[F_FRAME+4],*data=small;
 #else
-    unsigned char small[1324],*data=small;
+    unsigned char small[1328],*data=small;
 #endif
     if(argc==2&&!strcmp(argv[1],"info")) {
         char state[32],op[32];int restarted;if(state_snapshot(state,op,&restarted))goto answer;
-        printf("{\"slots\":[");int comma=0;for(int i=0;i<6;i++)if(slot_mask&(1<<i)){printf("%s%d",comma?",":"",i+1);comma=1;}
+        printf("{\"slots\":[");int comma=0;for(int i=0;i<LOOK_SLOT_COUNT;i++)if(slot_mask&(1<<i)){printf("%s%d",comma?",":"",i+1);comma=1;}
         printf("],\"state\":\"%s\",\"operation\":\"%s\",\"api_protocol\":2,\"native_look_protocol\":2,\"sound\":[%s],\"sound_operations\":[%s],\"native_photo\":%s,\"menu_icons_protocol\":%u,\"look_storage\":\"%s\",\"live_reload\":%s,\"look_activation\":\"battery_removal\",\"sound_loader_max_buffers\":%u}\n",state,op,sound_available?"\"mechanical\",\"electronic\",\"both\"":"",
             !sound_available?"":custom_audio_available?"\"on\",\"off\",\"custom\",\"reset\"":"\"on\",\"off\"",photo_available?"true":"false",(unsigned)API_MENU_ICONS,API_FIXED_BANK?"cp-fixed-v1":"cp-static","false",custom_audio_available?2U:0U);return 0;
     }
@@ -327,8 +330,9 @@ int main(int argc,char **argv) {
     int reset_sound=argc==4&&!strcmp(argv[1],"sound")&&!strcmp(argv[3],"reset");
     int is_look=argc==4&&!strcmp(argv[1],"look"),selection=0,custom=0,enabled=0,slot=0;
     size_t size=0;struct audio_row rows[AUDIO_ROWS]={{0}};
+    unsigned char look_id[4]={0};
     if(is_look) {
-        char *end;long value=strtol(argv[2],&end,10);if(*end||value<1||value>6||!(slot_mask&(1<<(value-1)))){bad("slot");goto answer;}slot=value;
+        char *end;long value=strtol(argv[2],&end,10);if(*end||value<1||value>LOOK_SLOT_COUNT||!(slot_mask&(1<<(value-1)))){bad("slot");goto answer;}slot=value;
         size_t length=strlen(argv[3]);if(!length||length>63){bad("name");goto answer;}
         for(size_t i=0;i<length;i++)if((unsigned char)argv[3][i]<32){bad("name");goto answer;}
         if(input(data,sizeof(small),&size)){bad("look-size");goto answer;}
@@ -336,6 +340,20 @@ int main(int argc,char **argv) {
         int artwork=icon_unwrap(&color,&color_size);
         if(artwork<0)goto answer;
         if(artwork){memmove(data,color,color_size);size=color_size;}
+        if(size==1328||size==3391){
+#if API_FIXED_BANK
+            size-=4;memcpy(look_id,data+size,4);
+            int ended=0;
+            for(unsigned i=0;i<4;i++){
+                unsigned c=look_id[i];
+                if(!c){ended=1;continue;}
+                if(ended||!((c>='A'&&c<='Z')||(c>='0'&&c<='9'))){bad("look-id");goto answer;}
+            }
+            if(!look_id[0]){bad("look-id");goto answer;}
+#else
+            bad("look-id-fixed-source-required");goto answer;
+#endif
+        }
         const unsigned char *grid=data;int dense=0;
 #if API_FULL_NATIVE
         if(full_frame(data,size)){if(full_edit_valid(data+8+1215))goto answer;grid=data+8;dense=1;}
@@ -371,7 +389,7 @@ int main(int argc,char **argv) {
     if(!checked&&(custom||reset_sound))checked=audio_config(rows);
     if(!checked)checked=ready(is_look);
 #if API_FIXED_BANK
-    if(!checked&&is_look)checked=fixed_prepare(slot,data,size);
+    if(!checked&&is_look)checked=fixed_prepare(slot,data,size,look_id);
 #endif
     if(!checked&&is_look)for(unsigned i=0;i<name_count;i++)if(name_file(name_files[i],slot,argv[3],0)){checked=1;break;}
     unsigned journal_bytes=icon_masks?200000:(custom||reset_sound)?110000:1024;
@@ -384,6 +402,7 @@ int main(int argc,char **argv) {
         (custom&&space_for(2,53248,2,2))||writable(0)){rmdir(p);goto answer;}
     if(undo_begin(custom||reset_sound)){rmdir(p);goto cleanup;}
     if(save_state("running",argv[1])){rmdir(p);goto cleanup;}
+    mutation_started=1;
     if(!is_look&&custom_audio_available&&sound_shutdown_fix(1)){result=-1;goto operation_done;}
     if(is_look)result=install_look(slot,argv[3],data,size);
     else if(custom){if(!install_audio(selection,data,size,rows))result=sound_switch(selection,1);}
@@ -429,14 +448,15 @@ answer:
     fixed_close();
 #endif
     if(result){
+        printf("{\"state\":\"failed\",\"error\":\"%s\"",error);
+        if(error_number)printf(",\"errno\":%d",error_number);
+        if(write_command)printf(",\"write_attempted\":%s",mutation_started?"true":"false");
 #if API_FIXED_BANK
-        if(fixed_commit_started)printf("{\"state\":\"failed\",\"error\":\"%s\",\"files_committed\":true,\"task_committed\":%s,\"rollback_complete\":false"
-            "}\n",error,fixed_task_done?"true":"false"
-            );
+        if(fixed_commit_started)printf(",\"files_committed\":true,\"task_committed\":%s,\"rollback_complete\":false",fixed_task_done?"true":"false");
         else
 #endif
-        if(undo_fd>=0)printf("{\"state\":\"failed\",\"error\":\"%s\",\"rollback_complete\":%s}\n",error,undo_rolled_back?"true":"false");
-        else printf("{\"state\":\"failed\",\"error\":\"%s\"}\n",error);
+        if(undo_fd>=0)printf(",\"rollback_complete\":%s",undo_rolled_back?"true":"false");
+        puts("}");
     }else if(argc!=2&&strcmp(argv[1],"readback")&&strcmp(argv[1],"undo")&&strcmp(argv[1],"result")){
         const char *restart=!strcmp(argv[1],"look")?",\"reload_required\":true,\"restart_method\":\"battery_removal\",\"live_reload\":false,\"runtime_verified\":false":"";
         if(undo_path[0])printf("{\"state\":\"pending_reload\",\"menu_icons\":%s,\"undo\":\"%s\"%s}\n",icon_masks?"true":"false",strrchr(undo_path,'/')+1,restart);

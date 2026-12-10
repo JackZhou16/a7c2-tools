@@ -1,5 +1,211 @@
 # Development guide
 
+## Current 3.20 preparation (2026-12-10)
+
+The desktop LUT selector defaults to twelve slots and offers eighteen. The disabled selector uses six. Public generation expands the ordinary fixed CP bank, its native consumers, the AP model and all regional defaults. The camera API is compiled for the resulting count. USB and Wi-Fi return that API's advertised slots to the write editor.
+
+The ordinary 2.01 profile uses its original photo metadata path. Rebuilding the resident 4.x profile retains its existing captured-ID implementation. Output-family policy removes the optional pre-capture AP modules and disables controller entries for public 3.x output. Existing 4.x group output retains its available controller.
+
+The formal desktop package includes the production filesystem, trust and SSH helpers. Development smoke programs and third-party test datasets are excluded. Earlier 4.11 acceptance below records the historical scope.
+
+## Current acceptance scope: existing 4.11 base (2026-12-07)
+
+The owner scoped this work to existing 4.11 firmware. The official 2.01
+fresh-build entry retains its six-slot behavior and is outside this change.
+The local 4.11 implementation covers eighteen custom slots, capture-time IDs,
+B020/SR2 writers, file-derived playback text and Lightroom ID/DCP routing.
+Earlier seven-slot progress below is retained as implementation history.
+
+Final native namespace checks compare 47,616 AP producer cases at zero and
+4 GiB load biases. Nine modified CP gate/index families cover 2,304 selector
+cases. Original branches and the 255 sentinel remain intact. Full color
+arithmetic, cold-copy/Frame lifetime and settings/MR checks have separate
+evidence; these boundary counts do not measure complete ISP output.
+
+The current Windows candidate passes extracted-package and worker checks.
+Mac acceptance now selects slots 1 and 18 with distinct input looks, requires
+4.11 input/output headers and retained pre-capture, and checks eighteen-slot
+capacity. The assertions accept three actual Windows 4.11 build reports;
+twenty host tests pass, including staging all forty native sources without a
+sibling pre-capture checkout. Those sources were excluded by the blanket
+`desktop-assets/` ignore rule; the local rule now permits the existing
+`native-looks` source set, whose bytes match the Windows candidate. The Mac
+build still needs its existing data-asset reference updated from the old input.
+Native Mac execution is pending. The installed Lightroom plugin has not been
+replaced, and no camera write or release has taken place in this continuation.
+
+An additional joined metadata check executes the final CP boot, Frame capture
+and B020/SR2/B029 writers. Their actual B020/B029 output is placed into ten real
+JPEG/ARW copies and parsed by the final native MPR and AP event/scene snapshot
+code. Six custom photos then match DCPs through the frozen worker and packaged
+Lua; four factory-photo cases retain the native route. Changing the VM's bank
+after capture does not change the captured ID. Original photos and other
+development edits stay intact. This joins metadata boundaries without executing
+the complete CP photo-file serializer or physical screen.
+
+The joined check now continues through the final AP's native screen factory,
+converter, text-widget dispatch and original TextRM rasterizer in one AP VM.
+One playback scene processes all ten photo copies, renders six custom IDs and
+restores factory icons on four native photos. Leaving the scene destroys the
+label and releases both dictionaries once. Graphics/resource services remain
+explicit interface actors; the glyph output is not a physical framebuffer.
+
+## Captured look IDs in the Lightroom plugin (2026-12-07, local)
+
+RAW routing reads the B020 text by its numeric tag rather than the other,
+encrypted numeric CreativeStyle field. The captured short ID selects the
+registered source DCP independently of current slots and camera dates. Missing
+registrations stay unassigned; only photos without an ID use dated slot history.
+Original Sony short names require the same B029 distinction as camera playback.
+Numeric IDs retain leading zeroes. The plugin records the short ID in its existing
+`lookId` field after profile verification and preserves other development edits.
+
+Successful USB/SSH saves register ID/DCP pairs from the same parsed document used
+for transmission, without inventing a cold-activation time. Host profile failures
+leave the completed camera-write result intact. `raw_import.py --registry <plugin-registry> bind --id NC --dcp source.dcp`
+also associates an ID without requiring a slot or date; use the registry path in
+the plugin settings. The existing registry
+schema, dated records and retained DCP versions remain compatible.
+
+Desktop jobs read the installed plugin's existing Config.lua settings path,
+including older standalone installations. Plugin refreshes retain their library,
+registry and Adobe profile directories instead of switching to a new registry.
+
+## Current local eighteen-slot work (2026-12-07)
+
+Factory Sony ST/FL names, icons and playback remain original. Unframed playback
+ID text is exclusive to imported custom-look photos with a captured ID; older
+photos without an ID retain the native path. The format remains `/2`.
+
+The appended model, menu registration, indexed/captured readers and native MR
+now cover all eighteen custom slots at zero and4GiB load biases. Original menu
+records/maps remain intact. Native resource indexing and horizontal/portrait
+slot numbers have been checked. Actual AArch64 API imports into slots7,8,10,18
+match complete expected CP files; before/after files pass1,024 RAM/NOR cold-copy
+and Frame-lifetime cases. The product composer supports6->18 and18->18 locally;
+the seven-slot AP program remains byte-identical. Packaging stages40 source/ABI
+files. Defaults can grow only in the existing PP TAR members; native Sony CRC
+accepts the grown archive.
+
+The ordinary4.11 firmware entry now generates18 slots. Existing7->18 replaces
+the declared AP model and reuses the Frame-ID functions in place. Full native
+settings/codec/reset/scene/callback/rule checks pass at0/4GiB. Actual7->18 and
+18->18 FDATs with custom filters, both shutter sounds, portrait and SSH pass
+independent final-archive checks, preserving12 regional defaults and original
+ST/FL behavior. The source/ABI set now has40 files. The Windows package passes
+local frozen checks; Mac native packaging remains pending. No project Git operation,
+deployment, publication or camera access occurred.
+
+The actual Windows worker now completes the eighteen-slot build with both
+custom sounds, portrait and SSH. Its final archive preserves the original
+ST/FL converter, twelve regional defaults and pre-capture components. Model
+layout comes from compile-only offsets and a symbol companion, without JIT
+execution in the product. All7..18 layouts match native getter execution in
+developer tests; the seven/eighteen executable model ELFs remain byte-identical.
+
+## Optional four-character look identity (2026-12-04, local development)
+
+A7Look `/2` accepts optional root `id`, normalized to 1–4 ASCII uppercase
+letters/digits. Desktop, Android and iOS append its four NUL-padded bytes to the
+existing color body before artwork wrapping. The camera command removes this
+suffix before decoding the unchanged color recipe and saves it at fixed-slot
+offset `0x4C0`. Both color and identity use the existing source-file transaction
+and cold-copy boundary; running CP RAM is untouched. Anonymous replacements
+clear the selected identity. Rebuilding native rows preserves all other IDs.
+
+Local checks cover file/wire compatibility, Android and Swift core tests, actual
+AArch64 command processes on 4.11 file fixtures, rollback, and execution of the
+unchanged ARM boot-copy stub on RAM/NOR source branches. The consumer recognizer
+now checks retained look instruction spans while preserving the 4.11 precapture
+relay in retired padding. The API is generated from the current source and the
+composed component inputs.
+
+The companion precapture source adds capture-time ID to the existing Frame
+metadata node and writes its snapshot into B020/SR2 text buffers. Local native
+checks join the original AP event copy, scene snapshot producer and playback
+converter input. Playback now uses a separate original `view_string` allocated
+and destroyed by the native screen factory in all fourteen known scenes. The
+original icon remains on the factory-photo path. Original presenter arrays stay
+unchanged; creation flags for the additional label have call-scoped stack storage.
+The rejected icon-descriptor probe is not used. Component checks cover 280 scene
+transitions, original font rasterization, load relocation and an actual ARW
+MakerNote. Graphics services are explicit actors; a physical photo/framebuffer
+check remains pending, as do slot seven and eighteen-slot expansion.
+No deployment, camera write, Git operation or publication has taken place.
+
+The subsequent native slot audit corrected the live-status lookup from Auto
+Creative Look (`0x5E4`) to Current Look (`0x1D8`, canonical `0x1E1`). Existing
+helpers can be upgraded by replacing that one instruction. Native lookup tests
+cover all original menu entries and independent auto-look settings. The host
+binding reader now decodes each setting registration from its own leading
+attribute, rather than reading the following entry's attribute. The original
+base/eight-parameter bulk restore loops still have eighteen model entries;
+adding a nineteenth iteration would collide with the contrast attribute.
+
+The current seventh-slot component appends eleven native attributes after the
+original operation table. Native menu, editing, persistent-setting/MR and CP
+component checks are available. The ordinary desktop firmware entry and client
+slot selectors still require integration; eighteen-slot expansion is pending.
+
+The shared `desktopapp.lookidentity.prepare` module and companion composition
+command now build six or seven slots from existing4.11 components. The RC1
+seven-slot composition retains all six original color/ID records, adds a neutral
+ST slot, extends defaults and72 resources, and builds the actual camera command
+from the composed AP/CP. The9 RC1 pre-capture repair windows remain byte exact;
+existing state copies retain their destinations and lengths. New Frame functions
+append after the actual boot-copy extent instead of reusing an older fixed tail.
+Code copy grows from86,964 to88,856 bytes within the existing89,088-byte source
+window; the reserved1.5MiB RAM code region is a separate capacity.
+
+Local RC1 checks execute the actual AArch64 API import, native menu registration
+at0/4GiB, RAM/NOR cold copy and1,024 Frame-ID lifetime cases, B020/SR2 writers,
+and per-record Gamma/matrix/chroma/grid consumers. PyInstaller now explicitly
+includes37 required source/ABI files; rebuilding from this isolated source set
+produces byte-identical programs, defaults and72 resources. These are local
+component/composition results. The ordinary firmware UI, full archive pipeline
+and desktop/mobile slot selectors still need connection before the complete
+seventh-slot product slice and18-slot expansion. Published packages remain
+unchanged; no camera write, Git operation, deployment or publication occurred.
+
+
+The ordinary firmware action now accepts an existing six-slot4.11 component
+profile and builds its seven-slot unsigned FDAT. Independent checks cover all12
+regional templates, unchanged CP settings,86 untouched archive members and
+pre-capture core/binding. The original2.01 fresh-build branch remains six-slot.
+The existing-profile resource path preserves all14,692 original image payloads;
+it no longer recreates portrait banks from a template over unselected artwork.
+Sony original ST/FL and other original names/icons/playback remain native.
+Only imported custom-slot photos with a captured ID use the text label.
+The six importable defaults carry their approved NC/CC/NN/AS/RP/RN identities,
+with names, colors and artwork retained. No camera or published package changed.
+Desktop/mobile selectors and the complete seventh-slot product regression remain
+pending before18-slot expansion.
+
+## Seventh-slot product integration (2026-12-07, local)
+
+Desktop capability results populate the actual slot editor over USB and SSH.
+USB reuses the explicit connection's service session. Android and iOS follow
+the advertised slots; a known empty list stays empty. An unavailable selected
+target remains visible and cannot silently become slot1. The offline firmware
+picker accepts2.01/existing4.11 headers and preserves the4.11 update header.
+The2.01 fresh-build branch remains six-slot.
+
+Both first extension of a six-slot4.11 source and rebuilding an existing
+seven-slot source pass the ordinary unsigned firmware action with slots1/7,
+electronic+mechanical custom audio, portrait resources and SSH. Their AP/CP/MPR
+outputs are byte-identical. Rebuilds do not append code or default fields twice.
+Known sound-loader windows upgrade from current bytes. Existing SSH credentials
+and matching boot hooks are retained; an unchanged init2 is not rewritten.
+
+Independent final-archive checks cover twelve regional templates, untouched
+members, CP state-copy destinations/lengths, pre-capture repairs, AP/CP/MPR/API,
+sound aliases/closing silence and both image orientations. Sony original ST/FL
+display stays native. Actual AArch64 API fixtures check slot7 color/ID/name/icons,
+six-slot rejection and slot8 rejection. Android build/tests/lint, Swift Core and
+six-/seven-slot loopback SSH tests pass. Xcode/macOS builds and physical camera
+tests are separate. Eighteen-slot expansion, fresh2.01 integration and release
+packaging remain outstanding.
+
 ## 3.11 custom-look migration (2026-11-24)
 
 Fixed-look migration restores the native Gamma record load and both native Gamma calls before replacing the retired adapter code. Both legacy native-photo and full-record sources use precomputed fixed-bank curves. Release regression covers no looks, neutral slots, defaults, legacy looks, mixed types and a single selected slot crossed with factory, electronic, mechanical and both audio selections; original Gamma instructions and native record pointers are checked. These local and packaged tests do not establish physical cold-boot acceptance.

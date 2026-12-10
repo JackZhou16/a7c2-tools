@@ -8,6 +8,7 @@ import io
 import re
 import os
 import sys
+import json
 from profilepack import files as profile_files,archive_values
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,7 +17,7 @@ DRIVER = 'https://github.com/Timocop/libwdi-wdi-releases/releases/download/v1.0/
 
 def fetch(url):
     request = urllib.request.Request(url, headers={'User-Agent': 'A7C2Tools-Build'})
-    if re.fullmatch(r'https://api\.github\.com/repos/QAQLeonard/a7c2-fl23-research/releases/assets/[0-9]+', url):
+    if re.fullmatch(r'https://api\.github\.com/repos/QAQLeonard/a7c2-(?:fl23-research|tools)/releases/assets/[0-9]+', url):
         request.add_header('Accept','application/octet-stream')
         token=os.environ.get('GH_TOKEN')
         if token:request.add_unredirected_header('Authorization','Bearer '+token)
@@ -30,39 +31,89 @@ def fetch(url):
 PRESET_NAMES = tuple('slot%d.a7look' % slot for slot in range(1,7)) + (
     'credits.json','NOTICE.txt')
 OPTIONAL_PRESET_NAMES = ('CC-BY-NC-SA-4.0.txt',)
+FITTING_INPUTS = (
+    'src/looks/looktool/r5fit/data/context.npz',
+    'src/looks/looktool/r5fit/data/inputs.npz',
+    'src/looks/assets/cube-dcp-base.dcp',
+    'calibration/a7c2-2.01.virtual.npz',
+)
+
+
+def fitting_values(archive):
+    """Only the existing numerical/reference inputs; never code or programs."""
+    result={}
+    for relative in FITTING_INPUTS:
+        matches=[name for name in archive.namelist()if name==relative or name.endswith('/'+relative)]
+        if len(matches)>1:raise ValueError('Multiple build inputs: '+relative)
+        if matches:result[relative]=archive.read(matches[0])
+    return result
+
+
+def native_values(archive):
+    for name in archive.namelist():
+        if name not in ('catalog.json','default-six-v1/catalog.json')and not name.endswith(('/Profiles/catalog.json','/default-six-v1/catalog.json')):continue
+        catalog=json.loads(archive.read(name))
+        if catalog.get('schema')!='a7c2-install-looks/1':continue
+        rows=catalog.get('profiles',[])
+        if catalog.get('count')!=6 or [row.get('slot')for row in rows]!=list(range(1,7)):
+            raise ValueError('Expected the six native install looks')
+        prefix=name[:-len('catalog.json')]
+        values={'catalog.json':archive.read(name)}
+        for slot,row in enumerate(rows,1):
+            filename=f'slot{slot}.a7look'
+            if row.get('a7look')!=filename:raise ValueError('Native preset filename differs')
+            values[filename]=archive.read(prefix+filename)
+        for filename in ('README.zh-CN.md','credits.json','NOTICE.txt',*OPTIONAL_PRESET_NAMES):
+            if prefix+filename in archive.namelist():values[filename]=archive.read(prefix+filename)
+        return values
+    return None
 
 
 def import_presets(archive, root=ROOT):
-    """Import defaults and accepted profile pairs; never executable build inputs."""
+    """Import existing native/default packs and data; never executable inputs."""
     target=Path(root)/'desktop-assets/presets/default-six-v1'
     with zipfile.ZipFile(archive) as source:
-        candidates=[n for n in source.namelist() if n.endswith('/default-six-v1/slot1.a7look')
-                    or n=='slot1.a7look' or n=='default-six-v1/slot1.a7look']
-        if len(candidates)!=1:raise ValueError('Archive must contain one default-six-v1 pack')
-        prefix=candidates[0][:-len('slot1.a7look')]
-        # Read all required files before replacing an existing local pack.
-        values={name:source.read(prefix+name) for name in PRESET_NAMES}
-        values.update({name:source.read(prefix+name) for name in OPTIONAL_PRESET_NAMES
-                       if prefix+name in source.namelist()})
-        library=archive_values(source)
+        values=native_values(source)
+        if values is None:
+            candidates=[n for n in source.namelist() if n.endswith('/default-six-v1/slot1.a7look')
+                        or n=='slot1.a7look' or n=='default-six-v1/slot1.a7look']
+            if len(candidates)!=1:raise ValueError('Archive must contain one default-six-v1 pack')
+            prefix=candidates[0][:-len('slot1.a7look')]
+            # Read everything before replacing an existing local pack.
+            values={name:source.read(prefix+name) for name in PRESET_NAMES}
+            values.update({name:source.read(prefix+name) for name in OPTIONAL_PRESET_NAMES
+                           if prefix+name in source.namelist()})
+            library=archive_values(source)
+        else:library={}
+        numerical=fitting_values(source)
     target.mkdir(parents=True,exist_ok=True)
     for name,value in values.items():(target/name).write_bytes(value)
     library_root=Path(root)/'desktop-assets/profile-library-v1'
     for name,value in library.items():
         path=library_root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(value)
+    for name,value in numerical.items():
+        path=Path(root)/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(value)
     return target
 
 
 def export_presets(destination, root=ROOT):
     folder=Path(root)/'desktop-assets/presets/default-six-v1'
-    values={name:(folder/name).read_bytes() for name in PRESET_NAMES}
-    values.update({name:(folder/name).read_bytes() for name in OPTIONAL_PRESET_NAMES
-                   if (folder/name).is_file()})
-    library=profile_files(root)
+    if (Path(root)/'desktop-assets/profile-library-v1/catalog.json').is_file():
+        values={name:(folder/name).read_bytes() for name in PRESET_NAMES}
+        values.update({name:(folder/name).read_bytes() for name in OPTIONAL_PRESET_NAMES
+                       if (folder/name).is_file()})
+        library=profile_files(root)
+    else:
+        from profilepack import install_files
+        values={name:path.read_bytes()for name,path in install_files(root).items()}
+        library={}
     destination=Path(destination);destination.parent.mkdir(parents=True,exist_ok=True)
     with zipfile.ZipFile(destination,'w',zipfile.ZIP_DEFLATED) as output:
         for name,value in values.items():output.writestr('default-six-v1/'+name,value)
         for name,path in library.items():output.write(path,'profile-library-v1/'+name)
+        for name in FITTING_INPUTS:
+            path=Path(root)/name
+            if path.is_file():output.write(path,name)
     return destination
 
 
