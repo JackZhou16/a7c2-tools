@@ -18,7 +18,7 @@ def test_new_trust_session_archives_inert_temporary_files_before_runtime_probe(t
         return b'program'
     camera.read.side_effect=read
     job=SimpleNamespace(root=tmp_path,record=Mock())
-    def cleanup(*args):events.append('cleanup')
+    def cleanup(*args,**kwargs):events.append('cleanup')
     def probe(*args):
         events.append('probe')
         return dict(boot_id='fixture')
@@ -29,4 +29,4 @@ def test_new_trust_session_archives_inert_temporary_files_before_runtime_probe(t
         with backend.session(job):assert backend.camera is camera
     assert events[0]=='cleanup'
     assert events[-1]=='probe'
-    supersede.assert_called_once_with(camera,tmp_path/'evidence/superseded-temporary',job.record)
+    supersede.assert_called_once_with(camera,tmp_path/'evidence/superseded-temporary',job.record,keep=trustinstall.TRUST_TEMPS)

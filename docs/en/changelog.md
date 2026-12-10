@@ -2,6 +2,7 @@
 
 ## 3.20 release preparation (2026-12-10)
 
+- Archive inert probe leftovers before trust queries while retaining the original trust transaction files.
 - Handle malformed saved tasks during startup and retain unfinished SSH work for reconciliation.
 - Restore the five White Balance presets hidden by accessibility cleanup. The existing speech guards control accessibility audio.
 - Fix historical null LOOK records at startup, expanding look-list scrolling and the remembered browse directory. Handle cross-volume output moves and disappearing macOS metadata files.
