@@ -2,6 +2,7 @@
 
 ## 3.20 release preparation (2026-12-10)
 
+- Restore the five White Balance presets hidden by accessibility cleanup. The existing speech guards control accessibility audio.
 - Fix historical null LOOK records at startup, expanding look-list scrolling and the remembered browse directory. Handle cross-volume output moves and disappearing macOS metadata files.
 - Preserve partial API batches and unknown write outcomes. Report native undo-creation errno and whether target writes started. Archive existing temporary installation files before the first probe.
 - Add independent portrait-display enable/disable actions. Initialize FL2/FL3 Fade to one on first enable, preserving existing adjustments and differing saved values.
