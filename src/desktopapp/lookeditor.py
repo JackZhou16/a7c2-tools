@@ -126,6 +126,7 @@ class LookEditor(W.QWidget):
     def __init__(self,*,write_only=False,for_firmware=False):
         super().__init__();self.rows=[];self.slots=list(range(1,7));self._loading=False;self.write_only=write_only;self.for_firmware=for_firmware;self.setStyleSheet(STYLE)
         box=W.QVBoxLayout(self);box.setContentsMargins(0,0,0,0);box.setSpacing(12)
+        box.setSizeConstraint(W.QLayout.SetMinimumSize)
         top=W.QHBoxLayout();self.add=W.QPushButton('+ 添加外观' if for_firmware else '+ 添加操作项')
         self.add.clicked.connect(lambda:self.add_row());top.addWidget(self.add)
         self.instructions=label('选择槽位和 A7Look 文件，最多 6 款。' if for_firmware else
@@ -200,4 +201,6 @@ class LookEditor(W.QWidget):
              '自订 '+'、'.join(kept) if kept else '无（已启用槽位均在本次清单中）' if self.slots else '无已启用槽位'))
         errors=self.errors()
         self.validation.setText(' '.join(errors));self.validation.setVisible(bool(errors))
+        if self.layout() is not None:self.layout().invalidate()
+        self.updateGeometry()
         if not self._loading:self.changed.emit()

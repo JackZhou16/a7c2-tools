@@ -16,6 +16,7 @@ class Camera:
     def __exit__(self, *exc): return False
     def read(self, path, missing=False):
         if path == '/etc/ld.so.preload': return self.files.get('ld.so.preload')
+        if path.startswith('/tmp/jiritsu/'): return self.files.get(path.rsplit('/', 1)[-1])
         return b'program:' + path.encode()
     def temp_read(self, name, missing=False):
         if name not in self.files and not missing: raise FileNotFoundError(name)

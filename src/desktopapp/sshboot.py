@@ -17,10 +17,12 @@ test -x "$source/dropbear" && test -s "$source/hostkey" && test -s "$source/pass
 test -n "${1:-}" || exit 0
 umask 077
 /bin/busybox mkdir -p "$session"
+/bin/busybox rm -f "$session/dropbear" "$session/hostkey" "$session/password.hash" "$session/dropbear.pid" "$session/authorized_keys"
 /bin/busybox cp "$source/dropbear" "$source/hostkey" "$source/password.hash" "$session/"
 /bin/busybox test ! -s "$source/authorized_keys" || /bin/busybox cp "$source/authorized_keys" "$session/"
 /bin/busybox chmod 700 "$session" "$session/dropbear"
 /bin/busybox chmod 600 "$session/hostkey" "$session/password.hash"
+/bin/busybox test ! -f "$session/authorized_keys" || /bin/busybox chmod 600 "$session/authorized_keys"
 cd "$session"
 exec ./dropbear -F -p "$1:2222" -r "$session/hostkey" -D . -P "$session/dropbear.pid" -K 0 -I 0
 '''
@@ -44,12 +46,13 @@ def patch_startup(original):
     addition=b'    /usr/lib/a7c2-tools/ssh/wifi-ssh </dev/null >/dev/null 2>&1 &\n'
     if original is None or original.count(marker)!=1:
         raise ValueError('Original C2 startup seam differs')
-    from .startup import patch_log_hook
+    from .startup import LOG_HOOK, patch_log_hook
     original=patch_log_hook(original)
     if b'wifi-ssh' in original:
-        if original.count(b'wifi-ssh')==1 and marker+addition in original:return original
-        raise ValueError('Existing C2 Wi-Fi SSH startup seam differs')
-    return original.replace(marker,marker+addition,1)
+        if original.count(b'wifi-ssh')==1 and original.count(addition)==1:
+            original=original.replace(addition,b'',1)
+        else:raise ValueError('Existing C2 Wi-Fi SSH startup seam differs')
+    return original.replace(LOG_HOOK,LOG_HOOK+addition,1)
 
 
 def installed_credentials(usr):

@@ -53,6 +53,7 @@ def backup_records(raw):
     from pmca.backup import BackupFile
     result=[]
     for m in re.finditer(b'BK4\0',raw):
+        if m.start()<12:continue
         try:b=BackupFile(io.BytesIO(raw[m.start()-12:]))
         except Exception:continue
         result.append(dict(b.listProperties()))

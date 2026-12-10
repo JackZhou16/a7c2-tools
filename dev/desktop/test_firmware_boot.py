@@ -112,6 +112,7 @@ def test_final_package_audits_actual_wbi_and_crc(kind,tmp_path):
 
 
 def test_ssh_only_adds_async_dispatch_after_vendor_boot():
+    from desktopapp import startup
     original=b'#!/bin/busybox sh\nif true; then\n    /usr/bin/bootin.elf &\nfi\necho continue\n'
     revised=sshboot.patch_startup(original)
     addition=b'    /usr/lib/a7c2-tools/ssh/wifi-ssh </dev/null >/dev/null 2>&1 &\n'

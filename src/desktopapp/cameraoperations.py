@@ -90,15 +90,16 @@ def run(action,args,job,*,connection=None):
         write_json(record,state)
         return state
     with session as channel:
+        if had_unknown:
+            return observe_incomplete(cameraapi.call(channel,'task'))
         if query:
             response=cameraapi.call(channel,'task')
             if had_unknown or previous.get('phase')in ('PARTIALLY_APPLIED','REJECTED'):
                 return observe_incomplete(response)
         else:
-            info=cameraapi.preflight(channel,look=look or had_unknown)
+            info=cameraapi.preflight(channel,look=look)
             state['available_slots']=info.get('slots',[])
             if info.get('api_protocol')!=2:raise ValueError('请先使用含最新版机内 API 的 3.10 固件；本次没有写入。')
-            if had_unknown:return observe_incomplete(info)
             if look:
                 for slot,_,packet in rows:
                     if slot not in info.get('slots',[]):raise ValueError('此槽位未启用：'+str(slot))
@@ -118,12 +119,13 @@ def run(action,args,job,*,connection=None):
                         if type(response.get('errno'))is int:reason+=' (errno %d)'%response['errno']
                         raise RuntimeError(reason)
             except BaseException as exc:
-                # Retain the unknown result while observing the current task.
                 replied=state.get('phase')=='REPLIED'
-                phase='ROLLED_BACK'if replied and response.get('rollback_complete')else'NEEDS_REVIEW'
+                committed=sum(1 for row in results if isinstance(row.get('response'),dict) and row['response'].get('state')=='pending_reload')
+                phase='ROLLED_BACK'if replied and not committed and response.get('rollback_complete')else'NEEDS_REVIEW'
                 if replied and response.get('write_attempted')is False:
-                    phase='PARTIALLY_APPLIED'if len(results)>1 else'REJECTED'
+                    phase='PARTIALLY_APPLIED'if committed else'REJECTED'
                 state.update(phase=phase,error=str(exc))
+                if committed:state['partial_commits']=committed
                 if not replied:
                     try:state['observed_task']=cameraapi.call(channel,'task')
                     except Exception:pass

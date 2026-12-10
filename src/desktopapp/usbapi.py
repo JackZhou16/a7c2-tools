@@ -15,6 +15,13 @@ class ApiNotStarted(RuntimeError):
     """The adaptor child failed before executing the installed API."""
 
 
+def _other_temp_names():
+    from looktool.devicesession import TEMP_NAMES
+    from looktool.checkpointjob import TEMPS
+    return sorted((TEMP_NAMES|TEMPS|{'a7c2-preview-staged.so','shutter.staged.so',
+                                     'shutter.probe.result','shutter.custom.lease'})-set(NAMES))
+
+
 class Connection:
     def __init__(self,workspace,*,zig=None,drivers_prepared=False,camera=None):
         self.workspace=Path(workspace);self.workspace.mkdir(parents=True,exist_ok=True)
@@ -82,6 +89,10 @@ class Connection:
         payload=data or b''
         if len(payload)>51200:raise ValueError('Camera command payload exceeds limit')
         request=bytes([len(arguments)])+b''.join(v.encode('utf-8')+b'\0' for v in arguments)+payload
+        # Never touch or overwrite an unresolved temporary state from another worker namespace.
+        for name in _other_temp_names():
+            if self._read(name,True) is not None:
+                raise RuntimeError('相机存在未处理的其他临时工作文件（'+name+'）；保留现场，不重复写入。')
         # A read-only reconciliation may collect a previously finished request.
         # The saved exit report is emitted only after the API child has exited.
         old=self._read('a7c2.api.result',True)

@@ -2,6 +2,7 @@
 
 ## 3.20 release preparation (2026-12-10)
 
+- Adopt reviewed firmware input bounds and transaction fixes while retaining expanded slots, photo IDs and existing rebuild compatibility.
 - Handle the reported 1492 session stamp and retry temporarily blocked core task saves.
 - Archive inert probe leftovers before trust queries while retaining the original trust transaction files.
 - Handle malformed saved tasks during startup and retain unfinished SSH work for reconciliation.
