@@ -666,6 +666,7 @@ def test_detach_daemon_lowers_background_priority(tmp_path):
         pytest.skip('A POSIX host C compiler is required')
     source = tmp_path / 'prio_harness.c'
     source.write_text(
+        '#define _GNU_SOURCE\n'
         '#define WIFI_SSH_TEST 1\n'
         '#include <sys/resource.h>\n'
         'static int prio_calls = 0, prio_which = -1, prio_who = -1, prio_val = -1;\n'

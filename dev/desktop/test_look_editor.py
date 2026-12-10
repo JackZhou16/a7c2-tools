@@ -137,7 +137,11 @@ class LookEditorTests(unittest.TestCase):
         write_json(data_root()/'desktop.json',dict(look_direct_work=str(root),look_job_dir=str(job)))
         self.assertEqual(self.window().look_pending_state()[1]['phase'],'NEEDS_REVIEW')
         for bad in (None,[],'text',dict(phase='NEEDS_REVIEW',bundle_options=None,journal=None,forward_name_build=None,error=None),
-                    dict(phase='NEEDS_REVIEW',bundle_options=dict(looks=None,reset_slots=None,slot_operations=[None,'x',dict(slot='2')]))):
+                    dict(phase='NEEDS_REVIEW',bundle_options=dict(looks=None,reset_slots=None,slot_operations=[None,'x',dict(slot='2')])),
+                    dict(phase='NEEDS_REVIEW',bundle_options=dict(slot_operations=[dict(slot=1,action='write',path=['old'])])),
+                    dict(phase='NEEDS_REVIEW',bundle_options=dict(looks=[dict(slot=1,action='write',name={'old':True})])),
+                    dict(phase='NEEDS_REVIEW',bundle_options=dict(slot_operations=[dict(slot=1,action='write',file=42)])),
+                    dict(phase='NEEDS_REVIEW',mode='look_import',slot=1,name=42)):
             (root/'direct.private.json').write_text(json.dumps(bad),encoding='utf-8')
             window=self.window();pending=window.look_pending_state()
             self.assertIsNotNone(pending)

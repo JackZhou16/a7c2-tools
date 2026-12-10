@@ -934,7 +934,10 @@ class Window(W.QMainWindow):
     @staticmethod
     def pending_look_operations(prior,state):
         """Rebuild the saved slot list for display; malformed rows are skipped, never written."""
-        def rows(value):return [r for r in value if isinstance(r,dict) and isinstance(r.get('slot'),int)] if isinstance(value,list) else []
+        def rows(value):
+            if not isinstance(value,list):return []
+            return [r for r in value if isinstance(r,dict) and isinstance(r.get('slot'),int)
+                    and all(r.get(key) is None or isinstance(r.get(key),str) for key in ('path','file','name'))]
         options=state.get('bundle_options');options=options if isinstance(options,dict) else {}
         by_slot={r['slot']:r for r in rows(options.get('looks'))}
         reset=[n for n in options.get('reset_slots') or [] if isinstance(n,int)] if isinstance(options.get('reset_slots'),list) else []
@@ -943,7 +946,7 @@ class Window(W.QMainWindow):
         if not operations and state.get('mode')=='slot_default' and isinstance(slot,int):operations=[dict(slot=slot,action='restore')]
         if not operations and state.get('mode')=='look_import' and isinstance(slot,int):
             operations=[dict(slot=slot,action='write',path=str(Path(prior)/'reference.a7look'),name=state.get('name') or '')]
-        return [dict(r,**{k:v for k,v in by_slot.get(r['slot'],{}).items() if k!='slot'}) if r.get('action')=='write' else r for r in operations]
+        return rows([dict(r,**{k:v for k,v in by_slot.get(r['slot'],{}).items() if k!='slot'}) if r.get('action')=='write' else r for r in operations])
 
     def look_batch_args(self):
         return self.direct_args('look',operations=self.look_editor.values())
@@ -1354,7 +1357,7 @@ class Window(W.QMainWindow):
         for button in self.buttons:button.setEnabled(True)
         self.stop.setEnabled(False);self.process.deleteLater();self.process=None
         self.refresh_status_dot()
-        if success and action in ('direct_looks_import','direct_verify')and result.get('mode')in ('install_all','look_import','slot_default')and result.get('phase')in ('COMPLETED','AWAITING_RELOAD','LOADED','COMPLETE'):
+        if success and action=='direct_looks_import'and result.get('mode')in ('install_all','look_import','slot_default')and result.get('phase')in ('COMPLETED','AWAITING_RELOAD','LOADED','COMPLETE'):
             self.look_editor.set_operations([])
         self.refresh_look_controls();self.refresh_factory_controls();self.refresh_trust_controls()
         self.install_guide.finished(status,success);self.install_guide.refresh()
