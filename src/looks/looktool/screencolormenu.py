@@ -1,7 +1,7 @@
 """Real-time in-camera Sony menu for LCD color temperature and color calibration.
 
 Repurposes the already-disabled Setup -> Accessibility -> Screen Reader menu
-(0x7d0..0x7d4) while keeping the screen-reader speech gate (0x17b06ec) locked
+(0x7d0..0x7d3) while keeping the screen-reader speech gate (0x17b06ec) locked
 OFF and speech audio deleted. Dial changes and BK4 boot restores route through
 AP -> CP BB IPC cmd 0x0164 (dev = 1 LCD) to the thread-safe CP live VPH engine
 resident in A7_FIXED (0x02702000 code / 0x02881000 state). EVF (slot = 2 /
@@ -47,24 +47,24 @@ AP_BB_SEND_FN = 0x34E552C
 
 AP_HELPER_SITES = (
     (0x1C11E00, bytes.fromhex('001040b97bd42314')),  # 0x7d1 setting (On/Off)
-    (0x1C11FE8, bytes.fromhex('001040b901d42314')),  # 0x7d3 speed (7-step Color Temp)
-    (0x1C120DC, bytes.fromhex('001040b9c4d32314')),  # 0x7d4 volume (16-step Color Profile)
+    (0x1C11EF4, bytes.fromhex('001040b93ed42314')),  # 0x7d2 speed (7-step Color Temp)
+    (0x1C11FE8, bytes.fromhex('001040b901d42314')),  # 0x7d3 volume (16-step Color Profile)
 )
 
-AP_CLAMP_WINDOWS = voicelock.WINDOWS[1:]  # Keep 0x7d1/0x7d3/0x7d4 unclamped for menu control
+AP_CLAMP_WINDOWS = voicelock.WINDOWS[1:]  # Keep 0x7d1 unclamped for menu control
 
 AP_CONTEXT = (
     (AP_CAVE_VA - 8, bytes.fromhex('1f1c0072a00b0054')),
     (AP_CAVE_VA, bytes.fromhex('a13d02d0731d0290')),
     (0x1C11E00 - 8, bytes.fromhex('420040b9220000b9')),
     (0x1C11E00 + 8, bytes.fromhex('c0035fd6fd7bb9a9')),
+    (0x1C11EF4 - 8, bytes.fromhex('420040b9220000b9')),
+    (0x1C11EF4 + 8, bytes.fromhex('c0035fd6fd7bb9a9')),
     (0x1C11FE8 - 8, bytes.fromhex('420040b9220000b9')),
     (0x1C11FE8 + 8, bytes.fromhex('c0035fd6fd7bb9a9')),
-    (0x1C120DC - 8, bytes.fromhex('420040b9220000b9')),
-    (0x1C120DC + 8, bytes.fromhex('c0035fd6fd7bb9a9')),
 )
 
-# 7-step Color Temp (0x7d3 speed raw 0..6; Sony factory default raw=4 -> Standard)
+# 7-step Color Temp (0x7d2 speed raw 0..6; Sony factory default raw=4 -> Standard)
 TEMP_STEPS = (
     {'raw': 0, 'id_suffix': 0x2008785, 'label_zh': '暖 +4 (A4)', 'label_en': 'Warm +4 (A4)', 'temp_ab': 4.0},
     {'raw': 1, 'id_suffix': 0x2008784, 'label_zh': '暖 +3 (A3)', 'label_en': 'Warm +3 (A3)', 'temp_ab': 3.0},
@@ -75,7 +75,7 @@ TEMP_STEPS = (
     {'raw': 6, 'id_suffix': 0x2008788, 'label_zh': '冷 -2 (B2)', 'label_en': 'Cool -2 (B2)', 'temp_ab': -3.0},
 )
 
-# 16-step Color Profiles (0x7d4 volume displayed as display = 15 - (raw & 0xf); raw=8 -> 7)
+# 16-step Color Profiles (0x7d3 volume displayed as display = 15 - (raw & 0xf); raw=8 -> 7)
 COLOR_PROFILES = (
     {'display': 0,  'name_zh': '原厂直通',       'name_en': 'Stock Neutral',       'cfg': {}},
     {'display': 1,  'name_zh': '偏绿 G+1',       'name_en': 'Tint Green +1',       'cfg': {'tint_gm': -1.5}},
@@ -247,17 +247,17 @@ def assemble_ap_helper():
     # [sp+0x10]: saved w9 (attr)
     # [sp+0x14..0x1d]: 10-byte BB IPC msg <HHHHBB = (0x200d, 0x0164, 0x000a, 0x8001, dev=1, cmd)
     # [sp+0x20..0x2f]: zero-filled 16-byte reply buffer
-    emit(0xB9401009)  # ldr w9, [x0, #0x10]     ; attr (0x7d1, 0x7d3, 0x7d4)
+    emit(0xB9401009)  # ldr w9, [x0, #0x10]     ; attr (0x7d1, 0x7d2, 0x7d3)
     emit(0xF940000A)  # ldr x10, [x0]           ; val ptr
     emit(0xB940014A)  # ldr w10, [x10]          ; w10 = val
     emit(0x12000D4A)  # and w10, w10, #0xf      ; low 4 bits
-    emit(0x711F4D3F)  # cmp w9, #0x7d3          ; attr vs Speed(0x7d3)
-    pos_beq_speed = len(code); emit(0)  # b.eq is_speed
-    pos_bhi_vol = len(code); emit(0)    # b.hi is_vol (0x7d4)
+    emit(0x711F493F)  # cmp w9, #0x7d2          ; attr vs Speed(0x7d2)
+    pos_beq_speed = len(code); emit(0)  # b.eq is_speed (0x7d2 -> 0x00..0x06)
+    pos_bhi_vol = len(code); emit(0)    # b.hi is_vol   (0x7d3 -> 0x10..0x1f)
     emit(0x321B014A)  # orr w10, w10, #0x20     ; 0x7d1: cmd = 0x20 | (val & 0xf)
     pos_b_send1 = len(code); emit(0)    # b send
     vol_va = here()
-    emit(0x321C014A)  # orr w10, w10, #0x10     ; 0x7d4: cmd = 0x10 | (val & 0xf)
+    emit(0x321C014A)  # orr w10, w10, #0x10     ; 0x7d3: cmd = 0x10 | (val & 0xf)
     speed_va = here()
     send_va = here()
     emit(0xA9BD7BFD)  # stp x29, x30, [sp, #-0x30]!

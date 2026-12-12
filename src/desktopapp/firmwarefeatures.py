@@ -120,6 +120,11 @@ def resources(current,records,features,selected=(),*,existing_profile=False):
             files[f'/share/app/image_{group:02d}_23_IPSX.uxc']=raw
     if features.get('screen_color') and features['screen_color'].get('in_camera_menu'):
         from looktool import screencolormenu
+        # Align BK4 Screen Reader keys (0x7d1=0 ON, 0x7d2=4 Standard, 0x7d3=8 Boot Default)
+        wanted[0][voicelock.SETTING]=b'\4'
+        for key,value in ((0x02cf0474,b'\0'),(0x02cf0476,b'\x08')):
+            if key in records[0] and len(records[0][key].data)==1:
+                wanted[0][key]=value
         for fname in screencolormenu.UXC_LABELS_BY_FILE:
             raw_uxc=current.get('strings/'+fname)
             if raw_uxc is not None:

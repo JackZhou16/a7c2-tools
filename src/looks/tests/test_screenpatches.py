@@ -92,8 +92,8 @@ def test_generate_patches_and_cli_with_mocked_exiftool(tmp_path):
     sr, sg, sb = skin.getpixel((10, 10))
     assert abs(sr - 241) <= 3 and abs(sg - 149) <= 3 and abs(sb - 108) <= 3
 
-    # Overwrite protection rejects duplicate target without overwrite=True
-    with pytest.raises(ValueError, match='already exists'):
+    # Overwrite protection raises FileExistsError (used by desktopapp overwrite prompt)
+    with pytest.raises(FileExistsError, match='already exists'):
         screenpatches.generate_patches(
             donor, out_dir, preset='grayscale18', size=(64, 48), exiftool_path=fake_tool, runner=fake_runner
         )
@@ -157,3 +157,36 @@ def test_screen_patches_cli_custom_json_and_executable(tmp_path, capsys):
     assert out_data['patches'][1]['rgb'] == [10, 20, 30]
     assert (out_dir / 'PAT00010.JPG').is_file()
     assert (out_dir / 'PAT00011.JPG').is_file()
+
+
+@pytest.mark.skipif(not HAS_PIL, reason='Pillow required to test donor collision guard')
+def test_generate_patches_blocks_donor_overwrite_and_bad_inputs(tmp_path):
+    from PIL import Image
+
+    dcim = tmp_path / 'DCIM'
+    dcim.mkdir()
+    donor = dcim / 'DSC00001.JPG'
+    Image.new('RGB', (64, 48), (11, 22, 33)).save(donor, format='JPEG', quality=95)
+    donor_bytes = donor.read_bytes()
+
+    fake_tool = tmp_path / 'exiftool'
+    fake_tool.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+    fake_tool.chmod(0o755)
+
+    # Even with overwrite=True, colliding with the donor JPEG must be refused before unlinking it
+    with pytest.raises(ValueError, match='overwrite donor'):
+        screenpatches.generate_patches(
+            donor,
+            dcim,
+            preset='primaries9',
+            size=(64, 48),
+            exiftool_path=fake_tool,
+            overwrite=True,
+        )
+    assert donor.read_bytes() == donor_bytes
+
+    # Reject bools and unsafe filename prefixes
+    with pytest.raises(ValueError, match='quality'):
+        screenpatches.generate_patches(donor, tmp_path / 'bad_q', quality=True, exiftool_path=fake_tool)
+    with pytest.raises(ValueError, match='prefix'):
+        screenpatches.generate_patches(donor, tmp_path / 'bad_p', prefix='..DSC', exiftool_path=fake_tool)

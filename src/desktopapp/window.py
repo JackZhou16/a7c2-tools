@@ -807,6 +807,7 @@ class Window(W.QMainWindow):
             self.screen_saturation.setValue(preset['saturation'])
             idx=self.screen_gamma.findData(preset['gamma'])
             if idx>=0:self.screen_gamma.setCurrentIndex(idx)
+            self.screen_rgb_custom.setChecked(False)
         self.screen_preset.currentIndexChanged.connect(apply_screen_preset)
         def refresh_screen_color():
             on=self.local_screen_color.isChecked()

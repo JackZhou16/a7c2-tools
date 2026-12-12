@@ -150,7 +150,13 @@ def test_firmwarefeatures_compose_static_and_live_menu(tmp_path, monkeypatch):
             self.data = bytes(size)
 
     records = [
-        {voicelock.SETTING: _Rec(1), voicelock.TRIGGER: _Rec(1), verticalpersist.SETTING: _Rec(1)},
+        {
+            voicelock.SETTING: _Rec(1),
+            voicelock.TRIGGER: _Rec(1),
+            0x02CF0474: _Rec(1),
+            0x02CF0476: _Rec(1),
+            verticalpersist.SETTING: _Rec(1),
+        },
         {},
     ]
     current_static = {
@@ -166,7 +172,7 @@ def test_firmwarefeatures_compose_static_and_live_menu(tmp_path, monkeypatch):
         'plan',
         lambda cur, recs, sel, init: ({**cur}, [{}, {}], {}),
     )
-    _, _, _, files_static, meta_static = firmwarefeatures.compose(
+    _, wanted_static, _, files_static, meta_static = firmwarefeatures.compose(
         current_static,
         records,
         dict(
@@ -179,6 +185,7 @@ def test_firmwarefeatures_compose_static_and_live_menu(tmp_path, monkeypatch):
         ),
     )
     assert meta_static['screen_color'] is not None and meta_static['screen_color']['gamma_en']
+    assert wanted_static[0][voicelock.SETTING] == b'\x01'
     assert '/share/app/string_simplifiedchinese_func_j.uxc' not in files_static
 
     # 2. Live in-camera menu mode via firmwarefeatures.compose(custom_looks=True, custom_slots=6)
@@ -196,7 +203,7 @@ def test_firmwarefeatures_compose_static_and_live_menu(tmp_path, monkeypatch):
     current_live = dict(current_static)
     current_live['strings/string_simplifiedchinese_func_j.uxc'] = usr['/share/app/string_simplifiedchinese_func_j.uxc']
     current_live['strings/string_english_func_j.uxc'] = usr['/share/app/string_english_func_j.uxc']
-    target_live, _, _, files_live, meta_live = firmwarefeatures.compose(
+    target_live, wanted_live, _, files_live, meta_live = firmwarefeatures.compose(
         current_live,
         records,
         dict(
@@ -213,6 +220,9 @@ def test_firmwarefeatures_compose_static_and_live_menu(tmp_path, monkeypatch):
     assert screencolormenu.active_ap(target_live['appFw.so'])
     assert screencolormenu.active_cp_live(target_live['cpapp-b.bin'])
     assert not voicelock.wb_presets_hidden(target_live['appFw.so'])
+    assert wanted_live[0][0x02CF0474] == b'\x00'
+    assert wanted_live[0][voicelock.SETTING] == b'\x04'
+    assert wanted_live[0][0x02CF0476] == b'\x08'
     assert meta_live['screen_color']['in_camera_menu'] is True
     assert meta_live['screen_color']['live_code_present'] is True
     assert '/share/app/string_simplifiedchinese_func_j.uxc' in files_live
@@ -317,7 +327,7 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     ap_patched = screencolormenu.patch_ap(voicelock.patch(usr['/lib/appFw.so']))
     assert screencolormenu.active_ap(ap_patched)
 
-    # 1. AArch64 Unicorn: run 0x17b06ec (speech gate) + 0x1c11e00 (0x7d1) + 0x1c11fe8 (0x7d3) + 0x1c120dc (0x7d4)
+    # 1. AArch64 Unicorn: run 0x17b06ec (speech gate) + 0x1c11e00 (0x7d1) + 0x1c11ef4 (0x7d2) + 0x1c11fe8 (0x7d3) + stock 0x1c120dc (0x7d4)
     uc64 = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     for start, size in ((0x017B0000, 0x2000), (0x01C11000, 0x2000)):
         uc64.mem_map(start, size)
@@ -346,7 +356,7 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     uc64.emu_start(0x017B06EC, 0x1000FFF0)
     assert uc64.reg_read(UC_ARM64_REG_W0) == 0
 
-    def run_ap_commit(entry_va, attr, val):
+    def run_ap_commit(entry_va, attr, val, *, expect_ipc=True):
         captured_ipc.clear()
         captured_notify.clear()
         uc64.reg_write(UC_ARM64_REG_SP, 0x10008000)
@@ -356,19 +366,23 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
         uc64.reg_write(UC_ARM64_REG_X30, 0x1000FFF0)
         uc64.emu_start(entry_va, 0x1000FFF0)
         assert uc64.reg_read(UC_ARM64_REG_SP) == 0x10008000
-        assert len(captured_ipc) == 1 and len(captured_notify) == 1
+        assert len(captured_notify) == 1 and captured_notify[0] == attr
+        if not expect_ipc:
+            assert captured_ipc == []
+            return None
+        assert len(captured_ipc) == 1
         ep, msg, sz, rsz = captured_ipc[0]
         assert ep == 0x92840747 and sz == 10 and rsz == 12
         hdr = struct.unpack('<HHHHBB', msg)
         assert hdr[:5] == (0x200D, 0x0164, 0x000A, 0x8001, 1)
-        assert captured_notify[0] == attr
         return hdr[5]
 
-    cmd_temp_a3 = run_ap_commit(0x1C11FE8, 0x7D3, 1)    # Speed raw=1 -> Warm A3
-    cmd_prof_15 = run_ap_commit(0x1C120DC, 0x7D4, 0)    # Volume raw=0 -> display=15 (sRGB2.2+Green)
-    cmd_prof_9 = run_ap_commit(0x1C120DC, 0x7D4, 6)     # Volume raw=6 -> display=9 (Sat+2)
-    cmd_off = run_ap_commit(0x1C11E00, 0x7D1, 1)        # Setting=1 -> OFF
-    cmd_on = run_ap_commit(0x1C11E00, 0x7D1, 0)         # Setting=0 -> ON
+    cmd_temp_a3 = run_ap_commit(0x1C11EF4, 0x7D2, 1)    # 0x7d2 Speed raw=1 -> Warm A3
+    cmd_prof_15 = run_ap_commit(0x1C11FE8, 0x7D3, 0)    # 0x7d3 Volume raw=0 -> display=15 (sRGB2.2+Green)
+    cmd_prof_9 = run_ap_commit(0x1C11FE8, 0x7D3, 6)     # 0x7d3 Volume raw=6 -> display=9 (Sat+2)
+    cmd_off = run_ap_commit(0x1C11E00, 0x7D1, 1)        # 0x7d1 Setting=1 -> OFF
+    cmd_on = run_ap_commit(0x1C11E00, 0x7D1, 0)         # 0x7d1 Setting=0 -> ON
+    assert run_ap_commit(0x1C120DC, 0x7D4, 1, expect_ipc=False) is None  # 0x7d4 Long Press stays unhooked
     assert (cmd_temp_a3, cmd_prof_15, cmd_prof_9, cmd_off, cmd_on) == (0x01, 0x10, 0x16, 0x21, 0x20)
 
     # 2. Thumb-2 CP Unicorn: load real 2.01 cpapp-b.bin + LIVE_CODE_VA + LIVE_STATE_VA + MMIO

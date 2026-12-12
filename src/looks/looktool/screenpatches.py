@@ -189,14 +189,23 @@ def generate_patches(
         with Image.open(donor_path) as im:
             target_size = (int(im.width), int(im.height))
     else:
-        if len(size) != 2 or int(size[0]) <= 0 or int(size[1]) <= 0:
+        if len(size) != 2 or any(isinstance(v, bool) for v in size) or int(size[0]) <= 0 or int(size[1]) <= 0:
             raise ValueError('Invalid patch dimensions: ' + repr(size))
         target_size = (int(size[0]), int(size[1]))
 
-    if not (1 <= int(quality) <= 100):
+    if isinstance(quality, bool) or not (1 <= int(quality) <= 100):
         raise ValueError('JPEG quality must be in [1, 100]')
-    if not prefix or '/' in prefix or '\\' in prefix:
+    if (
+        not isinstance(prefix, str)
+        or not prefix
+        or '/' in prefix
+        or '\\' in prefix
+        or '..' in prefix
+        or any(ord(ch) < 32 or ch.isspace() for ch in prefix)
+    ):
         raise ValueError('Invalid filename prefix: ' + repr(prefix))
+    if isinstance(start_index, bool):
+        raise ValueError('Invalid start_index: ' + repr(start_index))
     start_idx = int(start_index)
     if start_idx < 0:
         raise ValueError('start_index must be >= 0')
@@ -205,13 +214,16 @@ def generate_patches(
     tool = resolve_exiftool(exiftool_path, allow_download=allow_download)
 
     out_dir = Path(output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     targets = [out_dir / f'{prefix}{start_idx + i:05d}.JPG' for i in range(len(patch_list))]
     manifest_path = out_dir / 'patches.json'
+    donor_resolved = donor_path.resolve()
+    if donor_resolved == manifest_path.resolve() or any(t.resolve() == donor_resolved for t in targets):
+        raise ValueError('Output path would overwrite donor JPEG; pick a different output directory, prefix, or start_index')
     if not overwrite:
         for p in [*targets, manifest_path]:
             if p.exists():
-                raise ValueError('Output already exists (pass overwrite=True to replace): ' + str(p))
+                raise FileExistsError('Output already exists (pass overwrite=True to replace): ' + str(p))
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     records = []
     run_kwargs = {'capture_output': True, 'text': True, 'timeout': 30}
