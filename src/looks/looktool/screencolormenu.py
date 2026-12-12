@@ -25,16 +25,16 @@ FLAG_LIVE_MAGIC = 0xB0
 
 # CP hook sites and fixed targets
 CP_BASE = screencolor.BASE
-CP_IPC_HOOK_FILE = 0x5CBBE8                      # 0x6d3be8
-CP_IPC_ORIG_BL = bytes.fromhex('26f73cf5')       # bl 0x1fa664
-CP_IPC_TARGET = 0x1FA664
+CP_IPC_HOOK_FILE = 0x5CBBB4                      # 0x6d3bb4 (runs before vtable[0x40c] & VDF[0x6c8c] store)
+CP_IPC_ORIG_BL = bytes.fromhex('25f742f1')       # bl 0x1f8e3c
+CP_IPC_TARGET = 0x1F8E3C
 VPH_SLOT0_DIRTY_VA = 0x0229BD10                  # *(0x0229bc50 + 0*0xe8 + 0xc0), polled by 0xbe2866(0)
 VPH_SLOT_CH_TABLE_VA = 0x01A7E808                # slot -> VPH hw_ch table (slot 0 at +0)
 VPH_SET_RGBGAIN_VA = 0x00BE75B8                  # VPH_SetRgbGain(b, g, r, hw_ch)
 
 CP_LIVE_CONTEXT = screencolor.CONTEXT + (
-    (CP_IPC_HOOK_FILE - 8, bytes.fromhex('48b115f8011f0198')),
-    (CP_IPC_HOOK_FILE + 4, bytes.fromhex('0646002e18bf0526')),
+    (CP_IPC_HOOK_FILE - 8, bytes.fromhex('8969884701a92246')),
+    (CP_IPC_HOOK_FILE + 4, bytes.fromhex('0198052601381f28')),
 )
 
 # AP (appFw.so AArch64) locations
@@ -99,9 +99,9 @@ UXC_LABELS_ZH = {
     0x02008776: '屏幕色彩调节',
     0x02008777: '实时调节后背LCD的色温、色调、饱和度与伽马（固件内置）。',
     0x02008778: '开启LCD屏幕色彩实时调节。',
-    0x02008779: '暖色温 +3 (A3)',
+    0x02008779: '暖色温 +1 (A1)',
     0x0200877A: '暖色温 +2 (A2)',
-    0x0200877B: '暖色温 +1 (A1)',
+    0x0200877B: '暖色温 +3 (A3)',
     0x0200877C: '暖色温 +4 (A4)',
     0x0200877D: '标准色温 (0)',
     0x0200877E: '关闭自定义，恢复原厂LCD显示。',
@@ -125,9 +125,9 @@ UXC_LABELS_EN = {
     0x02008776: 'LCD Color Calibration',
     0x02008777: 'Adjust rear LCD color temperature, tint, saturation and gamma.',
     0x02008778: 'Enable real-time rear LCD color calibration.',
-    0x02008779: 'Warm color temp +3 (A3)',
+    0x02008779: 'Warm color temp +1 (A1)',
     0x0200877A: 'Warm color temp +2 (A2)',
-    0x0200877B: 'Warm color temp +1 (A1)',
+    0x0200877B: 'Warm color temp +3 (A3)',
     0x0200877C: 'Warm color temp +4 (A4)',
     0x0200877D: 'Standard color temp (0)',
     0x0200877E: 'Disable override and restore stock LCD calibration.',
@@ -506,15 +506,19 @@ def assemble_live_cp(config=None):
     u16(0xBD70)                               # pop {r4, r5, r6, pc}
 
     # ------------------------------------------------------------------
-    # Entry 1: ipc_handler(dev=r0, cmd=r1) @ CP_IPC_HOOK_FILE (0x6d3be8)
+    # Entry 1: ipc_handler(dest_id=r0, out_dev=r1, r2=r4) @ CP_IPC_HOOK_FILE (0x6d3bb4)
+    # r5 points to BB payload [dev, cmd]; original BL calls 0x1F8E3C(dest_id, out_dev, r4)
     align4()
     ipc_entry_va = here()
-    u16(0x2801)                               # cmp r0, #1
-    pos_ipc_lcd = len(code); u16(0)           # beq is_lcd
-    code.extend(_far_bx(CP_IPC_TARGET))       # non-LCD (e.g. EVF) passthrough
-    ipc_lcd_va = here()
-    struct.pack_into('<H', code, pos_ipc_lcd, 0xD000 | (((ipc_lcd_va - (LIVE_CODE_VA + pos_ipc_lcd + 4)) >> 1) & 0xFF))
-    u16(0xB510)                               # push {r4, lr}
+    u16(0xB552)                               # push {r1, r4, r6, lr} ([sp+0]=&dev; 16B aligned)
+    code.extend(_far_blx(CP_IPC_TARGET))      # call 0x1F8E3C(dest_id, &dev, r4)
+    u16(0x9800)                               # ldr r0, [sp, #0]  (&dev)
+    u16(0x6800)                               # ldr r0, [r0]      (*(&dev))
+    u16(0x2801)                               # cmp r0, #1        (LCD?)
+    pos_ipc_skip = len(code); u16(0)          # bne ipc_done
+    u16(0x7869)                               # ldrb r1, [r5, #1] (read cmd = payload[1])
+    u16(0x2000)                               # movs r0, #0
+    u16(0x7068)                               # strb r0, [r5, #1] (sanitize payload[1] = 0 for 0x1fa664 & VDF[0x6c8c])
     code.extend(_t16_bl_local(here(), ensure_init_va))
     code.extend(_lit32(4, LIVE_STATE_VA))
     u16(0x090A)                               # lsrs r2, r1, #4 (kind: 0=temp, 1=color, 2=enable)
@@ -550,9 +554,9 @@ def assemble_live_cp(config=None):
     u16(0x71E0)                               # strb r0, [r4, #7] (dirty = 1)
     code.extend(_lit32(1, VPH_SLOT0_DIRTY_VA))# r1 = 0x0229BD10 (polled by 0xbe2866(0) on VPH tick)
     u16(0x6008)                               # str r0, [r1]      (*(uint32_t*)0x0229BD10 = 1)
-    u16(0x2100)                               # movs r1, #0       (wake VPH queue cleanly with neutral 0)
-    code.extend(_far_blx(CP_IPC_TARGET))
-    u16(0xBD10)                               # pop {r4, pc}
+    ipc_done_va = here()
+    struct.pack_into('<H', code, pos_ipc_skip, 0xD100 | (((ipc_done_va - (LIVE_CODE_VA + pos_ipc_skip + 4)) >> 1) & 0xFF))
+    u16(0xBD52)                               # pop {r1, r4, r6, pc}
 
     # ------------------------------------------------------------------
     # Entry 2: rgbgain_handler(out_b=r0, out_g=r1, out_r=r2, slot=r3)

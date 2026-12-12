@@ -105,7 +105,7 @@ def test_ap_cp_live_guards_and_composition():
     assert info is not None and info['in_camera_menu'] is True
     assert info['gamma_en'] and info['gain_en']
     assert info['live_code_va'] == screencolormenu.LIVE_CODE_VA
-    assert '0x6d3be8' in info['hooks']
+    assert '0x6d3bb4' in info['hooks']
     assert screencolormenu.patch_cp_live(patched_cp, enabled=False) == cp
 
     # options dependency check: in_camera_menu requires fixed_looks/custom_looks
@@ -287,6 +287,11 @@ def test_emitted_aarch64_and_thumb2_disassemble_cleanly():
 
 @pytest.mark.skipif(not USR_PARTITION.is_file(), reason='local unpacked usr image required')
 def test_uxc_func_j_relabel_and_exact_inverse_on_real_201():
+    # Swap check: UXC A1 (0x02008779) vs A3 (0x0200877B) match AP menu IDs 0xc03 vs 0xc01
+    assert screencolormenu.UXC_LABELS_ZH[0x02008779] == '暖色温 +1 (A1)'
+    assert screencolormenu.UXC_LABELS_ZH[0x0200877B] == '暖色温 +3 (A3)'
+    assert screencolormenu.UXC_LABELS_EN[0x02008779] == 'Warm color temp +1 (A1)'
+    assert screencolormenu.UXC_LABELS_EN[0x0200877B] == 'Warm color temp +3 (A3)'
     raws = _read_usr_files('/share/app/string_simplifiedchinese_func_j.uxc', '/share/app/string_english_func_j.uxc')
     assert len(raws) == 2
     for full_path, raw in raws.items():
@@ -402,24 +407,69 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
         uc.mem_write(stub, bytes.fromhex('7047'))  # bx lr
 
     captured_ipc_calls = []
+    captured_vdf_store = []
 
     def _on_cp_hook(u, addr, size, _):
         if addr == 0x1FA664:
             captured_ipc_calls.append((u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)))
+        elif addr == 0x0300A830:
+            captured_vdf_store.append(u.reg_read(UC_ARM_REG_R1) & 0xFF)
 
     uc.hook_add(UC_HOOK_CODE, _on_cp_hook, begin=0x1FA664, end=0x1FA668)
+    uc.hook_add(UC_HOOK_CODE, _on_cp_hook, begin=0x0300A830, end=0x0300A834)
+
+    # Scratch C++ objects for real CP 0x6d3b8a (VDF::DevCmdSetPanelColor):
+    #   0x0300A000 = r4 (this, [0x0300A000] = vtable 0x0300B000)
+    #   0x0300A100 = r6 (msg_obj, [0x0300A100] = vtable 0x0300B900)
+    #   0x0300A200 = dest_obj ([0x0300A200] = vtable 0x0300BA00)
+    #   0x0300A300 = payload [dev, cmd]
+    #   0x0300A400 = dest_id word (0x90590819 LCD or 0x9059081a EVF)
+    # Tiny Thumb-2 stubs at 0x0300A800..0x0300A860:
+    def _stub_ret_const(va, val):
+        raw = screencolormenu._lit32(0, val) + b'\x70\x47'
+        uc.mem_write(va, raw)
+
+    _stub_ret_const(0x0300A800, 0x0300A300)  # msg->vtable[0x8] -> payload
+    _stub_ret_const(0x0300A810, 0x0300A200)  # msg->vtable[0x2c] -> dest_obj
+    # 0x0300A820: dest_obj->vtable[0x18] reads *(uint32_t*)0x0300A400 -> r0
+    uc.mem_write(0x0300A820, screencolormenu._lit32(0, 0x0300A400) + b'\x00\x68\x70\x47')
+    # 0x0300A830: vdf->vtable[0x594] captured by UC_HOOK_CODE -> bx lr
+    uc.mem_write(0x0300A830, b'\x70\x47')
+    # 0x0300A840: vdf->vtable[0x40c] reads *(uint32_t*)0x0300A404 -> r0 (1=active, 0=boot inactive)
+    uc.mem_write(0x0300A840, screencolormenu._lit32(0, 0x0300A404) + b'\x00\x68\x70\x47')
+    # 0x0300A850: vdf->vtable[0x8cc] -> returns 0 (needed by 0x1f8e3c for EVF dest_id)
+    _stub_ret_const(0x0300A850, 0)
+
+    uc.mem_write(0x0300A000, struct.pack('<I', 0x0300B000))
+    uc.mem_write(0x0300B000 + 0x40C, struct.pack('<I', 0x0300A840 | 1))
+    uc.mem_write(0x0300B000 + 0x594, struct.pack('<I', 0x0300A830 | 1))
+    uc.mem_write(0x0300B000 + 0x8CC, struct.pack('<I', 0x0300A850 | 1))
+    uc.mem_write(0x0300A100, struct.pack('<I', 0x0300B900))
+    uc.mem_write(0x0300B900 + 0x08, struct.pack('<I', 0x0300A800 | 1))
+    uc.mem_write(0x0300B900 + 0x2C, struct.pack('<I', 0x0300A810 | 1))
+    uc.mem_write(0x0300A200, struct.pack('<I', 0x0300BA00))
+    uc.mem_write(0x0300BA00 + 0x18, struct.pack('<I', 0x0300A820 | 1))
 
     SENTINEL = 0x0300FFF0
 
-    def send_cp_ipc(dev, cmd):
+    def send_cp_ipc(dev, cmd, *, active_display=1):
         captured_ipc_calls.clear()
+        captured_vdf_store.clear()
+        dest_id = 0x90590819 if dev == 1 else 0x9059081A
+        uc.mem_write(0x0300A300, struct.pack('<BB', dev, cmd))
+        uc.mem_write(0x0300A400, struct.pack('<II', dest_id, active_display))
         uc.reg_write(UC_ARM_REG_SP, 0x03008000)
-        uc.reg_write(UC_ARM_REG_R0, dev)
-        uc.reg_write(UC_ARM_REG_R1, cmd)
+        uc.reg_write(UC_ARM_REG_R0, 0)
+        uc.reg_write(UC_ARM_REG_R1, 0x0300A100)  # msg_obj
+        uc.reg_write(UC_ARM_REG_R2, 0x0300A000)  # vdf this
         uc.reg_write(UC_ARM_REG_LR, SENTINEL | 1)
-        uc.emu_start(0x6D3BE8 | 1, 0x6D3BEC)
+        uc.emu_start(0x6D3B8A | 1, SENTINEL)
         if dev == 1:
-            assert captured_ipc_calls == [(1, 0)]
+            assert captured_vdf_store == [0]  # payload[1] sanitized before VDF[0x6c8c] store!
+            assert captured_ipc_calls == ([(1, 0)] if active_display else [])
+        else:
+            assert captured_vdf_store == [cmd]  # non-LCD untouched!
+            assert captured_ipc_calls == ([(2, cmd)] if active_display else [])
 
     def _decode_mmio():
         gain_word = struct.unpack('<I', uc.mem_read(0xF42A7328, 4))[0]
@@ -506,6 +556,18 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     send_cp_ipc(1, cmd_on)
     tick_on = run_vph_tick_slot0()
     assert tick_on['gam'] == tick2['gam'] and tick_on['setgain_hw'] == tick2['setgain_hw']
+
+    # E) Boot-time inactive display (vtable[0x40c] == 0): BK4 restore STILL updates LIVE_STATE_VA cleanly!
+    send_cp_ipc(1, cmd_temp_a3, active_display=0)
+    send_cp_ipc(1, cmd_prof_9, active_display=0)
+    tick_boot_bk4 = run_vph_tick_slot0()
+    assert tick_boot_bk4['setgain_hw'] == d1['gain_bgr_q7']
+    assert tick_boot_bk4['mat2'] == d1['matrix2_q8']
+
+    # F) Non-LCD EVF (dest_id 0x9059081a -> dev=2): passes through completely untouched
+    before_state = bytes(uc.mem_read(screencolormenu.LIVE_STATE_VA, 36))
+    send_cp_ipc(2, 5, active_display=1)
+    assert bytes(uc.mem_read(screencolormenu.LIVE_STATE_VA, 36)) == before_state
 
 
 @pytest.mark.skipif(not HAS_PYSIDE6, reason='PySide6 required for desktop GUI panel test')
