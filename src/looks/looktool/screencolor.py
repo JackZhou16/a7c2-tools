@@ -370,6 +370,8 @@ def normalize(config):
         raise ValueError('screen_color must be a mapping or None')
     if config.get('enabled') is False:
         return None
+    if config.get('normalized'):
+        return _renormalize(config)
 
     temp_ab = _bounded(config, 'temp_ab', -5.0, 5.0)
     tint_gm = _bounded(config, 'tint_gm', -5.0, 5.0)
@@ -410,6 +412,7 @@ def normalize(config):
         return None
 
     return {
+        'normalized': True,
         'temp_ab': temp_ab,
         'tint_gm': tint_gm,
         'saturation': saturation,
@@ -424,6 +427,29 @@ def normalize(config):
         'mat2_en': mat2_en,
         'in_camera_menu': in_camera_menu,
     }
+
+
+def _renormalize(norm):
+    """Validate an already normalized mapping and return it unchanged.
+
+    Its rgb_gain_q7 already includes the white point; normalizing it as a
+    user trim again would apply temp_ab / tint_gm twice.
+    """
+    gains = tuple(int(x) for x in norm['rgb_gain_q7'])
+    poly = tuple(int(x) for x in norm['gamma_poly_q10'])
+    mat2 = tuple(int(x) for x in norm['matrix2_q8'])
+    if len(gains) != 3 or any(not (32 <= g <= 240) for g in gains):
+        raise ValueError('rgb_gain_q7 must be 3 ints [B, G, R] in [32, 240]')
+    if len(poly) != 3 or any(not (-16384 <= c <= 16383) for c in poly):
+        raise ValueError('gamma_poly_q10 must be 3 signed ints in [-16384, 16383]')
+    if len(mat2) != 9 or any(not (-512 <= v <= 511) for v in mat2):
+        raise ValueError('matrix2_q8 must be 9 signed ints in [-512, 511]')
+    result = dict(norm, rgb_gain_q7=gains, gamma_poly_q10=poly, matrix2_q8=mat2,
+                  gain_en=gains != (128, 128, 128), gamma_en=poly != (0, 0, 0),
+                  mat2_en=mat2 != IDENTITY_Q8, in_camera_menu=bool(norm.get('in_camera_menu')))
+    if not (result['gain_en'] or result['gamma_en'] or result['mat2_en'] or result['in_camera_menu']):
+        return None
+    return result
 
 
 def encode_config(norm):

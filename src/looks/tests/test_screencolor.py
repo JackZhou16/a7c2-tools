@@ -378,3 +378,14 @@ def test_contrast_is_exact_and_tone_curves_stay_monotonic():
         screencolor.normalize({'contrast': 6})
     with pytest.raises(ValueError):
         screencolor.normalize({'hue': float('nan')})
+
+
+def test_normalize_is_idempotent_for_composition():
+    # firmwarefeatures.options() normalizes once; plan() and the live menu normalize again.
+    for cfg in ({'temp_ab': 3, 'tint_gm': -1.5, 'in_camera_menu': True},
+                {'temp_ab': -2, 'rgb_gain_q7': (120, 128, 110), 'hue': 4, 'contrast': -1, 'gamma': 'srgb_22'},
+                {'saturation': 2}):
+        once = screencolor.normalize(cfg)
+        assert screencolor.normalize(once) == once
+        assert screencolor.plan(_synthetic_cp(), once) == screencolor.plan(_synthetic_cp(), cfg)
+    assert screencolor.normalize(dict(screencolor.normalize({'in_camera_menu': True}), in_camera_menu=False)) is None

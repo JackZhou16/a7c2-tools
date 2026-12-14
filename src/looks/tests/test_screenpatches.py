@@ -192,3 +192,10 @@ def test_generate_patches_blocks_donor_overwrite_and_bad_inputs(tmp_path):
         screenpatches.generate_patches(donor, tmp_path / 'bad_q', quality=True, exiftool_path=fake_tool)
     with pytest.raises(ValueError, match='prefix'):
         screenpatches.generate_patches(donor, tmp_path / 'bad_p', prefix='..DSC', exiftool_path=fake_tool)
+    with pytest.raises(ValueError, match='prefix'):
+        screenpatches.generate_patches(donor, tmp_path / 'bad_p2', prefix='dsc', exiftool_path=fake_tool)
+    for bad_start in (0, 9999 - 30 + 2):  # DCF file numbers must stay within 0001..9999
+        with pytest.raises(ValueError, match='start_index'):
+            screenpatches.generate_patches(donor, tmp_path / 'bad_s', start_index=bad_start, exiftool_path=fake_tool)
+    thumb_cmd = screenpatches.exiftool_command('exiftool', 'd.jpg', 'r.jpg', 'o.jpg', thumbnail='t.jpg')
+    assert thumb_cmd[-4] == '-ThumbnailImage<=t.jpg' and thumb_cmd[-3:] == ['-o', 'o.jpg', 'r.jpg']

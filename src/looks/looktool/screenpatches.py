@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -140,7 +141,7 @@ def resolve_exiftool(preferred=None, *, allow_download=False):
     )
 
 
-def exiftool_command(tool, donor, source_jpg, output_jpg, *, color_space='srgb'):
+def exiftool_command(tool, donor, source_jpg, output_jpg, *, color_space='srgb', thumbnail=None):
     """Build exact ExifTool invocation matching Sony camera metadata transfer."""
     cs = str(color_space).strip().lower()
     if cs not in ('srgb', 'adobe_rgb'):
@@ -154,6 +155,10 @@ def exiftool_command(tool, donor, source_jpg, output_jpg, *, color_space='srgb')
         cmd.extend(['-EXIF:ColorSpace=Uncalibrated', '-InteropIndex=R03'])
     else:
         cmd.extend(['-EXIF:ColorSpace=sRGB', '-InteropIndex=R98'])
+    if thumbnail is not None:
+        # Replace the donor's IFD1 thumbnail; otherwise index and quick views
+        # show the donor photo instead of the patch colour.
+        cmd.append('-ThumbnailImage<=' + str(thumbnail))
     cmd.extend(['-o', str(output_jpg), str(source_jpg)])
     return cmd
 
@@ -201,22 +206,18 @@ def generate_patches(
 
     if isinstance(quality, bool) or not (1 <= int(quality) <= 100):
         raise ValueError('JPEG quality must be in [1, 100]')
-    if (
-        not isinstance(prefix, str)
-        or not prefix
-        or '/' in prefix
-        or '\\' in prefix
-        or '..' in prefix
-        or any(ord(ch) < 32 or ch.isspace() for ch in prefix)
-    ):
-        raise ValueError('Invalid filename prefix: ' + repr(prefix))
+    # DCF names are four free characters and a four-digit file number 0001..9999;
+    # Sony writes them as e.g. DSC0 + 0001, which is a 3-character prefix and
+    # a zero-padded five-digit field here.
+    if not isinstance(prefix, str) or not re.fullmatch(r'[A-Z0-9_]{3}', prefix):
+        raise ValueError('Invalid filename prefix (DCF needs 3 of A-Z, 0-9, _): ' + repr(prefix))
     if isinstance(start_index, bool):
         raise ValueError('Invalid start_index: ' + repr(start_index))
     start_idx = int(start_index)
-    if start_idx < 0:
-        raise ValueError('start_index must be >= 0')
 
     patch_list = resolve_patches(preset=preset, patches=patches)
+    if start_idx < 1 or start_idx + len(patch_list) - 1 > 9999:
+        raise ValueError(f'start_index must keep DCF file numbers within 0001..9999 for {len(patch_list)} patches')
     tool = resolve_exiftool(exiftool_path, allow_download=allow_download)
 
     out_dir = Path(output_dir)
@@ -243,7 +244,9 @@ def generate_patches(
                 target_path.unlink()
             raw_path = tmp_dir / f'raw_{i:05d}.jpg'
             Image.new('RGB', target_size, rgb).save(raw_path, format='JPEG', quality=int(quality), subsampling=0)
-            cmd = exiftool_command(tool, donor_path, raw_path, target_path, color_space=color_space)
+            thumb_path = tmp_dir / f'thumb_{i:05d}.jpg'
+            Image.new('RGB', (160, 120), rgb).save(thumb_path, format='JPEG', quality=95)
+            cmd = exiftool_command(tool, donor_path, raw_path, target_path, color_space=color_space, thumbnail=thumb_path)
             proc = runner(cmd, **run_kwargs)
             if proc.returncode:
                 raise RuntimeError(

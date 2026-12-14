@@ -6,7 +6,7 @@
 - The optional in-camera menu reuses only the Screen Reader Speed (colour temperature) and Volume (16 colour profiles) rows. Screen Reader On/Off stays clamped Off by the voice lock; profile 0 with Standard temperature is the neutral state.
 - The menu sends tagged values (`0xA_`/`0xB_`) and the CP claims only those, so other LCD panel-colour payloads pass through unchanged. Live state sits in the fixed state page zeroed at every CP start.
 - Voice unlock refuses an AP that carries the menu, and voice settings keep the stored colour temperature.
-- Add a playback test-patch JPEG generator. Offline tests and dual-architecture emulation do not establish physical installation, menu behaviour or panel colorimetry.
+- Add a playback test-patch JPEG generator that sets the colour-space tags and a matching thumbnail itself and keeps names within DCF numbering. Offline tests and dual-architecture emulation do not establish physical installation, menu behaviour or panel colorimetry.
 
 ## 3.20 release preparation (2026-12-11)
 
