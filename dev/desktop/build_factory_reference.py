@@ -61,6 +61,7 @@ def main():
     regions['cpapp-b.bin'].extend((at, len(old)) for at, old, _ in whitebalance.WINDOWS)
     if thirdpartylens.active(programs['cpapp-b.bin']):raise ValueError('Original third-party lens AF-C region differs')
     regions['cpapp-b.bin'].extend((at, len(old)) for at, old, _ in thirdpartylens.WINDOWS)
+    regions['cpapp-b.bin'].extend(thirdpartylens.RETIRED_FACTORY_WINDOWS)
     regions['cpapp-b.bin'].extend((w['offset'], len(bytes.fromhex(w['before']))) for w in photoio.template()['hooks'])
     regions['cpapp-b.bin'].extend((w['offset'], len(bytes.fromhex(w['before']))) for w in photofull.template()['hooks'])
     for at, raw in uploadpending.factory_windows():

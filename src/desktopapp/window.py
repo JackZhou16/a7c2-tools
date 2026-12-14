@@ -575,7 +575,7 @@ class Window(W.QMainWindow):
         self.local_histlevel=W.QCheckBox('DISP 直方图页同时显示水平仪')
         self.local_histlevel.setToolTip('取景器与背屏的直方图页改用索尼内置的“直方图和水平仪”布局；尚待实机验证。')
         self.local_third_party_lens=W.QCheckBox('副厂镜头 AF-C 异步对焦增强（实验性）')
-        self.local_third_party_lens.setToolTip('仅修改 10 字节解锁副厂镜头已声明的 AF-C 异步命令与行程/频率能力，保留真实镜头 ID 与原厂安全回退；尚待各副厂实镜验证。')
+        self.local_third_party_lens.setToolTip('仅修改 4 字节数据、不改任何指令，放开副厂镜头已声明的 AF-C 异步命令；保留真实镜头 ID、原厂能力清洗与安全回退；尚待各副厂实镜验证。')
         self.local_looks=W.QCheckBox('应用自定义外观');self.local_looks.setChecked(True)
         self.local_vertical=W.QCheckBox('加入竖屏显示资源');self.local_vertical.setChecked(True)
         self.local_voice=W.QCheckBox('删除无障碍音频并禁用无障碍功能（必选，保留索引）')

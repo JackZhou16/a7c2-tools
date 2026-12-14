@@ -39,16 +39,14 @@ def test_third_party_lens_exact_toggle_inverse_and_composition():
     assert thirdpartylens.active(patched) is True
     assert thirdpartylens.plan(patched, False) == stock
 
-    # Total guarded footprint is 10 bytes across 4 windows (8 bytes change value;
-    # z_mask[10] stays 0x00 and movs r1,#0x16->#0x13 preserves opcode byte 0x21).
-    assert sum(len(old) for _, old, _ in thirdpartylens.WINDOWS) == 10
+    # Footprint is the 4-byte z_mask[8..11] data window; z_mask[10] stays 0x00.
+    # No instruction bytes are written.
+    assert sum(len(old) for _, old, _ in thirdpartylens.WINDOWS) == 4
     changed = [i for i, (a, b) in enumerate(zip(stock, patched)) if a != b]
-    expected_diff = []
-    for at, old, new in thirdpartylens.WINDOWS:
-        for i, (a, b) in enumerate(zip(old, new)):
-            if a != b:
-                expected_diff.append(at + i)
-    assert len(changed) == 8 and changed == expected_diff
+    assert changed == [0x2fce70, 0x2fce71, 0x2fce73]
+    sanitizer = slice(thirdpartylens.SANITIZER_OFFSET,
+                      thirdpartylens.SANITIZER_OFFSET + len(thirdpartylens.SANITIZER))
+    assert patched[sanitizer] == stock[sanitizer] == thirdpartylens.SANITIZER
 
     # Zero overlap with whitebalance in Composition.
     comp = firmwarefeatures.Composition({'cpapp-b.bin': stock})
@@ -74,12 +72,14 @@ def test_third_party_lens_guards_reject_corrupt_context_conflict_or_partial_stat
         with pytest.raises(ValueError, match='conflicts'):
             thirdpartylens.active(bytes(bad))
 
-    # 3. Partial patch (only P2a applied, P2b unapplied) fails closed.
-    partial = bytearray(stock)
-    at, _, new = thirdpartylens.WINDOWS[0]
-    partial[at:at + len(new)] = new
-    with pytest.raises(ValueError, match='Incomplete'):
-        thirdpartylens.active(bytes(partial))
+    # 3. A sanitizer edited by the withdrawn 10-byte revision is never planned over,
+    #    neither to enable nor to disable; factory recovery owns those bytes.
+    for at, size in thirdpartylens.RETIRED_FACTORY_WINDOWS:
+        for enabled in (True, False):
+            old_revision = bytearray(thirdpartylens.plan(stock, True))
+            old_revision[at:at + size] = b'\x00\xbf'
+            with pytest.raises(ValueError, match='differs'):
+                thirdpartylens.plan(bytes(old_revision), enabled)
 
 
 def test_factory_layout_covers_all_third_party_lens_windows():
@@ -89,6 +89,13 @@ def test_factory_layout_covers_all_third_party_lens_windows():
         matches = [r for r in cp_rows if r['offset'] == at and r['bytes'] == len(old)]
         assert len(matches) == 1, f'Missing exact factory-layout entry for {hex(at)}'
         assert matches[0]['sha256'] == sha256(old).hexdigest()
+    # Bytes written by the withdrawn revision stay restorable from the stock sanitizer.
+    base = thirdpartylens.SANITIZER_OFFSET
+    for at, size in thirdpartylens.RETIRED_FACTORY_WINDOWS:
+        original = thirdpartylens.SANITIZER[at - base:at - base + size]
+        matches = [r for r in cp_rows if r['offset'] == at and r['bytes'] == size]
+        assert len(matches) == 1, f'Missing retired factory-layout entry for {hex(at)}'
+        assert matches[0]['sha256'] == sha256(original).hexdigest()
 
 
 def test_thumb2_emulation_zmask_and_cmd3d_sanitizer():
@@ -150,7 +157,7 @@ def test_thumb2_emulation_zmask_and_cmd3d_sanitizer():
     all_ones = b'\xff' * 16
     all_zeros = b'\x00' * 16
 
-    # 1. Third-party lens (Z=1) advertising all commands: P2a unlocks ONLY 0x41..0x4a & 0x5f.
+    # 1. Third-party lens (Z=1) advertising all commands: the z_mask change unlocks ONLY 0x41..0x4a & 0x5f.
     unlocked_cmds = set(range(0x41, 0x4b)) | {0x5f}
     for cmd in range(0x41, 0x64):
         stock_r = run_cmd_filter(bytes(cp_stock), cmd, z_flag=1, lens_bitmap=all_ones)
@@ -172,7 +179,7 @@ def test_thumb2_emulation_zmask_and_cmd3d_sanitizer():
         assert run_cmd_filter(bytes(cp_stock), cmd, z_flag=0, lens_bitmap=all_ones) == \
                run_cmd_filter(cp_patched, cmd, z_flag=0, lens_bitmap=all_ones)
 
-    # 4. Emulate cmd 0x3d sanitizer 0xa99352: P2b preserves P[0x160], P[0x162], P[0x176..0x178]
+    # 4. Emulate cmd 0x3d sanitizer 0xa99352: it stays stock and clears P[0x15c..0x178].
     #    while continuing to zero P[0x15c..0x15f], P[0x161], and P[0x163..0x175] (incl. P[0x16b]).
     def run_cmd3d_sanitizer(cp_img):
         mu = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
@@ -207,13 +214,22 @@ def test_thumb2_emulation_zmask_and_cmd3d_sanitizer():
     init_buf, stock_out = run_cmd3d_sanitizer(bytes(cp_stock))
     _, patch_out = run_cmd3d_sanitizer(cp_patched)
 
-    # Offsets relative to buf = P + 0x139:
-    # P[0x15c..0x15f] = buf[0x23..0x26], P[0x160] = buf[0x27], P[0x161] = buf[0x28],
-    # P[0x162] = buf[0x29], P[0x163..0x175] = buf[0x2a..0x3c], P[0x176..0x178] = buf[0x3d..0x3f].
-    assert stock_out[0x27] == 0 and patch_out[0x27] == init_buf[0x27]  # P[0x160]
-    assert stock_out[0x29] == 0 and patch_out[0x29] == init_buf[0x29]  # P[0x162]
-    assert stock_out[0x3d:0x3f] == b'\x00\x00' and patch_out[0x3d:0x3f] == init_buf[0x3d:0x3f]  # P[0x176..0x177]
-    # Non-AF-C fields MUST remain strictly zeroed in both stock and patched.
-    assert patch_out[0x23:0x27] == b'\x00' * 4   # P[0x15c..0x15f] (incl. high-speed aperture / 19-pt)
-    assert patch_out[0x28] == 0                   # P[0x161]
-    assert patch_out[0x2a:0x3d] == b'\x00' * 19   # P[0x163..0x175] (incl. P[0x16b] at buf[0x32])
+    # The sanitizer is untouched: every cmd 0x3d byte is sanitized exactly as stock.
+    # buf = P + 0x139, so P[0x15c..0x178] = buf[0x23..0x3f] stays fully zeroed.
+    assert patch_out == stock_out
+    assert patch_out[0x23:0x40] == b'\x00' * 0x1d
+    assert patch_out != init_buf
+
+
+def test_official_cpapp_changes_only_z_mask_data_bytes():
+    """Private official 2.01 input: only z_mask[8..11] changes and the sanitizer stays stock."""
+    import os
+    from pathlib import Path
+    root = os.environ.get('A7C2_FIRMWARE_ROOT')
+    if not root:
+        pytest.skip('Set A7C2_FIRMWARE_ROOT to private official inputs')
+    cp = (Path(root) / 'a7c2-2.01/components/cpapp-b.bin').read_bytes()
+    assert thirdpartylens.active(cp) is False
+    patched = thirdpartylens.plan(cp, True)
+    assert [i for i, (a, b) in enumerate(zip(cp, patched)) if a != b] == [0x2fce70, 0x2fce71, 0x2fce73]
+    assert thirdpartylens.plan(patched, False) == cp
