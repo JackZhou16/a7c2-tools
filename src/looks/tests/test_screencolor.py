@@ -59,7 +59,7 @@ def test_screencolor_plan_inspect_and_exact_revert():
 
     info = screencolor.inspect(patched)
     assert info is not None
-    assert info['gain_bgr_q7'] == (114, 134, 137)
+    assert info['gain_bgr_q7'] == screencolor.normalize(cfg)['rgb_gain_q7'] == (108, 128, 127)
     assert info['gain_en'] and info['gamma_en'] and info['mat2_en']
     assert info['cave_va'] == screencolor.CAVE_VA
 
@@ -320,3 +320,61 @@ def test_unicorn_emulation_on_real_cp_201():
     assert lcd_mat2 == norm['matrix2_q8']
     expected_gam = screencolor.eval_gamma_curve(norm['gamma_poly_q10'])
     assert all(g == expected_gam for g in lcd_gams)
+
+
+def test_white_point_keeps_headroom_and_moves_along_locus():
+    assert screencolor.white_point_gains(0, 0) == (1.0, 1.0, 1.0)
+    previous = None
+    for step in (-5, -3, -1, 1, 3, 5):
+        r, g, b = screencolor.white_point_gains(step, 0)
+        assert max(r, g, b) == pytest.approx(1.0)  # never boosts a channel past unity
+        if previous is not None:
+            assert r / b > previous  # A (warm) monotonically raises R/B
+        previous = r / b
+    r, g, b = screencolor.white_point_gains(0, 2)  # M: green is lowest relative to R and B
+    assert g < r and g < b
+    r, g, b = screencolor.white_point_gains(0, -2)  # G: green is the unity channel
+    assert g == pytest.approx(1.0) and r < 1.0 and b < 1.0
+    for temp in (-5, 0, 5):
+        for tint in (-5, 0, 5):
+            norm = screencolor.normalize({'temp_ab': temp, 'tint_gm': tint, 'in_camera_menu': True})
+            assert max(norm['rgb_gain_q7']) == 128
+
+
+def test_rgb_trim_multiplies_white_point():
+    warm = screencolor.normalize({'temp_ab': 2})['rgb_gain_q7']
+    trimmed = screencolor.normalize({'temp_ab': 2, 'rgb_gain_q7': (128, 128, 115)})['rgb_gain_q7']
+    assert trimmed[:2] == warm[:2] and trimmed[2] == round(115 * warm[2] / 128)
+    assert screencolor.normalize({'rgb_gain_q7': (130, 120, 140)})['rgb_gain_q7'] == (130, 120, 140)
+
+
+def test_matrix_preserves_white_and_luma():
+    assert screencolor.color_matrix(0, 0) == screencolor.IDENTITY_Q8
+    assert screencolor.normalize({'hue': 0, 'saturation': 0}) is None
+    for sat in (-5, -2.5, 0, 2.5, 5):
+        for hue in (-15, -4, 0, 4, 15):
+            mat = screencolor.color_matrix(sat, hue)
+            rows = [mat[i:i + 3] for i in (0, 3, 6)]
+            assert all(sum(row) == 256 for row in rows)
+            # Luma of the output equals luma of the input (Rec.709), within Q8 rounding.
+            for c in range(3):
+                luma = sum(screencolor.LUMA709[r] * rows[r][c] for r in range(3)) / 256.0
+                assert luma == pytest.approx(screencolor.LUMA709[c], abs=0.02)
+    assert screencolor.normalize({'hue': 6})['mat2_en']
+
+
+def test_contrast_is_exact_and_tone_curves_stay_monotonic():
+    for contrast in (-5, -2, 2, 5):
+        k = screencolor.CONTRAST_PER_STEP * contrast
+        assert screencolor.fit_tone_poly(1.0, contrast) == (round(1024 * k), round(-2048 * k), 0)
+    stronger = screencolor.eval_gamma_curve(screencolor.fit_tone_poly(1.0, 3))
+    assert stronger[10] < screencolor.FACTORY_GAMMA49[10] and stronger[30] > screencolor.FACTORY_GAMMA49[30]
+    for gamma in ('stock', 'srgb_22', 'soft_20', 'vivid_24', 'dark_28', 0.65, 1.4):
+        for contrast in (-5, -2.5, 0, 2.5, 5):
+            norm = screencolor.normalize({'gamma': gamma, 'contrast': contrast, 'in_camera_menu': True})
+            dense = screencolor.eval_gamma_curve(norm['gamma_poly_q10'], tuple(range(1025)))
+            assert all(b >= a for a, b in zip(dense, dense[1:]))
+    with pytest.raises(ValueError):
+        screencolor.normalize({'contrast': 6})
+    with pytest.raises(ValueError):
+        screencolor.normalize({'hue': float('nan')})

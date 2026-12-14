@@ -32,6 +32,8 @@ FLAG_MAT2 = 0x02
 FLAG_GAMMA = 0x04
 FLAG_GAIN = 0x08
 
+IDENTITY_Q8 = (256, 0, 0, 0, 256, 0, 0, 0, 256)
+
 # Factory LCD (slot=0) 49-node Gamma LUT from BKID 0x00660008 (knots 0..40 cover 0..1024)
 FACTORY_GAMMA49 = (
     0, 23, 46, 69, 92, 105, 118, 131, 144, 154, 167, 179, 196, 208, 221, 236,
@@ -147,12 +149,29 @@ def _solve_linear_3x3(mat, rhs):
     return [a[r][3] for r in range(3)]
 
 
-def fit_gamma_poly(alpha):
-    """Fit signed Q10 coefficients (c0, c1, c2) so v' ~= v^alpha over Sony Gamma49 knots."""
+CONTRAST_PER_STEP = 0.06   # S-curve strength k per contrast step (monotonic for |k| < 1)
+
+
+def _tone_target(u, alpha, contrast_k):
+    g = math.pow(u, alpha) if u > 0.0 else 0.0
+    return g + contrast_k * g * (1.0 - g) * (2.0 * g - 1.0)
+
+
+def fit_tone_poly(alpha=1.0, contrast=0.0):
+    """Fit signed Q10 (c0, c1, c2) for a relative gamma exponent and a mid-tone S-curve.
+
+    The camera evaluates v' = v + v*t*(c0 + c1*t + c2*t^2) with t = 1 - v, so
+    black and the 1024 white knot stay fixed. Contrast k*g*(1-g)*(2g-1) is
+    exactly representable on a linear segment; gamma is least-squares fitted.
+    """
     alpha = float(alpha)
+    contrast = float(contrast)
     if not (0.65 <= alpha <= 1.40):
         raise ValueError('Gamma relative exponent must be within [0.65, 1.40]')
-    if abs(alpha - 1.0) < 1e-4:
+    if not (-5.0 <= contrast <= 5.0):
+        raise ValueError('contrast must be within [-5.0, +5.0]')
+    k = CONTRAST_PER_STEP * contrast
+    if abs(alpha - 1.0) < 1e-4 and abs(k) < 1e-9:
         return (0, 0, 0)
     ata = [[0.0, 0.0, 0.0] for _ in range(3)]
     atb = [0.0, 0.0, 0.0]
@@ -160,7 +179,7 @@ def fit_gamma_poly(alpha):
         u = v / 1024.0
         t = 1.0 - u
         row = (u * t, u * t * t, u * t * t * t)
-        y = (math.pow(u, alpha) if u > 0.0 else 0.0) - u
+        y = _tone_target(u, alpha, k) - u
         for r in range(3):
             atb[r] += row[r] * y
             for c in range(3):
@@ -169,10 +188,16 @@ def fit_gamma_poly(alpha):
     for c in coeffs:
         if not (-16384 <= c <= 16383):
             raise ValueError('Gamma polynomial coefficient overflows Q10 signed range')
-    curve = eval_gamma_curve(coeffs)
-    if any(b < a for a, b in zip(curve[:41], curve[1:41])):
-        raise ValueError('Gamma curve becomes non-monotonic for exponent ' + str(alpha))
+    # Check monotonicity on every 10-bit input, not only on the factory knots.
+    dense = eval_gamma_curve(coeffs, tuple(range(1025)))
+    if any(b < a for a, b in zip(dense, dense[1:])):
+        raise ValueError(f'Tone curve becomes non-monotonic (gamma {alpha:.3f}, contrast {contrast:+.1f})')
     return coeffs
+
+
+def fit_gamma_poly(alpha):
+    """Fit signed Q10 coefficients (c0, c1, c2) so v' ~= v^alpha over Sony Gamma49 knots."""
+    return fit_tone_poly(alpha, 0.0)
 
 
 def eval_gamma_curve(coeffs, base_curve=FACTORY_GAMMA49):
@@ -190,20 +215,109 @@ def eval_gamma_curve(coeffs, base_curve=FACTORY_GAMMA49):
     return tuple(out)
 
 
-def saturation_matrix(saturation):
-    """Compute Rec.709 Q8 saturation matrix with exact row sums == 256."""
-    s = 1.0 + 0.06 * float(saturation)
-    weights = (0.2126, 0.7152, 0.0722)
+LUMA709 = (0.2126, 0.7152, 0.0722)
+# Linear sRGB (D65) <- XYZ. The rear panel is treated as an sRGB-primaried
+# display; only the white-point ratio between two chromaticities is used.
+XYZ_TO_SRGB = (
+    (3.2404542, -1.5371385, -0.4985314),
+    (-0.9692660, 1.8760108, 0.0415560),
+    (0.0556434, -0.2040259, 1.0572252),
+)
+D65_MIRED = 1e6 / 6504.0
+MIRED_PER_STEP = 5.0      # one A-B step = 5 mired along the daylight locus
+DUV_PER_STEP = 0.002      # one G-M step = 0.002 Duv off the locus (M = negative Duv)
+
+
+def _daylight_uv(mired):
+    """CIE 1960 uv of the CIE daylight locus (valid 4000 K .. 25000 K)."""
+    t = 1e6 / mired
+    if not (4000.0 <= t <= 25000.0):
+        raise ValueError('White point outside the daylight locus range')
+    if t <= 7000.0:
+        x = -4.6070e9 / t ** 3 + 2.9678e6 / t ** 2 + 0.09911e3 / t + 0.244063
+    else:
+        x = -2.0064e9 / t ** 3 + 1.9018e6 / t ** 2 + 0.24748e3 / t + 0.237040
+    y = -3.000 * x * x + 2.870 * x - 0.275
+    d = -2.0 * x + 12.0 * y + 3.0
+    return 4.0 * x / d, 6.0 * y / d
+
+
+def _uv_to_linear_rgb(u, v):
+    x = 3.0 * u / (2.0 * u - 8.0 * v + 4.0)
+    y = 2.0 * v / (2.0 * u - 8.0 * v + 4.0)
+    xyz = (x / y, 1.0, (1.0 - x - y) / y)
+    return tuple(sum(XYZ_TO_SRGB[r][c] * xyz[c] for c in range(3)) for r in range(3))
+
+
+def white_point_gains(temp_ab, tint_gm):
+    """Return linear (r, g, b) gains that move D65 to the requested white.
+
+    A (positive temp_ab) lowers the correlated colour temperature by
+    MIRED_PER_STEP per step; M (positive tint_gm) moves below the locus.
+    Gains are normalized so the strongest channel stays at unity: the panel
+    keeps its highlight headroom and never clips a channel to shift white.
+    """
+    temp_ab = float(temp_ab)
+    tint_gm = float(tint_gm)
+    if abs(temp_ab) < 1e-9 and abs(tint_gm) < 1e-9:
+        return 1.0, 1.0, 1.0
+    mired = D65_MIRED + MIRED_PER_STEP * temp_ab
+    u, v = _daylight_uv(mired)
+    # Unit normal to the locus in uv, pointing towards green (positive Duv).
+    du, dv = (a - b for a, b in zip(_daylight_uv(mired + 0.5), _daylight_uv(mired - 0.5)))
+    norm = math.hypot(du, dv)
+    nu, nv = -dv / norm, du / norm
+    if nv < 0.0:
+        nu, nv = -nu, -nv
+    duv = -DUV_PER_STEP * tint_gm
+    target = _uv_to_linear_rgb(u + nu * duv, v + nv * duv)
+    ref = _uv_to_linear_rgb(*_daylight_uv(D65_MIRED))
+    ratio = [t / r for t, r in zip(target, ref)]
+    top = max(ratio)
+    return tuple(c / top for c in ratio)
+
+
+def _q8_matrix(rows):
     mat = []
-    for r in range(3):
-        off = [(1.0 - s) * weights[c] for c in range(3)]
-        row = [int(round(((s if c == r else 0.0) + off[c]) * 256.0)) for c in range(3)]
-        row[r] += 256 - sum(row)
-        mat.extend(row)
+    for r, row in enumerate(rows):
+        q = [int(round(v * 256.0)) for v in row]
+        q[r] += 256 - sum(q)  # white stays exactly white
+        mat.extend(q)
     for val in mat:
         if not (-512 <= val <= 511):
             raise ValueError('Matrix2 entry out of 10-bit signed range [-512, 511]')
     return tuple(mat)
+
+
+def _matmul(a, b):
+    return tuple(tuple(sum(a[r][k] * b[k][c] for k in range(3)) for c in range(3)) for r in range(3))
+
+
+def _saturation_rows(saturation):
+    s = 1.0 + 0.06 * float(saturation)
+    return tuple(tuple((s if c == r else 0.0) + (1.0 - s) * LUMA709[c] for c in range(3)) for r in range(3))
+
+
+def _hue_rows(degrees):
+    """Rotate chroma around the Rec.709 luma axis; luma and white are preserved."""
+    a = math.radians(float(degrees))
+    cs, sn = math.cos(a), math.sin(a)
+    wr, wg, wb = LUMA709
+    return (
+        (wr + cs * (1 - wr) - sn * wr, wg - cs * wg - sn * wg, wb - cs * wb + sn * (1 - wb)),
+        (wr - cs * wr + sn * 0.143, wg + cs * (1 - wg) + sn * 0.140, wb - cs * wb - sn * 0.283),
+        (wr - cs * wr - sn * (1 - wr), wg - cs * wg + sn * wg, wb + cs * (1 - wb) + sn * wb),
+    )
+
+
+def color_matrix(saturation=0.0, hue=0.0):
+    """Q8 Matrix2 for saturation followed by a hue rotation (row sums == 256)."""
+    return _q8_matrix(_matmul(_hue_rows(hue), _saturation_rows(saturation)))
+
+
+def saturation_matrix(saturation):
+    """Compute Rec.709 Q8 saturation matrix with exact row sums == 256."""
+    return color_matrix(saturation, 0.0)
 
 
 def _s10_to_u10(v):
@@ -218,22 +332,38 @@ def _u10_to_s10(v):
 
 
 def _parse_gamma(value):
+    """Return (name, relative exponent) for a preset key or a numeric exponent."""
     if value is None or value == '' or value == 'stock':
-        return 'stock', (0, 0, 0)
+        return 'stock', 1.0
     if isinstance(value, str):
         key = value.strip().lower()
         if key in GAMMA_PRESETS:
-            return key, fit_gamma_poly(GAMMA_PRESETS[key])
-        alpha = float(key)
-        return ('stock', (0, 0, 0)) if abs(alpha - 1.0) < 1e-4 else (f'custom_{alpha:.3f}', fit_gamma_poly(alpha))
+            return key, GAMMA_PRESETS[key]
+        value = float(key)
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         alpha = float(value)
-        return ('stock', (0, 0, 0)) if abs(alpha - 1.0) < 1e-4 else (f'custom_{alpha:.3f}', fit_gamma_poly(alpha))
+        if abs(alpha - 1.0) < 1e-4:
+            return 'stock', 1.0
+        if not (0.65 <= alpha <= 1.40):
+            raise ValueError('Gamma relative exponent must be within [0.65, 1.40]')
+        return f'custom_{alpha:.3f}', alpha
     raise ValueError('Unsupported gamma setting: ' + repr(value))
 
 
+def _bounded(config, name, low, high):
+    value = float(config.get(name, 0.0) or 0.0)
+    if not math.isfinite(value) or not (low <= value <= high):
+        raise ValueError(f'{name} must be within [{low:+.1f}, {high:+.1f}]')
+    return value
+
+
 def normalize(config):
-    """Validate and normalize screen color options; return None when disabled/neutral."""
+    """Validate and normalize screen color options; return None when disabled/neutral.
+
+    White balance (temp_ab / tint_gm) and the optional per-channel trim
+    (rgb_gain_q7, [B, G, R] with 128 = unity) multiply. Saturation and hue
+    form Matrix2; gamma and contrast form the Gamma49 tone polynomial.
+    """
     if config is None or config is False:
         return None
     if not isinstance(config, dict):
@@ -241,43 +371,39 @@ def normalize(config):
     if config.get('enabled') is False:
         return None
 
-    temp_ab = float(config.get('temp_ab', 0.0))
-    tint_gm = float(config.get('tint_gm', 0.0))
-    saturation = float(config.get('saturation', 0.0))
-    for name, val in (('temp_ab', temp_ab), ('tint_gm', tint_gm), ('saturation', saturation)):
-        if not (-5.0 <= val <= 5.0):
-            raise ValueError(f'{name} must be within [-5.0, +5.0]')
+    temp_ab = _bounded(config, 'temp_ab', -5.0, 5.0)
+    tint_gm = _bounded(config, 'tint_gm', -5.0, 5.0)
+    saturation = _bounded(config, 'saturation', -5.0, 5.0)
+    hue = _bounded(config, 'hue', -15.0, 15.0)
+    contrast = _bounded(config, 'contrast', -5.0, 5.0)
 
-    if 'rgb_gain_q7' in config and config['rgb_gain_q7'] is not None:
-        gains = tuple(int(x) for x in config['rgb_gain_q7'])
-        if len(gains) != 3 or any(not (32 <= g <= 240) for g in gains):
+    trim = (128, 128, 128)
+    if config.get('rgb_gain_q7') is not None:
+        trim = tuple(int(x) for x in config['rgb_gain_q7'])
+        if len(trim) != 3 or any(not (32 <= g <= 240) for g in trim):
             raise ValueError('rgb_gain_q7 must be 3 ints [B, G, R] in [32, 240]')
-        b_q7, g_q7, r_q7 = gains
-    else:
-        b_q7 = max(64, min(224, int(round(128.0 * (1.0 - 0.03 * temp_ab + 0.01 * tint_gm)))))
-        g_q7 = max(64, min(224, int(round(128.0 * (1.0 - 0.025 * tint_gm)))))
-        r_q7 = max(64, min(224, int(round(128.0 * (1.0 + 0.03 * temp_ab + 0.01 * tint_gm)))))
+    wr, wg, wb = white_point_gains(temp_ab, tint_gm)
+    b_q7, g_q7, r_q7 = (max(32, min(240, int(round(t * w)))) for t, w in zip(trim, (wb, wg, wr)))
 
-    if 'gamma_poly_q10' in config and config['gamma_poly_q10'] is not None:
+    if config.get('gamma_poly_q10') is not None:
         poly = tuple(int(x) for x in config['gamma_poly_q10'])
         if len(poly) != 3 or any(not (-16384 <= c <= 16383) for c in poly):
             raise ValueError('gamma_poly_q10 must be 3 signed ints in [-16384, 16383]')
         gamma_name = 'custom_poly'
     else:
-        gamma_name, poly = _parse_gamma(config.get('gamma', 'stock'))
+        gamma_name, alpha = _parse_gamma(config.get('gamma', 'stock'))
+        poly = fit_tone_poly(alpha, contrast)
 
-    if 'matrix2_q8' in config and config['matrix2_q8'] is not None:
+    if config.get('matrix2_q8') is not None:
         mat2 = tuple(int(x) for x in config['matrix2_q8'])
         if len(mat2) != 9 or any(not (-512 <= v <= 511) for v in mat2):
             raise ValueError('matrix2_q8 must be 9 signed ints in [-512, 511]')
-        mat2_custom = True
     else:
-        mat2 = saturation_matrix(saturation)
-        mat2_custom = False
+        mat2 = color_matrix(saturation, hue)
 
     gain_en = (b_q7, g_q7, r_q7) != (128, 128, 128)
     gamma_en = poly != (0, 0, 0)
-    mat2_en = mat2_custom or abs(saturation) > 1e-6 or mat2 != (256, 0, 0, 0, 256, 0, 0, 0, 256)
+    mat2_en = mat2 != IDENTITY_Q8
     in_camera_menu = bool(config.get('in_camera_menu'))
 
     if not (gain_en or gamma_en or mat2_en or in_camera_menu):
@@ -287,6 +413,8 @@ def normalize(config):
         'temp_ab': temp_ab,
         'tint_gm': tint_gm,
         'saturation': saturation,
+        'hue': hue,
+        'contrast': contrast,
         'gamma': gamma_name,
         'rgb_gain_q7': (b_q7, g_q7, r_q7),
         'gamma_poly_q10': poly,

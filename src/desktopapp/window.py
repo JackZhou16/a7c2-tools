@@ -556,6 +556,8 @@ class Window(W.QMainWindow):
             temp_ab=float(self.screen_temp_ab.value()),
             tint_gm=float(self.screen_tint_gm.value()),
             saturation=float(self.screen_saturation.value()),
+            hue=float(self.screen_hue.value()),
+            contrast=float(self.screen_contrast.value()),
             gamma=self.screen_gamma.currentData(),
             in_camera_menu=bool(self.local_looks.isChecked() and self.local_screen_color_menu.isChecked()),
         )
@@ -752,10 +754,10 @@ class Window(W.QMainWindow):
         self.local_screen_color_panel=W.QFrame();self.local_screen_color_panel.setProperty('subpanel',True)
         sc_box=W.QVBoxLayout(self.local_screen_color_panel);sc_box.setContentsMargins(16,12,16,14);sc_box.setSpacing(10)
         sc_box.setSizeConstraint(W.QLayout.SetMinimumSize)
-        self.local_screen_color_menu=W.QCheckBox('启用机内实时菜单（复用“无障碍 → 屏幕阅读器”：开关 / 色温 7 档 / 色彩 16 档）')
+        self.local_screen_color_menu=W.QCheckBox('启用机内实时菜单（复用“无障碍 → 屏幕阅读器”的语速／音量：色温 7 档／色彩模式 16 档）')
         self.local_screen_color_menu.setChecked(True)
         self.local_screen_color_menu.setEnabled(self.local_looks.isChecked())
-        self.local_screen_color_menu.setToolTip('需要启用“应用自定义外观”，仅调节后背 LCD，不影响 EVF 与原厂校准备份。')
+        self.local_screen_color_menu.setToolTip('需要启用“应用自定义外观”。屏幕朗读本身保持关闭；色彩模式 0 即原厂显示。仅调节后背 LCD，不影响 EVF 与原厂校准备份。')
         sc_box.addWidget(self.local_screen_color_menu)
         sc_form=W.QFormLayout();sc_form.setContentsMargins(0,0,0,0);sc_form.setHorizontalSpacing(18);sc_form.setVerticalSpacing(8)
         sc_form.setFieldGrowthPolicy(W.QFormLayout.AllNonFixedFieldsGrow)
@@ -763,29 +765,37 @@ class Window(W.QMainWindow):
         for label,data in (
             ('sRGB 2.2 校准推荐（修正偏品红与 ~2.6 伽马）', dict(temp_ab=0.0,tint_gm=-1.5,saturation=0.0,gamma='srgb_22')),
             ('原厂默认（仅启用调节／机内菜单）', dict(temp_ab=0.0,tint_gm=0.0,saturation=0.0,gamma='stock')),
-            ('暖色人像（A+2 / 柔和 2.0）', dict(temp_ab=2.0,tint_gm=-0.5,saturation=1.0,gamma='soft_20')),
-            ('清冷通透（B-2 / 饱和 +1）', dict(temp_ab=-2.0,tint_gm=0.0,saturation=1.0,gamma='srgb_22')),
+            ('暖色人像（A+2 / 柔和 2.0 / 色相 -3°）', dict(temp_ab=2.0,tint_gm=-0.5,saturation=1.0,hue=-3.0,gamma='soft_20')),
+            ('清冷通透（B-2 / 饱和 +1 / 对比 +1）', dict(temp_ab=-2.0,tint_gm=0.0,saturation=1.0,contrast=1.0,gamma='srgb_22')),
+            ('户外强光（对比 +2 / 饱和 +1.5）', dict(temp_ab=0.0,tint_gm=-1.0,saturation=1.5,contrast=2.0,gamma='srgb_22')),
+            ('暗环境护眼（A+3 / 对比 -1.5）', dict(temp_ab=3.0,tint_gm=0.0,saturation=-0.5,contrast=-1.5,gamma='soft_20')),
             ('自定义参数', None),
         ):
             self.screen_preset.addItem(label,data)
         sc_form.addRow('预设方案',self.screen_preset)
-        self.screen_temp_ab=W.QDoubleSpinBox();self.screen_temp_ab.setRange(-5.0,5.0);self.screen_temp_ab.setSingleStep(0.5);self.screen_temp_ab.setDecimals(1)
-        self.screen_temp_ab.setSuffix('  （负蓝 B / 正暖 A）')
-        self.screen_tint_gm=W.QDoubleSpinBox();self.screen_tint_gm.setRange(-5.0,5.0);self.screen_tint_gm.setSingleStep(0.5);self.screen_tint_gm.setDecimals(1);self.screen_tint_gm.setValue(-1.5)
-        self.screen_tint_gm.setSuffix('  （负绿 G / 正品 M）')
-        self.screen_saturation=W.QDoubleSpinBox();self.screen_saturation.setRange(-5.0,5.0);self.screen_saturation.setSingleStep(0.5);self.screen_saturation.setDecimals(1)
+        def fine_spin(low,high,suffix,value=0.0,step=0.1):
+            box=W.QDoubleSpinBox();box.setRange(low,high);box.setSingleStep(step);box.setDecimals(1)
+            box.setValue(value);box.setSuffix(suffix);return box
+        self.screen_temp_ab=fine_spin(-5.0,5.0,'  （负冷 B / 正暖 A，每档 5 mired）')
+        self.screen_tint_gm=fine_spin(-5.0,5.0,'  （负绿 G / 正品 M，每档 0.002 Duv）',-1.5)
+        self.screen_saturation=fine_spin(-5.0,5.0,'  （每档 6%）')
+        self.screen_hue=fine_spin(-15.0,15.0,'°  （负偏暖肤色 / 正偏青）',step=0.5)
+        self.screen_contrast=fine_spin(-5.0,5.0,'  （中间调 S 曲线，黑白点不变）')
         self.screen_gamma=W.QComboBox()
         for label,code in (('sRGB 2.2（推荐）','srgb_22'),('原厂（≈2.6）','stock'),('柔和 2.0','soft_20'),('鲜艳 2.4','vivid_24'),('深沉 2.8','dark_28')):
             self.screen_gamma.addItem(label,code)
         sc_form.addRow('开机默认色温',self.screen_temp_ab)
         sc_form.addRow('开机默认色调',self.screen_tint_gm)
         sc_form.addRow('开机默认饱和',self.screen_saturation)
+        sc_form.addRow('开机默认色相',self.screen_hue)
+        sc_form.addRow('开机默认对比',self.screen_contrast)
         sc_form.addRow('开机默认伽马',self.screen_gamma)
         self.screen_rgb_custom=W.QCheckBox('手动微调 R / G / B 增益（%）')
         rgb_row=W.QHBoxLayout();rgb_row.setSpacing(10)
         self.screen_rgb_r=W.QSpinBox();self.screen_rgb_g=W.QSpinBox();self.screen_rgb_b=W.QSpinBox()
         for tag,box in (('R',self.screen_rgb_r),('G',self.screen_rgb_g),('B',self.screen_rgb_b)):
-            box.setRange(50,150);box.setValue(100);box.setSuffix('%');box.setEnabled(False)
+            box.setRange(25,100);box.setValue(100);box.setSuffix('%');box.setEnabled(False)
+            box.setToolTip('在色温／色调之后按通道衰减；保持 ≤100% 可避免高光通道溢出。')
             rgb_row.addWidget(W.QLabel(tag));rgb_row.addWidget(box)
         rgb_row.addStretch()
         self.screen_rgb_custom.toggled.connect(lambda on:(self.screen_rgb_r.setEnabled(on),self.screen_rgb_g.setEnabled(on),self.screen_rgb_b.setEnabled(on)))
@@ -799,16 +809,29 @@ class Window(W.QMainWindow):
         sc_box.addLayout(sc_form)
         panel_row=W.QHBoxLayout();panel_row.setContentsMargins(48,4,0,8);panel_row.addWidget(self.local_screen_color_panel)
         sound_layout.addLayout(panel_row)
+        screen_fields=(self.screen_temp_ab,self.screen_tint_gm,self.screen_saturation,self.screen_hue,self.screen_contrast)
+        applying=[False]
         def apply_screen_preset(index):
             preset=self.screen_preset.itemData(index)
             if not isinstance(preset,dict):return
-            self.screen_temp_ab.setValue(preset['temp_ab'])
-            self.screen_tint_gm.setValue(preset['tint_gm'])
-            self.screen_saturation.setValue(preset['saturation'])
-            idx=self.screen_gamma.findData(preset['gamma'])
-            if idx>=0:self.screen_gamma.setCurrentIndex(idx)
-            self.screen_rgb_custom.setChecked(False)
+            applying[0]=True
+            try:
+                for name,box in zip(('temp_ab','tint_gm','saturation','hue','contrast'),screen_fields):
+                    box.setValue(preset.get(name,0.0))
+                idx=self.screen_gamma.findData(preset['gamma'])
+                if idx>=0:self.screen_gamma.setCurrentIndex(idx)
+                self.screen_rgb_custom.setChecked(False)
+            finally:
+                applying[0]=False
+        def screen_edited(*_):
+            if applying[0]:return
+            custom=self.screen_preset.count()-1
+            if self.screen_preset.currentIndex()!=custom:
+                self.screen_preset.blockSignals(True);self.screen_preset.setCurrentIndex(custom);self.screen_preset.blockSignals(False)
         self.screen_preset.currentIndexChanged.connect(apply_screen_preset)
+        for box in screen_fields:box.valueChanged.connect(screen_edited)
+        self.screen_gamma.currentIndexChanged.connect(screen_edited)
+        self.screen_rgb_custom.toggled.connect(screen_edited)
         def refresh_screen_color():
             on=self.local_screen_color.isChecked()
             self.local_screen_color_panel.setVisible(on);self.local_screen_color_panel.setEnabled(on)

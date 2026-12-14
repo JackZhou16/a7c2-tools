@@ -34,10 +34,10 @@ def _synthetic_ap():
     )
     for at, expected in screencolormenu.AP_CONTEXT:
         buf[at:at + len(expected)] = expected
-    for at, orig8 in screencolormenu.AP_HELPER_SITES:
+    for at, orig8 in screencolormenu.AP_HELPER_SITES + (screencolormenu.AP_ONOFF_SITE,):
         buf[at:at + 8] = orig8
-    for at, orig_inst, _ in screencolormenu.AP_CLAMP_WINDOWS:
-        buf[at:at + len(orig_inst)] = orig_inst
+    for at, _, clamped in screencolormenu.AP_CLAMP_WINDOWS:
+        buf[at:at + len(clamped)] = clamped  # voice lock already complete
     for (attr, at), label in zip(voicelock.WB_PRESET_ROWS, voicelock.WB_PRESET_LABELS):
         struct.pack_into('<3I', buf, at, attr, attr, label)
         buf[at + 0x2C:at + 0x2C + 26] = b'\x01\x00' * 13
@@ -84,10 +84,24 @@ def test_ap_cp_live_guards_and_composition():
     assert screencolormenu.active_ap(patched_ap)
     # Speech gate 0x17b06ec stays strictly locked OFF
     assert patched_ap[screencolormenu.AP_SPEECH_GATE:screencolormenu.AP_SPEECH_GATE + 8] == screencolormenu.AP_SPEECH_GATE_OFF
-    # 0x7d1 setter clamp windows restored and WB presets untouched
-    for at, orig_inst, _ in screencolormenu.AP_CLAMP_WINDOWS:
-        assert patched_ap[at:at + len(orig_inst)] == orig_inst
+    # Screen Reader 0x7d1 stays clamped Off and its notify stays stock; WB presets untouched
+    for at, _, clamped in screencolormenu.AP_CLAMP_WINDOWS:
+        assert patched_ap[at:at + len(clamped)] == clamped
+    at, orig8 = screencolormenu.AP_ONOFF_SITE
+    assert patched_ap[at:at + 8] == orig8
     assert not voicelock.wb_presets_hidden(patched_ap)
+    assert voicelock.active(patched_ap) and screencolormenu.ap_menu_installed(patched_ap)
+    # Re-applying the voice lock is a no-op; unlocking speech over the helper is refused
+    assert voicelock.patch(patched_ap) == patched_ap
+    with pytest.raises(ValueError, match='LCD color menu'):
+        voicelock.patch(patched_ap, False)
+
+    # Refuses patching if a 0x7d1 clamp was removed
+    unclamped = bytearray(ap)
+    at, original, _ = screencolormenu.AP_CLAMP_WINDOWS[0]
+    unclamped[at:at + len(original)] = original
+    with pytest.raises(ValueError, match='clamp'):
+        screencolormenu.active_ap(bytes(unclamped))
 
     # Refuses patching if speech gate was weakened
     unsafe_ap = bytearray(ap)
@@ -129,7 +143,7 @@ def test_firmwarefeatures_compose_static_and_live_menu(tmp_path, monkeypatch):
     from desktopapp import fixedruntime
     from looktool import bundle, device_layout, extraap, fixedbankcode, verticalpersist
 
-    if importlib.util.find_spec('elftools') is None:
+    if importlib.util.find_spec('elftools') is None or importlib.util.find_spec('keystone') is None:
         monkeypatch.setitem(
             sys.modules,
             'desktopapp.firmwareprecapture',
@@ -220,7 +234,9 @@ def test_firmwarefeatures_compose_static_and_live_menu(tmp_path, monkeypatch):
     assert screencolormenu.active_ap(target_live['appFw.so'])
     assert screencolormenu.active_cp_live(target_live['cpapp-b.bin'])
     assert not voicelock.wb_presets_hidden(target_live['appFw.so'])
-    assert wanted_live[0][0x02CF0474] == b'\x00'
+    assert 0x02CF0474 not in wanted_live[0]  # Screen Reader On/Off is left Off by the voice lock
+    for at, _, clamped in screencolormenu.AP_CLAMP_WINDOWS:
+        assert target_live['appFw.so'][at:at + len(clamped)] == clamped
     assert wanted_live[0][voicelock.SETTING] == b'\x04'
     assert wanted_live[0][0x02CF0476] == b'\x08'
     assert meta_live['screen_color']['in_camera_menu'] is True
@@ -380,10 +396,11 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     cmd_temp_a3 = run_ap_commit(0x1C11EF4, 0x7D2, 1)    # 0x7d2 Speed raw=1 -> Warm A3
     cmd_prof_15 = run_ap_commit(0x1C11FE8, 0x7D3, 0)    # 0x7d3 Volume raw=0 -> display=15 (sRGB2.2+Green)
     cmd_prof_9 = run_ap_commit(0x1C11FE8, 0x7D3, 6)     # 0x7d3 Volume raw=6 -> display=9 (Sat+2)
-    cmd_off = run_ap_commit(0x1C11E00, 0x7D1, 1)        # 0x7d1 Setting=1 -> OFF
-    cmd_on = run_ap_commit(0x1C11E00, 0x7D1, 0)         # 0x7d1 Setting=0 -> ON
+    cmd_temp_std = run_ap_commit(0x1C11EF4, 0x7D2, 4)   # Standard
+    cmd_prof_stock = run_ap_commit(0x1C11FE8, 0x7D3, 15)  # Volume raw=15 -> display=0 (Stock)
+    assert run_ap_commit(0x1C11E00, 0x7D1, 0, expect_ipc=False) is None  # 0x7d1 Screen Reader stays unhooked
     assert run_ap_commit(0x1C120DC, 0x7D4, 1, expect_ipc=False) is None  # 0x7d4 Long Press stays unhooked
-    assert (cmd_temp_a3, cmd_prof_15, cmd_prof_9, cmd_off, cmd_on) == (0x01, 0x10, 0x16, 0x21, 0x20)
+    assert (cmd_temp_a3, cmd_prof_15, cmd_prof_9, cmd_temp_std, cmd_prof_stock) == (0xA1, 0xB0, 0xB6, 0xA4, 0xBF)
 
     # 2. Thumb-2 CP Unicorn: load real 2.01 cpapp-b.bin + LIVE_CODE_VA + LIVE_STATE_VA + MMIO
     stock_cp = _read_cp_201()
@@ -398,7 +415,7 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     uc.mem_write(screencolor.BASE, patched_cp)
     uc.mem_map(screencolormenu.LIVE_CODE_VA, 0x4000)
     uc.mem_write(screencolormenu.LIVE_CODE_VA, live_code)
-    uc.mem_map(screencolormenu.LIVE_STATE_VA, 0x1000)
+    uc.mem_map(screencolormenu.LIVE_STATE_VA & ~0xFFF, 0x1000)
     uc.mem_map(0x01A70000, 0x00020000)
     uc.mem_map(0x01B10000, 0x00010000)
     uc.mem_map(0x02260000, 0x00050000)
@@ -478,12 +495,12 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
         uc.reg_write(UC_ARM_REG_R2, 0x0300A000)  # vdf this
         uc.reg_write(UC_ARM_REG_LR, SENTINEL | 1)
         uc.emu_start(0x6D3B8A | 1, SENTINEL)
-        if dev == 1:
-            assert captured_vdf_store == [0]  # payload[1] sanitized before VDF[0x6c8c] store!
+        if dev == 1 and cmd >> 4 in (0xA, 0xB):
+            assert captured_vdf_store == [0]  # tagged value sanitized before VDF[0x594] store
             assert captured_ipc_calls == ([(1, 0)] if active_display else [])
         else:
-            assert captured_vdf_store == [cmd]  # non-LCD untouched!
-            assert captured_ipc_calls == ([(2, cmd)] if active_display else [])
+            assert captured_vdf_store == [cmd]  # EVF or untagged Sony LCD payload untouched
+            assert captured_ipc_calls == ([(dev, cmd)] if active_display else [])
 
     def _decode_mmio():
         gain_word = struct.unpack('<I', uc.mem_read(0xF42A7328, 4))[0]
@@ -560,14 +577,16 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     tick2 = run_vph_tick_slot0()
     assert tick2['gam'] == screencolor.eval_gamma_curve(boot_norm['gamma_poly_q10'])
 
-    # D) AP sends Setting OFF (cmd_off) -> 0xbe2866(0) pushes stock (128, 128, 128) via 0xbe75b8 + stock MMIO; ON restores!
-    send_cp_ipc(1, cmd_off)
+    # D) Stock profile + Standard temperature is the neutral "off" state: stock gains, Matrix2 and Gamma49
+    send_cp_ipc(1, cmd_prof_stock)
+    send_cp_ipc(1, cmd_temp_std)
     tick_off = run_vph_tick_slot0()
     assert tick_off['setgain_hw'] == (128, 128, 128)
     assert tick_off['mat2'] == (256, 0, 0, 0, 256, 0, 0, 0, 256)
     assert tick_off['gam'] == screencolor.FACTORY_GAMMA49
 
-    send_cp_ipc(1, cmd_on)
+    send_cp_ipc(1, cmd_prof_15)
+    send_cp_ipc(1, cmd_temp_a3)
     tick_on = run_vph_tick_slot0()
     assert tick_on['gam'] == tick2['gam'] and tick_on['setgain_hw'] == tick2['setgain_hw']
 
@@ -582,6 +601,11 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     before_state = bytes(uc.mem_read(screencolormenu.LIVE_STATE_VA, 36))
     send_cp_ipc(2, 5, active_display=1)
     assert bytes(uc.mem_read(screencolormenu.LIVE_STATE_VA, 36)) == before_state
+
+    # G) Untagged Sony LCD panel-colour payloads are not claimed and keep their value
+    for value in (0x00, 0x05, 0x21, 0x7F):
+        send_cp_ipc(1, value, active_display=1)
+        assert bytes(uc.mem_read(screencolormenu.LIVE_STATE_VA, 36)) == before_state
 
 
 @pytest.mark.skipif(not HAS_PYSIDE6, reason='PySide6 required for desktop GUI panel test')
@@ -609,13 +633,22 @@ def test_desktop_window_screen_color_panel():
         assert not view.local_screen_color_menu.isEnabled()
         assert view.firmware_args()['screen_color']['in_camera_menu'] is False
 
-        # Custom RGB % mapping
+        # Editing a value switches the preset to custom; hue / contrast reach the config
+        view.screen_hue.setValue(-3.5)
+        view.screen_contrast.setValue(1.2)
+        assert view.screen_preset.currentIndex() == view.screen_preset.count() - 1
+        sc = view.firmware_args()['screen_color']
+        assert sc['hue'] == -3.5 and sc['contrast'] == 1.2
+
+        # Custom RGB % trim (attenuation only; 100% = unity)
+        view.screen_tint_gm.setValue(0.0)
         view.screen_rgb_custom.setChecked(True)
-        view.screen_rgb_r.setValue(110)
+        view.screen_rgb_r.setValue(110)  # clamped to the 100% ceiling
         view.screen_rgb_g.setValue(95)
         view.screen_rgb_b.setValue(90)
+        assert view.screen_rgb_r.value() == 100
         norm = firmwarefeatures.options(view.firmware_args())['screen_color']
-        assert norm['rgb_gain_q7'] == (round(90 * 128 / 100), round(95 * 128 / 100), round(110 * 128 / 100))
+        assert norm['rgb_gain_q7'] == (round(90 * 128 / 100), round(95 * 128 / 100), 128)
     finally:
         view.process = None
         view.close()

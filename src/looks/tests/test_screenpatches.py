@@ -40,9 +40,11 @@ def test_blog30_preset_matches_exact_suite():
 
 def test_exiftool_command_srgb_and_adobe_rgb():
     srgb = screenpatches.exiftool_command('/usr/bin/exiftool', 'donor.jpg', 'raw.jpg', 'out.jpg', color_space='srgb')
-    assert srgb == ['/usr/bin/exiftool', '-tagsFromFile', 'donor.jpg', '-all:all', '-o', 'out.jpg', 'raw.jpg']
+    assert srgb == ['/usr/bin/exiftool', '-tagsFromFile', 'donor.jpg', '-all:all',
+                    '-EXIF:ColorSpace=sRGB', '-InteropIndex=R98', '-o', 'out.jpg', 'raw.jpg']
     adobe = screenpatches.exiftool_command('/usr/bin/exiftool', 'donor.jpg', 'raw.jpg', 'out.jpg', color_space='adobe_rgb')
-    assert adobe == ['/usr/bin/exiftool', '-tagsFromFile', 'donor.jpg', '-all:all', '-unsafe', '-o', 'out.jpg', 'raw.jpg']
+    assert adobe == ['/usr/bin/exiftool', '-tagsFromFile', 'donor.jpg', '-all:all', '-unsafe',
+                     '-EXIF:ColorSpace=Uncalibrated', '-InteropIndex=R03', '-o', 'out.jpg', 'raw.jpg']
 
 
 @pytest.mark.skipif(not HAS_PIL, reason='Pillow required to test JPEG generation')

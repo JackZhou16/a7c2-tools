@@ -148,6 +148,12 @@ def exiftool_command(tool, donor, source_jpg, output_jpg, *, color_space='srgb')
     cmd = [str(tool), '-tagsFromFile', str(donor), '-all:all']
     if cs == 'adobe_rgb':
         cmd.append('-unsafe')
+    # Set the colour-space tags explicitly after the copy so the donor's own
+    # sRGB/Adobe RGB marking can never mislabel the patches (DCF: R98 / R03).
+    if cs == 'adobe_rgb':
+        cmd.extend(['-EXIF:ColorSpace=Uncalibrated', '-InteropIndex=R03'])
+    else:
+        cmd.extend(['-EXIF:ColorSpace=sRGB', '-InteropIndex=R98'])
     cmd.extend(['-o', str(output_jpg), str(source_jpg)])
     return cmd
 

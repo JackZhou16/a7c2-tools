@@ -79,6 +79,9 @@ def main(argv=None):
     p.add_argument("--temp-ab",type=float,default=None)
     p.add_argument("--tint-gm",type=float,default=None)
     p.add_argument("--saturation",type=float,default=None)
+    p.add_argument("--hue",type=float,default=None,help="Hue rotation in degrees around Rec.709 luma, -15..15")
+    p.add_argument("--contrast",type=float,default=None,help="Mid-tone S-curve, -5..5; black and white stay fixed")
+    p.add_argument("--rgb-trim",type=float,nargs=3,metavar=("R","G","B"),default=None,help="Per-channel trim in percent (25..100) after white balance")
     p.add_argument("--gamma",default=None)
     p.add_argument("--config-json",type=Path,default=None)
     p.add_argument("--in-camera-menu",action="store_true",help="Inspect or normalize with live in-camera menu mode")
@@ -171,6 +174,13 @@ def main(argv=None):
                     if args.temp_ab is not None: cfg["temp_ab"] = args.temp_ab
                     if args.tint_gm is not None: cfg["tint_gm"] = args.tint_gm
                     if args.saturation is not None: cfg["saturation"] = args.saturation
+                    if args.hue is not None: cfg["hue"] = args.hue
+                    if args.contrast is not None: cfg["contrast"] = args.contrast
+                    if args.rgb_trim is not None:
+                        if any(not (25.0 <= v <= 100.0) for v in args.rgb_trim):
+                            raise ValueError("--rgb-trim values must be within 25..100 percent")
+                        r, g, b = (int(round(v * 1.28)) for v in args.rgb_trim)
+                        cfg["rgb_gain_q7"] = [b, g, r]
                     if args.gamma is not None: cfg["gamma"] = args.gamma
                     if args.in_camera_menu: cfg["in_camera_menu"] = True
                 if cfg and cfg.get("in_camera_menu"):

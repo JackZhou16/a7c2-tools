@@ -1,5 +1,13 @@
 # Changelog
 
+## Rear-LCD screen colour (#87, in development, 2026-12-14)
+
+- Add optional rear-LCD (slot 0) colour adjustment: white point (A-B 5 mired and G-M 0.002 Duv per step along the daylight locus, normalized so no channel exceeds unity), per-channel trim, saturation, hue rotation, gamma and a mid-tone contrast curve. EVF and factory calibration BKIDs stay unchanged.
+- The optional in-camera menu reuses only the Screen Reader Speed (colour temperature) and Volume (16 colour profiles) rows. Screen Reader On/Off stays clamped Off by the voice lock; profile 0 with Standard temperature is the neutral state.
+- The menu sends tagged values (`0xA_`/`0xB_`) and the CP claims only those, so other LCD panel-colour payloads pass through unchanged. Live state sits in the fixed state page zeroed at every CP start.
+- Voice unlock refuses an AP that carries the menu, and voice settings keep the stored colour temperature.
+- Add a playback test-patch JPEG generator. Offline tests and dual-architecture emulation do not establish physical installation, menu behaviour or panel colorimetry.
+
 ## 3.20 release preparation (2026-12-11)
 
 - Add a required user-entered photo ID to the look generator and include stable IDs in the six bundled looks and their catalog.

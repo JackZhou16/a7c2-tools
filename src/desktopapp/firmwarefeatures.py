@@ -120,11 +120,13 @@ def resources(current,records,features,selected=(),*,existing_profile=False):
             files[f'/share/app/image_{group:02d}_23_IPSX.uxc']=raw
     if features.get('screen_color') and features['screen_color'].get('in_camera_menu'):
         from looktool import screencolormenu
-        # Align BK4 Screen Reader keys (0x7d1=0 ON, 0x7d2=4 Standard, 0x7d3=8 Boot Default)
-        wanted[0][voicelock.SETTING]=b'\4'
-        for key,value in ((0x02cf0474,b'\0'),(0x02cf0476,b'\x08')):
-            if key in records[0] and len(records[0][key].data)==1:
-                wanted[0][key]=value
+        # BK4 defaults: 0x7d2 (0x02cf0475) = 4 Standard temperature, 0x7d3
+        # (0x02cf0476) = 8 boot-default profile. Screen Reader 0x7d1
+        # (0x02cf0474) is left to the voice lock, which keeps it Off.
+        wanted[0][voicelock.SETTING]=bytes((screencolormenu.BOOT_TEMP_RAW,))
+        key=screencolormenu.PROFILE_KEY
+        if key in records[0] and len(records[0][key].data)==1:
+            wanted[0][key]=bytes((screencolormenu.BOOT_PROFILE_RAW,))
         for fname in screencolormenu.UXC_LABELS_BY_FILE:
             raw_uxc=current.get('strings/'+fname)
             if raw_uxc is not None:

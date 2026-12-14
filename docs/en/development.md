@@ -1,5 +1,13 @@
 # Development guide
 
+## Rear-LCD screen colour (#87, 2026-12-14, in development)
+
+`looktool/screencolor.py` hooks the verified 2.01 VPH LCD calls (`slot == 0`) from the 176-byte `.text` cave. White balance uses the CIE daylight locus relative to D65, and its gains are normalized so the largest channel stays at unity. Saturation and hue form Q8 Matrix2 with rows that sum to 256. Gamma and contrast are fitted to the Gamma49 polynomial `v + v·t·(c0 + c1·t + c2·t²)`, which keeps black and the 1024 knot fixed; every 10-bit input is checked for monotonicity.
+
+`looktool/screencolormenu.py` requires the complete voice lock. The speech gate and all three `0x7d1` setter clamps stay applied, and BK4 `0x02cf0474` is never written. Speed `0x7d2` (`0x02cf0475`, the same key as `voicelock.SETTING`) and Volume `0x7d3` (`0x02cf0476`) send IPC `0x0164` with values tagged `0xA_` or `0xB_`. The CP hook at `0x6d3bb4` claims only those values and zeroes them before Sony's consumers. Live state is at `STATE_START + 0xF00`, inside the page that the fixed boot copier zeroes. `voicelock.patch(..., False)` refuses an AP whose dead speech body holds the helper.
+
+Evidence is offline only: byte guards, real 2.01 UXC round-trips, objdump and Unicorn AP→CP emulation. Physical flashing, menu operation and panel measurements remain unverified.
+
 ## Reviewed maintenance fixes (2026-12-10)
 
 The screen-reader cleanup restores the five incandescent/fluorescent White Balance preset rows. Desktop startup accepts historical job records, and first-trust cleanup permits its own temporary files while checking other active transactions. Session telemetry handling includes the observed `02cf1492` zero-to-nonzero stamp.

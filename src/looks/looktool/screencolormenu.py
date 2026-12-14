@@ -1,10 +1,15 @@
 """Real-time in-camera Sony menu for LCD color temperature and color calibration.
 
-Repurposes the already-disabled Setup -> Accessibility -> Screen Reader menu
-(0x7d0..0x7d3) while keeping the screen-reader speech gate (0x17b06ec) locked
-OFF and speech audio deleted. Dial changes and BK4 boot restores route through
-AP -> CP BB IPC cmd 0x0164 (dev = 1 LCD) to the thread-safe CP live VPH engine
-resident in A7_FIXED (0x02702000 code / 0x02881000 state). EVF (slot = 2 /
+Repurposes the Speed (0x7d2) and Volume (0x7d3) rows of the already-disabled
+Setup -> Accessibility -> Screen Reader menu. Screen Reader itself (0x7d1,
+BK4 0x02cf0474) stays OFF: the voice lock's three setter clamps and the speech
+gate (0x17b06ec) are kept, so accessibility mode is never entered. Colour
+profile 0 ("Stock") with Standard temperature is the neutral/off state.
+
+Row changes route AP -> CP BB IPC cmd 0x0164 (dev = 1 LCD) with a tagged value
+byte (0xA0 | temp, 0xB0 | profile). The CP live engine in A7_FIXED claims only
+tagged values; any other panel-colour payload passes through unchanged. State
+lives in the fixed state page that the boot copier zeroes. EVF (slot = 2 /
 dev = 2) and all factory BKID calibration properties remain untouched.
 """
 
@@ -18,10 +23,16 @@ from .fixedlayout import CODE_START, STATE_START
 # Reserved offsets inside A7_FIXED (keep >= 0x2000 away from fixedbankcode.py)
 LIVE_CODE_OFFSET = 0x2000
 LIVE_CODE_VA = CODE_START + LIVE_CODE_OFFSET  # 0x02702000
-LIVE_STATE_VA = STATE_START + 0x1000          # 0x02881000
+# Inside the 4 KiB STATE_START page that fixedregion's boot copier zeroes on every
+# CP start, so the magic below can never survive from a previous boot or build.
+LIVE_STATE_VA = STATE_START + 0xF00           # 0x02880F00
+LIVE_STATE_BYTES = 0x40
 LIVE_STATE_MAGIC = 0x53434C52                 # 'SCLR'
 
 FLAG_LIVE_MAGIC = 0xB0
+# Value-byte tags in the 0x0164 payload; untagged values are Sony's own.
+TAG_TEMP = 0xA0
+TAG_PROFILE = 0xB0
 
 # CP hook sites and fixed targets
 CP_BASE = screencolor.BASE
@@ -46,12 +57,14 @@ AP_NOTIFY_FN = 0x2506FF0
 AP_BB_SEND_FN = 0x34E552C
 
 AP_HELPER_SITES = (
-    (0x1C11E00, bytes.fromhex('001040b97bd42314')),  # 0x7d1 setting (On/Off)
     (0x1C11EF4, bytes.fromhex('001040b93ed42314')),  # 0x7d2 speed (7-step Color Temp)
     (0x1C11FE8, bytes.fromhex('001040b901d42314')),  # 0x7d3 volume (16-step Color Profile)
 )
+AP_ONOFF_SITE = (0x1C11E00, bytes.fromhex('001040b97bd42314'))  # 0x7d1 Screen Reader: never hooked
 
-AP_CLAMP_WINDOWS = voicelock.WINDOWS[1:]  # Keep 0x7d1 unclamped for menu control
+# The voice lock forces every 0x7d1 setter to 1 (Off). They must stay clamped.
+AP_CLAMP_WINDOWS = voicelock.WINDOWS[1:]
+AP_CAVE_ORIGINAL = bytes.fromhex('a13d02d0731d0290')
 
 AP_CONTEXT = (
     (AP_CAVE_VA - 8, bytes.fromhex('1f1c0072a00b0054')),
@@ -63,6 +76,13 @@ AP_CONTEXT = (
     (0x1C11FE8 - 8, bytes.fromhex('420040b9220000b9')),
     (0x1C11FE8 + 8, bytes.fromhex('c0035fd6fd7bb9a9')),
 )
+
+# BK4 keys behind the repurposed rows (descriptors at appFw.so 0x57bb970..0x57bb9b0).
+ONOFF_KEY = 0x02CF0474     # 0x7d1 Screen Reader On/Off: voice lock keeps 1 (Off)
+TEMP_KEY = 0x02CF0475      # 0x7d2 Speed  -> Color Temp (== voicelock.SETTING)
+PROFILE_KEY = 0x02CF0476   # 0x7d3 Volume -> Color Profile
+BOOT_TEMP_RAW = 4          # Standard
+BOOT_PROFILE_RAW = 8       # displayed 7 = boot default
 
 # 7-step Color Temp (0x7d2 speed raw 0..6; Sony factory default raw=4 -> Standard)
 TEMP_STEPS = (
@@ -87,9 +107,9 @@ COLOR_PROFILES = (
     {'display': 7,  'name_zh': '固件默认预设',   'name_en': 'Boot Default',        'cfg': 'BOOT_DEFAULT'},
     {'display': 8,  'name_zh': '饱和度 +1',      'name_en': 'Saturation +1',       'cfg': {'saturation': 1.5}},
     {'display': 9,  'name_zh': '饱和度 +2',      'name_en': 'Saturation +2',       'cfg': {'saturation': 3.0}},
-    {'display': 10, 'name_zh': '红增益 R+',      'name_en': 'Red Gain +',          'cfg': {'rgb_gain_q7': (124, 126, 144)}},
-    {'display': 11, 'name_zh': '绿增益 G+',      'name_en': 'Green Gain +',        'cfg': {'rgb_gain_q7': (124, 144, 126)}},
-    {'display': 12, 'name_zh': '蓝增益 B+',      'name_en': 'Blue Gain +',         'cfg': {'rgb_gain_q7': (144, 126, 124)}},
+    {'display': 10, 'name_zh': '对比度 -1',      'name_en': 'Contrast -1',         'cfg': {'contrast': -2.0}},
+    {'display': 11, 'name_zh': '对比度 +1',      'name_en': 'Contrast +1',         'cfg': {'contrast': 2.0}},
+    {'display': 12, 'name_zh': '肤色暖调 H-4°',  'name_en': 'Hue -4 (skin warm)',  'cfg': {'hue': -4.0}},
     {'display': 13, 'name_zh': '柔和伽马 2.0',   'name_en': 'Soft Gamma 2.0',      'cfg': {'gamma': 'soft_20'}},
     {'display': 14, 'name_zh': 'sRGB 2.2 校准',  'name_en': 'sRGB 2.2 Calibrated', 'cfg': {'gamma': 'srgb_22'}},
     {'display': 15, 'name_zh': 'sRGB2.2 + 绿微调', 'name_en': 'sRGB 2.2 + Green',  'cfg': {'gamma': 'srgb_22', 'tint_gm': -1.5}},
@@ -98,14 +118,14 @@ COLOR_PROFILES = (
 UXC_LABELS_ZH = {
     0x02008776: '屏幕色彩调节',
     0x02008777: '实时调节后背LCD的色温、色调、饱和度与伽马（固件内置）。',
-    0x02008778: '开启LCD屏幕色彩实时调节。',
+    0x02008778: '屏幕朗读保持关闭。用“色温”和“色彩模式”调节LCD；模式0为原厂。',
     0x02008779: '暖色温 +1 (A1)',
     0x0200877A: '暖色温 +2 (A2)',
     0x0200877B: '暖色温 +3 (A3)',
     0x0200877C: '暖色温 +4 (A4)',
     0x0200877D: '标准色温 (0)',
-    0x0200877E: '关闭自定义，恢复原厂LCD显示。',
-    0x0200877F: '开启LCD屏幕色彩实时调节。',
+    0x0200877E: '屏幕朗读保持关闭；LCD色彩由下方两项控制。',
+    0x0200877F: '已锁定：屏幕朗读不可开启。',
     0x02008780: '冷色温 -1 (B1)',
     0x02008781: '冷色温 -2 (B2)',
     0x02008782: '暖 +1 (A1)',
@@ -118,20 +138,20 @@ UXC_LABELS_ZH = {
     0x02008789: '色温 (A-B)',
     0x0200878A: '实时调整LCD屏幕色温：暖 (A4..A1) / 标准 / 冷 (B1..B2)。',
     0x0200878F: '色彩模式 (0-15)',
-    0x02008790: '0原厂 / 1-4色调G-M / 5-9饱和度(7默认) / 10-12 RGB / 13-15伽马sRGB2.2',
+    0x02008790: '0原厂 / 1-4色调G-M / 5-9饱和度(7开机默认) / 10-11对比度 / 12色相 / 13-15伽马',
 }
 
 UXC_LABELS_EN = {
     0x02008776: 'LCD Color Calibration',
     0x02008777: 'Adjust rear LCD color temperature, tint, saturation and gamma.',
-    0x02008778: 'Enable real-time rear LCD color calibration.',
+    0x02008778: 'Screen Reader stays Off. Use Color Temp and Color Profile; profile 0 is stock.',
     0x02008779: 'Warm color temp +1 (A1)',
     0x0200877A: 'Warm color temp +2 (A2)',
     0x0200877B: 'Warm color temp +3 (A3)',
     0x0200877C: 'Warm color temp +4 (A4)',
     0x0200877D: 'Standard color temp (0)',
-    0x0200877E: 'Disable override and restore stock LCD calibration.',
-    0x0200877F: 'Enable real-time rear LCD color calibration.',
+    0x0200877E: 'Screen Reader stays Off; the two rows below control LCD color.',
+    0x0200877F: 'Locked: Screen Reader cannot be turned on.',
     0x02008780: 'Cool color temp -1 (B1)',
     0x02008781: 'Cool color temp -2 (B2)',
     0x02008782: 'Warm +1 (A1)',
@@ -144,7 +164,7 @@ UXC_LABELS_EN = {
     0x02008789: 'Color Temp (A-B)',
     0x0200878A: 'Adjust rear LCD color temp: Warm A4..A1 / Standard / Cool B1..B2.',
     0x0200878F: 'Color Profile (0-15)',
-    0x02008790: '0 Stock / 1-4 Tint / 5-9 Sat(7 Boot) / 10-12 RGB / 13-15 Gamma',
+    0x02008790: '0 Stock / 1-4 Tint / 5-9 Sat (7 Boot) / 10-11 Contrast / 12 Hue / 13-15 Gamma',
 }
 
 UXC_LABELS_BY_FILE = {
@@ -233,7 +253,12 @@ def _a64_b_cond(cond, pc, target):
 
 
 def assemble_ap_helper():
-    """Emit AArch64 helper placed in dead speech body at AP_CAVE_VA (0x17b071c)."""
+    """Emit the AArch64 helper placed in the dead speech body at AP_CAVE_VA.
+
+    Entered by `b` from the 0x7d2/0x7d3 notify tails with x0 = notify record
+    ([x0] -> value, [x0 + 0x10] = attribute). Sends one tagged BB IPC and then
+    tail-calls the original notify(attr) exactly as the replaced `ldr; b` did.
+    """
     code = bytearray()
 
     def here():
@@ -242,38 +267,38 @@ def assemble_ap_helper():
     def emit(word):
         code.extend(struct.pack('<I', word))
 
+    def movz_w(rd, imm16):
+        emit(0x52800000 | ((imm16 & 0xFFFF) << 5) | rd)
+
     # Stack frame: 48 bytes
     # [sp+0x00]: saved x29, x30
     # [sp+0x10]: saved w9 (attr)
-    # [sp+0x14..0x1d]: 10-byte BB IPC msg <HHHHBB = (0x200d, 0x0164, 0x000a, 0x8001, dev=1, cmd)
+    # [sp+0x14..0x1d]: 10-byte BB IPC msg <HHHHBB = (0x200d, 0x0164, 0x000a, 0x8001, dev=1, value)
     # [sp+0x20..0x2f]: zero-filled 16-byte reply buffer
-    emit(0xB9401009)  # ldr w9, [x0, #0x10]     ; attr (0x7d1, 0x7d2, 0x7d3)
-    emit(0xF940000A)  # ldr x10, [x0]           ; val ptr
-    emit(0xB940014A)  # ldr w10, [x10]          ; w10 = val
-    emit(0x12000D4A)  # and w10, w10, #0xf      ; low 4 bits
-    emit(0x711F493F)  # cmp w9, #0x7d2          ; attr vs Speed(0x7d2)
-    pos_beq_speed = len(code); emit(0)  # b.eq is_speed (0x7d2 -> 0x00..0x06)
-    pos_bhi_vol = len(code); emit(0)    # b.hi is_vol   (0x7d3 -> 0x10..0x1f)
-    emit(0x321B014A)  # orr w10, w10, #0x20     ; 0x7d1: cmd = 0x20 | (val & 0xf)
-    pos_b_send1 = len(code); emit(0)    # b send
-    vol_va = here()
-    emit(0x321C014A)  # orr w10, w10, #0x10     ; 0x7d3: cmd = 0x10 | (val & 0xf)
-    speed_va = here()
-    send_va = here()
+    emit(0xB9401009)  # ldr w9, [x0, #0x10]     ; attr (0x7d2 or 0x7d3)
+    emit(0xF940000A)  # ldr x10, [x0]           ; value pointer
+    emit(0xB940014A)  # ldr w10, [x10]          ; value
+    emit(0x12000D4A)  # and w10, w10, #0xf
+    emit(0x711F493F)  # cmp w9, #0x7d2
+    movz_w(11, TAG_TEMP)                         # mov w11, #0xa0 (flags preserved)
+    pos_beq = len(code); emit(0)                 # b.eq tagged (Speed -> Color Temp)
+    movz_w(11, TAG_PROFILE)                      # mov w11, #0xb0 (Volume -> Color Profile)
+    tagged_va = here()
+    emit(0x2A0B014A)  # orr w10, w10, w11
     emit(0xA9BD7BFD)  # stp x29, x30, [sp, #-0x30]!
     emit(0x910003FD)  # mov x29, sp
     emit(0xB90013E9)  # str w9, [sp, #0x10]     ; save attr
-    emit(0x528401AB)  # mov w11, #0x200d
+    movz_w(11, 0x200D)
     emit(0x79002BEB)  # strh w11, [sp, #0x14]
-    emit(0x52802C8B)  # mov w11, #0x0164
+    movz_w(11, 0x0164)
     emit(0x79002FEB)  # strh w11, [sp, #0x16]
-    emit(0x5280014B)  # mov w11, #0x000a
+    movz_w(11, 0x000A)
     emit(0x790033EB)  # strh w11, [sp, #0x18]
-    emit(0x5290002B)  # mov w11, #0x8001
+    movz_w(11, 0x8001)
     emit(0x790037EB)  # strh w11, [sp, #0x1a]
-    emit(0x5280002B)  # mov w11, #1             ; dev = 1 (LCD)
+    movz_w(11, 1)     # dev = 1 (LCD)
     emit(0x390073EB)  # strb w11, [sp, #0x1c]
-    emit(0x390077EA)  # strb w10, [sp, #0x1d]   ; cmd_byte
+    emit(0x390077EA)  # strb w10, [sp, #0x1d]   ; tagged value byte
     emit(0xA9027FFF)  # stp xzr, xzr, [sp, #0x20]
     emit(0x5280E8E0)  # mov w0, #0x0747
     emit(0x72B25080)  # movk w0, #0x9284, lsl #16
@@ -286,9 +311,7 @@ def assemble_ap_helper():
     emit(0xA8C37BFD)  # ldp x29, x30, [sp], #0x30
     code.extend(_a64_b(here(), AP_NOTIFY_FN))
 
-    code[pos_beq_speed:pos_beq_speed + 4] = _a64_b_cond(0x0, AP_CAVE_VA + pos_beq_speed, speed_va)
-    code[pos_bhi_vol:pos_bhi_vol + 4] = _a64_b_cond(0x8, AP_CAVE_VA + pos_bhi_vol, vol_va)
-    code[pos_b_send1:pos_b_send1 + 4] = _a64_b(AP_CAVE_VA + pos_b_send1, send_va)
+    code[pos_beq:pos_beq + 4] = _a64_b_cond(0x0, AP_CAVE_VA + pos_beq, tagged_va)
 
     if len(code) > AP_CAVE_SIZE:
         raise ValueError(f'AP helper exceeds cave size: {len(code)} > {AP_CAVE_SIZE}')
@@ -296,23 +319,31 @@ def assemble_ap_helper():
 
 
 def active_ap(ap):
-    """Validate AP 2.01 context (speech gate MUST stay OFF) and return True if menu is patched."""
+    """Validate AP 2.01 context and return True if the LCD colour menu is patched.
+
+    The voice lock must already be complete: speech gate OFF and all three
+    0x7d1 setter clamps applied, so Screen Reader can never be switched on.
+    """
     if len(ap) <= 0x59928D0 + 0x48:
         raise ValueError('A7C II 2.01 appFw.so is truncated')
     if ap[AP_SPEECH_GATE:AP_SPEECH_GATE + len(AP_SPEECH_GATE_OFF)] != AP_SPEECH_GATE_OFF:
         raise ValueError('Speech gate (0x17b06ec) must remain locked OFF before enabling LCD color menu')
+    for at, _, clamped in AP_CLAMP_WINDOWS:
+        if ap[at:at + len(clamped)] != clamped:
+            raise ValueError('Screen Reader 0x7d1 setter clamp must stay applied at ' + hex(at))
     for at, expected in AP_CONTEXT:
         if at == AP_CAVE_VA:
             continue
         if ap[at:at + len(expected)] != expected:
             raise ValueError('A7C II 2.01 AP screen-color menu context differs at ' + hex(at))
+    at, original = AP_ONOFF_SITE
+    if ap[at:at + len(original)] != original:
+        raise ValueError('Screen Reader 0x7d1 notify must stay stock at ' + hex(at))
 
     helper = assemble_ap_helper()
-    cave_orig = AP_CONTEXT[1][1]
-    cave_cur = ap[AP_CAVE_VA:AP_CAVE_VA + len(helper)]
-    if cave_cur == helper:
+    if ap[AP_CAVE_VA:AP_CAVE_VA + len(helper)] == helper:
         cave_state = True
-    elif ap[AP_CAVE_VA:AP_CAVE_VA + len(cave_orig)] == cave_orig:
+    elif ap[AP_CAVE_VA:AP_CAVE_VA + len(AP_CAVE_ORIGINAL)] == AP_CAVE_ORIGINAL:
         cave_state = False
     else:
         raise ValueError('AP dead-speech cave conflicts at ' + hex(AP_CAVE_VA))
@@ -327,29 +358,32 @@ def active_ap(ap):
             states.append(False)
         else:
             raise ValueError('AP helper callsite conflicts at ' + hex(at))
-    for at, orig_inst, disabled_inst in AP_CLAMP_WINDOWS:
-        cur = ap[at:at + len(orig_inst)]
-        if cur not in (orig_inst, disabled_inst):
-            raise ValueError('AP Screen Reader clamp instruction differs at ' + hex(at))
     if len(set(states)) != 1:
         raise ValueError('Incomplete AP screen-color menu patch; preserve previous transaction')
     return states[0]
 
 
 def patch_ap(ap, enabled=True):
-    """Apply or revert AP real-time LCD color menu hooks (keeps speech gate OFF)."""
+    """Apply the AP menu hooks; voice-lock windows are never touched.
+
+    Removal needs the full original speech body, which only the AP baseline
+    (or the composition inverse) holds.
+    """
     active_ap(ap)
-    result = bytearray(ap)
-    helper = assemble_ap_helper()
     if not enabled:
         raise ValueError('Use AP baseline or inverse restore to revert AP menu')
+    result = bytearray(ap)
+    helper = assemble_ap_helper()
     result[AP_CAVE_VA:AP_CAVE_VA + len(helper)] = helper
     for at, _ in AP_HELPER_SITES:
         result[at:at + 8] = _a64_b(at, AP_CAVE_VA) + bytes.fromhex('1f2003d5')
-    # Re-enable Setting(0x7d1) setter while 0x17b06ec speech gate stays OFF
-    for at, orig_inst, _ in AP_CLAMP_WINDOWS:
-        result[at:at + len(orig_inst)] = orig_inst
     return bytes(result)
+
+
+def ap_menu_installed(ap):
+    """True when the dead speech body holds the LCD colour helper (no validation)."""
+    helper = assemble_ap_helper()
+    return ap[AP_CAVE_VA:AP_CAVE_VA + len(helper)] == helper
 
 
 # ---------------------------------------------------------------------------
@@ -433,7 +467,7 @@ def assemble_live_cp(config=None):
             u16(0xBF00)
 
     # Place code first then aligned lookup tables so ADR.W uses forward offsets.
-    # Helper A: ensure_init() — preserves r0..r3, LR, initializes LIVE_STATE_VA once
+    # Helper A: ensure_init() — preserves r0..r2 (clobbers r3), initializes LIVE_STATE_VA once
     ensure_init_va = here()
     u16(0xB507)                               # push {r0, r1, r2, lr}
     code.extend(_lit32(0, LIVE_STATE_VA))     # r0 = LIVE_STATE_VA
@@ -507,7 +541,8 @@ def assemble_live_cp(config=None):
 
     # ------------------------------------------------------------------
     # Entry 1: ipc_handler(dest_id=r0, out_dev=r1, r2=r4) @ CP_IPC_HOOK_FILE (0x6d3bb4)
-    # r5 points to BB payload [dev, cmd]; original BL calls 0x1F8E3C(dest_id, out_dev, r4)
+    # r5 points to BB payload [dev, value]; original BL calls 0x1F8E3C(dest_id, out_dev, r4).
+    # Only LCD (dev 1) values tagged 0xA_ (temp) / 0xB_ (profile) are claimed.
     align4()
     ipc_entry_va = here()
     u16(0xB552)                               # push {r1, r4, r6, lr} ([sp+0]=&dev; 16B aligned)
@@ -516,39 +551,31 @@ def assemble_live_cp(config=None):
     u16(0x6800)                               # ldr r0, [r0]      (*(&dev))
     u16(0x2801)                               # cmp r0, #1        (LCD?)
     pos_ipc_skip = len(code); u16(0)          # bne ipc_done
-    u16(0x7869)                               # ldrb r1, [r5, #1] (read cmd = payload[1])
+    u16(0x7869)                               # ldrb r1, [r5, #1] (value = payload[1])
+    u16(0x090A)                               # lsrs r2, r1, #4 (tag)
+    u16(0x2A00 | (TAG_TEMP >> 4))             # cmp r2, #0xA
+    pos_tagged = len(code); u16(0)            # beq tagged
+    u16(0x2A00 | (TAG_PROFILE >> 4))          # cmp r2, #0xB
+    pos_untagged = len(code); u16(0)          # bne ipc_done (Sony payload: untouched)
+    tagged_va = here()
+    struct.pack_into('<H', code, pos_tagged, 0xD000 | (((tagged_va - (LIVE_CODE_VA + pos_tagged + 4)) >> 1) & 0xFF))
     u16(0x2000)                               # movs r0, #0
-    u16(0x7068)                               # strb r0, [r5, #1] (sanitize payload[1] = 0 for 0x1fa664 & VDF[0x6c8c])
-    code.extend(_t16_bl_local(here(), ensure_init_va))
+    u16(0x7068)                               # strb r0, [r5, #1] (tagged values never reach 0x1fa664 / VDF[0x594])
+    code.extend(_t16_bl_local(here(), ensure_init_va))   # preserves r0..r2
     code.extend(_lit32(4, LIVE_STATE_VA))
-    u16(0x090A)                               # lsrs r2, r1, #4 (kind: 0=temp, 1=color, 2=enable)
     u32w(0xF001, 0x030F)                      # and.w r3, r1, #0xf
-    u16(0x2A00)                               # cmp r2, #0
-    pos_is_temp = len(code); u16(0)           # beq
-    u16(0x2A01)                               # cmp r2, #1
-    pos_is_color = len(code); u16(0)          # beq
-    u16(0x2A02)                               # cmp r2, #2
-    pos_not_en = len(code); u16(0)            # bne
-    u16(0x2B00)                               # cmp r3, #0 (val==0 -> ON -> enabled=1)
-    u16(0xBF0C)                               # ite eq
-    u16(0x2301)                               # moveq r3, #1
-    u16(0x2300)                               # movne r3, #0
-    u16(0x7123)                               # strb r3, [r4, #4] (enabled)
-    pos_b_recomp1 = len(code); u16(0)
-    temp_va = here()
-    struct.pack_into('<H', code, pos_is_temp, 0xD000 | (((temp_va - (LIVE_CODE_VA + pos_is_temp + 4)) >> 1) & 0xFF))
+    u16(0x2A00 | (TAG_TEMP >> 4))             # cmp r2, #0xA
+    pos_is_color = len(code); u16(0)          # bne color
     u16(0x2B06)                               # cmp r3, #6
     u16(0xBF88)                               # it hi
     u16(0x2306)                               # movhi r3, #6
     u16(0x7163)                               # strb r3, [r4, #5] (temp_idx)
-    pos_b_recomp2 = len(code); u16(0)
+    pos_b_recomp = len(code); u16(0)          # b recompute
     color_va = here()
-    struct.pack_into('<H', code, pos_is_color, 0xD000 | (((color_va - (LIVE_CODE_VA + pos_is_color + 4)) >> 1) & 0xFF))
+    struct.pack_into('<H', code, pos_is_color, 0xD100 | (((color_va - (LIVE_CODE_VA + pos_is_color + 4)) >> 1) & 0xFF))
     u16(0x71A3)                               # strb r3, [r4, #6] (color_idx)
     recomp_call_va = here()
-    struct.pack_into('<H', code, pos_not_en, 0xD100 | (((recomp_call_va - (LIVE_CODE_VA + pos_not_en + 4)) >> 1) & 0xFF))
-    struct.pack_into('<H', code, pos_b_recomp1, 0xE000 | (((recomp_call_va - (LIVE_CODE_VA + pos_b_recomp1 + 4)) >> 1) & 0x7FF))
-    struct.pack_into('<H', code, pos_b_recomp2, 0xE000 | (((recomp_call_va - (LIVE_CODE_VA + pos_b_recomp2 + 4)) >> 1) & 0x7FF))
+    struct.pack_into('<H', code, pos_b_recomp, 0xE000 | (((recomp_call_va - (LIVE_CODE_VA + pos_b_recomp + 4)) >> 1) & 0x7FF))
     code.extend(_t16_bl_local(here(), recompute_va))
     u16(0x2001)                               # movs r0, #1
     u16(0x71E0)                               # strb r0, [r4, #7] (dirty = 1)
@@ -556,6 +583,7 @@ def assemble_live_cp(config=None):
     u16(0x6008)                               # str r0, [r1]      (*(uint32_t*)0x0229BD10 = 1)
     ipc_done_va = here()
     struct.pack_into('<H', code, pos_ipc_skip, 0xD100 | (((ipc_done_va - (LIVE_CODE_VA + pos_ipc_skip + 4)) >> 1) & 0xFF))
+    struct.pack_into('<H', code, pos_untagged, 0xD100 | (((ipc_done_va - (LIVE_CODE_VA + pos_untagged + 4)) >> 1) & 0xFF))
     u16(0xBD52)                               # pop {r1, r4, r6, pc}
 
     # ------------------------------------------------------------------
@@ -768,11 +796,12 @@ def inspect_cp_live(cp):
         return None
     raw = cp[screencolor.CFG_FILE:screencolor.CFG_FILE + screencolor.CFG_SIZE]
     vals = struct.unpack('<3BB3h9H', raw)
-    live_code_file = 0xA400 + LIVE_CODE_OFFSET
+    from .fixedregion import SOURCE_CODE_START
+    live_code_file = SOURCE_CODE_START + LIVE_CODE_OFFSET
     live_code_present = False
     if len(cp) >= live_code_file + 64 and any(cp[live_code_file:live_code_file + 64]):
         live_code_present = True
-    elif any(cp[0xA400:0xA400 + 64]):
+    elif any(cp[SOURCE_CODE_START:SOURCE_CODE_START + 64]):
         # Fixed bank is present at 0xA400 yet 0x2000 live engine is empty
         raise ValueError('A7_FIXED region present but live screen-color engine missing at ' + hex(live_code_file))
     return {
