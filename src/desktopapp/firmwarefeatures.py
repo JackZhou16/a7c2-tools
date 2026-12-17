@@ -250,6 +250,7 @@ def compose(current,records,args):
         composition.apply('screen-color-menu-cp',{'cpapp-b.bin':screencolormenu.patch_cp_live(target['cpapp-b.bin'],features['screen_color'])})
         target.update(composition.current)
         device_layout.structural(target['appFw.so'],target['cpapp-b.bin'])
+    if features['fixed_looks']or existing_profile:fixedbank.check_startup(target['cpapp-b.bin'])
     removal=None
     if resident and not features['precapture']:
         changes,removal=firmwareprecapture.remove(target)
