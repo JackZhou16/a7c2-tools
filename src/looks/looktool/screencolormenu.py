@@ -41,6 +41,7 @@ CP_BASE = screencolor.BASE
 CP_IPC_HOOK_FILE = 0x5CBBB4                      # 0x6d3bb4 (runs before vtable[0x40c] & VDF[0x6c8c] store)
 CP_IPC_ORIG_BL = bytes.fromhex('25f742f1')       # bl 0x1f8e3c
 CP_IPC_TARGET = 0x1F8E3C
+CP_IPC_EPILOGUE_OFFSET = 0x4E                    # 0x6d3bb8 + 0x4e -> 0x6d3c06 (mov r0, r6; ... pop)
 # Last call of the per-slot refresh tick 0xbe2866. The tick clears the refresh request
 # right after it, so a selection that arrives while a refresh runs would be lost.
 CP_TICK_HOOK_FILE = 0xADA8A0                     # 0xbe28a0 (r0 = r4 = slot)
@@ -53,6 +54,7 @@ VPH_SET_RGBGAIN_VA = 0x00BE75B8                  # VPH_SetRgbGain(b, g, r, hw_ch
 CP_LIVE_CONTEXT = screencolor.CONTEXT + (
     (CP_IPC_HOOK_FILE - 8, bytes.fromhex('8969884701a92246')),
     (CP_IPC_HOOK_FILE + 4, bytes.fromhex('0198052601381f28')),
+    (CP_IPC_HOOK_FILE + 4 + CP_IPC_EPILOGUE_OFFSET, bytes.fromhex('304602b05df804bbf0bd')),
     (CP_TICK_HOOK_FILE - 8, bytes.fromhex('214675f5dff72046')),
     (CP_TICK_HOOK_FILE + 4, bytes.fromhex('2e605df804bbf0bd')),   # str r6, [r5]; ldr fp; pop
 )
@@ -263,14 +265,21 @@ def _a64_b_cond(cond, pc, target):
     return struct.pack('<I', 0x54000000 | ((imm19 & 0x7FFFF) << 5) | (cond & 0xF))
 
 
+def _a64_cbz(rt, pc, target):
+    imm19 = (target - pc) >> 2
+    if not (-(1 << 18) <= imm19 < (1 << 18)):
+        raise ValueError(f'AArch64 CBZ out of range: 0x{pc:x} -> 0x{target:x}')
+    return struct.pack('<I', 0xB4000000 | ((imm19 & 0x7FFFF) << 5) | (rt & 0x1F))
+
+
 def assemble_ap_helper():
     """Emit the AArch64 helper placed in the dead speech body at AP_CAVE_VA.
 
     Entered by `b` from the 0x7d2/0x7d3 notify tails with x0 = notify record
     ([x0] -> value, [x0 + 0x10] = attribute). Those tails are folded code: the
     0x7d2 one also serves attribute 0x1ce3 (BK4 0x02cf0e35). Only 0x7d2 and 0x7d3
-    send one tagged BB IPC; every attribute then tail-calls the original
-    notify(attr) exactly as the replaced `ldr; b` did.
+    with a non-NULL value pointer send one tagged BB IPC; every attribute then
+    tail-calls the original notify(attr) exactly as the replaced `ldr; b` did.
     """
     code = bytearray()
 
@@ -289,9 +298,6 @@ def assemble_ap_helper():
     # [sp+0x14..0x1d]: 10-byte BB IPC msg <HHHHBB = (0x200d, 0x0164, 0x000a, 0x8001, dev=1, value)
     # [sp+0x20..0x2f]: zero-filled 16-byte reply buffer
     emit(0xB9401009)  # ldr w9, [x0, #0x10]     ; attr (0x7d2 or 0x7d3)
-    emit(0xF940000A)  # ldr x10, [x0]           ; value pointer
-    emit(0xB940014A)  # ldr w10, [x10]          ; value
-    emit(0x12000D4A)  # and w10, w10, #0xf
     emit(0x711F493F)  # cmp w9, #0x7d2
     movz_w(11, TAG_TEMP)                         # mov w11, #0xa0 (flags preserved)
     pos_beq = len(code); emit(0)                 # b.eq tagged (Speed -> Color Temp)
@@ -299,6 +305,10 @@ def assemble_ap_helper():
     movz_w(11, TAG_PROFILE)                      # mov w11, #0xb0 (Volume -> Color Profile)
     pos_bne = len(code); emit(0)                 # b.ne other (shared tail, not ours)
     tagged_va = here()
+    emit(0xF940000A)  # ldr x10, [x0]           ; value pointer (only after attr match)
+    pos_cbz = len(code); emit(0)                 # cbz x10, other (NULL guard)
+    emit(0xB940014A)  # ldr w10, [x10]          ; value
+    emit(0x12000D4A)  # and w10, w10, #0xf
     emit(0x2A0B014A)  # orr w10, w10, w11
     emit(0xA9BD7BFD)  # stp x29, x30, [sp, #-0x30]!
     emit(0x910003FD)  # mov x29, sp
@@ -330,6 +340,7 @@ def assemble_ap_helper():
     code.extend(_a64_b(here(), AP_NOTIFY_FN))
 
     code[pos_bne:pos_bne + 4] = _a64_b_cond(0x1, AP_CAVE_VA + pos_bne, other_va)
+    code[pos_cbz:pos_cbz + 4] = _a64_cbz(10, AP_CAVE_VA + pos_cbz, other_va)
     code[pos_beq:pos_beq + 4] = _a64_b_cond(0x0, AP_CAVE_VA + pos_beq, tagged_va)
 
     if len(code) > AP_CAVE_SIZE:
@@ -557,8 +568,6 @@ def assemble_live_cp(config=None):
     pos_untagged = len(code); u16(0)          # bne ipc_done (Sony payload: untouched)
     tagged_va = here()
     struct.pack_into('<H', code, pos_tagged, 0xD000 | (((tagged_va - (LIVE_CODE_VA + pos_tagged + 4)) >> 1) & 0xFF))
-    u16(0x2000)                               # movs r0, #0
-    u16(0x7068)                               # strb r0, [r5, #1] (tagged values never reach 0x1fa664 / VDF[0x594])
     code.extend(_lit32(4, LIVE_STATE_VA))
     u32w(0xF001, 0x030F)                      # and.w r3, r1, #0xf
     u16(0x2A00 | (TAG_TEMP >> 4))             # cmp r2, #0xA
@@ -579,6 +588,13 @@ def assemble_live_cp(config=None):
     u16(0x71E0)                               # strb r0, [r4, #7] (dirty = 1)
     code.extend(_lit32(1, VPH_SLOT0_DIRTY_VA))# r1 = 0x0229BD10 (polled by 0xbe2866(0) on VPH tick)
     u16(0x6008)                               # str r0, [r1]      (*(uint32_t*)0x0229BD10 = 1)
+    # Short-circuit tagged LCD payloads directly to the 0x6d3c06 epilogue (r0 = 0 OK)
+    # so they never enter Sony's 0x1fa664 VPH queue or VDF[0x594] store.
+    u16(0x2000)                               # movs r0, #0
+    u16(0x9002)                               # str r0, [sp, #8]  (saved r6 = 0)
+    u16(0x9803)                               # ldr r0, [sp, #12] (saved lr = 0x6d3bb9)
+    u16(0x3000 | CP_IPC_EPILOGUE_OFFSET)      # adds r0, #0x4e    (-> 0x6d3c07)
+    u16(0x9003)                               # str r0, [sp, #12]
     ipc_done_va = here()
     struct.pack_into('<H', code, pos_ipc_skip, 0xD100 | (((ipc_done_va - (LIVE_CODE_VA + pos_ipc_skip + 4)) >> 1) & 0xFF))
     struct.pack_into('<H', code, pos_untagged, 0xD100 | (((ipc_done_va - (LIVE_CODE_VA + pos_untagged + 4)) >> 1) & 0xFF))
@@ -617,12 +633,12 @@ def assemble_live_cp(config=None):
     # value and then reaches this handler (0xbe1f36 -> 0xbe2006).
     code.extend(_lit32(1, VPH_SLOT_CH_TABLE_VA))
     u16(0x6809)                               # ldr r1, [r1]      (hw_ch for slot 0)
-    u16(0x2903)                               # cmp r1, #3        (display not assigned)
-    pos_skip_through = len(code); u16(0)      # beq skip
+    u16(0x2902)                               # cmp r1, #2        (table 0x011d6878 only has ch 0..1)
+    pos_skip_through = len(code); u16(0)      # bhs skip
     u32w(0xF89D, 0x0003)                      # ldrb.w r0, [sp, #3] (cfg flags, bit 0 = through)
     code.extend(_far_blx(screencolor.VPH_SET_MAT2_THROUGH))
     skip_through_va = here()
-    struct.pack_into('<H', code, pos_skip_through, 0xD000 | (((skip_through_va - (LIVE_CODE_VA + pos_skip_through + 4)) >> 1) & 0xFF))
+    struct.pack_into('<H', code, pos_skip_through, 0xD200 | (((skip_through_va - (LIVE_CODE_VA + pos_skip_through + 4)) >> 1) & 0xFF))
     u16(0xB008)                               # add sp, #32
     u16(0xBD37)                               # pop {r0, r1, r2, r4, r5, pc}
 
@@ -636,31 +652,19 @@ def assemble_live_cp(config=None):
     mat_lcd_va = here()
     struct.pack_into('<H', code, pos_mat_lcd, 0xD000 | (((mat_lcd_va - (LIVE_CODE_VA + pos_mat_lcd + 4)) >> 1) & 0xFF))
     u16(0xB5F3)                               # push {r0, r1, r4, r5, r6, r7, lr}
-    u16(0xB089)                               # sub sp, #36 ([sp+0..2] = b, g, r; [sp+8..35] = active config)
+    u16(0xB089)                               # sub sp, #36 ([sp+0..2]=b,g,r; [sp+4]=was_dirty; [sp+8..35]=active cfg)
     code.extend(_lit32(6, LIVE_STATE_VA))
-    # A new selection also changes the gains, which this refresh path does not write itself.
+    # Clear dirty before computing active config so any IPC arriving during refresh
+    # marks dirty = 1 again for tick_tail; defer VPH_SET_MAT2_THROUGH until after
+    # Matrix2 coefficients are committed so hardware never sees uninitialized coefficients.
     u16(0x79F3)                               # ldrb r3, [r6, #7] (dirty)
+    u16(0x9301)                               # str r3, [sp, #4]  (was_dirty)
     u16(0x2B00)                               # cmp r3, #0
-    pos_skip_dirty = len(code); u16(0)        # beq skip_dirty
+    pos_no_clear = len(code); u16(0)          # beq no_clear
     u16(0x2300)                               # movs r3, #0
     u16(0x71F3)                               # strb r3, [r6, #7] (dirty = 0)
-    u16(0x4668)                               # mov r0, sp
-    u16(0x1C41)                               # adds r1, r0, #1
-    u16(0x1C82)                               # adds r2, r0, #2
-    u16(0x2300)                               # movs r3, #0       (slot = 0)
-    code.extend(_t16_bl_local(here(), gain_entry_va))
-    code.extend(_lit32(3, VPH_SLOT_CH_TABLE_VA))
-    u16(0x681B)                               # ldr r3, [r3]      (hw_ch for slot 0)
-    u16(0x2B03)                               # cmp r3, #3
-    pos_skip_setgain = len(code); u16(0)      # beq skip_set_gain
-    u32w(0xF89D, 0x0000)                      # ldrb.w r0, [sp, #0]
-    u32w(0xF89D, 0x1001)                      # ldrb.w r1, [sp, #1]
-    u32w(0xF89D, 0x2002)                      # ldrb.w r2, [sp, #2]
-    code.extend(_far_blx(VPH_SET_RGBGAIN_VA))
-    skip_setgain_va = here()
-    struct.pack_into('<H', code, pos_skip_setgain, 0xD000 | (((skip_setgain_va - (LIVE_CODE_VA + pos_skip_setgain + 4)) >> 1) & 0xFF))
-    skip_dirty_va = here()
-    struct.pack_into('<H', code, pos_skip_dirty, 0xD000 | (((skip_dirty_va - (LIVE_CODE_VA + pos_skip_dirty + 4)) >> 1) & 0xFF))
+    no_clear_va = here()
+    struct.pack_into('<H', code, pos_no_clear, 0xD000 | (((no_clear_va - (LIVE_CODE_VA + pos_no_clear + 4)) >> 1) & 0xFF))
     u16(0xA802)                               # add r0, sp, #8
     code.extend(_t16_bl_local(here(), compute_va))
     u16(0x4606)                               # mov r6, r0 (active config)
@@ -703,9 +707,33 @@ def assemble_live_cp(config=None):
     u16(0x5200 | (2 << 6) | (0 << 3) | 1)     # strh r1, [r0, r2]
     u16(0x3A02)                               # subs r2, #2
     u16(0xD500 | (((mat_loop - (here() + 4)) >> 1) & 0xFF))
+    # Commit Matrix2 before gain_entry_va clears the through bit.
+    u16(0x9809)                               # ldr r0, [sp, #36] (mat2_ptr)
+    u16(0x990A)                               # ldr r1, [sp, #40] (hw_ch)
+    code.extend(_far_blx(screencolor.VPH_SET_MAT2))
+    # A new selection also changes the gains and Matrix2 through bit.
+    u16(0x9B01)                               # ldr r3, [sp, #4]  (was_dirty)
+    u16(0x2B00)                               # cmp r3, #0
+    pos_skip_dirty = len(code); u16(0)        # beq skip_dirty
+    u16(0x4668)                               # mov r0, sp
+    u16(0x1C41)                               # adds r1, r0, #1
+    u16(0x1C82)                               # adds r2, r0, #2
+    u16(0x2300)                               # movs r3, #0       (slot = 0)
+    code.extend(_t16_bl_local(here(), gain_entry_va))
+    code.extend(_lit32(3, VPH_SLOT_CH_TABLE_VA))
+    u16(0x681B)                               # ldr r3, [r3]      (hw_ch for slot 0)
+    u16(0x2B02)                               # cmp r3, #2        (table 0x011d6878 only has ch 0..1)
+    pos_skip_setgain = len(code); u16(0)      # bhs skip_set_gain
+    u32w(0xF89D, 0x0000)                      # ldrb.w r0, [sp, #0]
+    u32w(0xF89D, 0x1001)                      # ldrb.w r1, [sp, #1]
+    u32w(0xF89D, 0x2002)                      # ldrb.w r2, [sp, #2]
+    code.extend(_far_blx(VPH_SET_RGBGAIN_VA))
+    skip_setgain_va = here()
+    struct.pack_into('<H', code, pos_skip_setgain, 0xD200 | (((skip_setgain_va - (LIVE_CODE_VA + pos_skip_setgain + 4)) >> 1) & 0xFF))
+    skip_dirty_va = here()
+    struct.pack_into('<H', code, pos_skip_dirty, 0xD000 | (((skip_dirty_va - (LIVE_CODE_VA + pos_skip_dirty + 4)) >> 1) & 0xFF))
     u16(0xB009)                               # add sp, #36
-    u32w(0xE8BD, 0x40F3)                      # pop.w {r0, r1, r4, r5, r6, r7, lr}
-    code.extend(_far_bx(screencolor.VPH_SET_MAT2))
+    u32w(0xE8BD, 0x80F3)                      # pop.w {r0, r1, r4, r5, r6, r7, pc}
 
     # ------------------------------------------------------------------
     # Entry 4: tick_tail(slot=r0=r4) replacing the tick's last `bl 0xbe2ed0`.

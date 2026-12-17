@@ -347,7 +347,8 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     from unicorn.arm64_const import UC_ARM64_REG_SP, UC_ARM64_REG_W0, UC_ARM64_REG_W2, UC_ARM64_REG_W4, UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X3, UC_ARM64_REG_X30
     from unicorn.arm_const import (
         UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
-        UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R9, UC_ARM_REG_SP,
+        UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6,
+        UC_ARM_REG_R7, UC_ARM_REG_R9, UC_ARM_REG_R11, UC_ARM_REG_SP,
     )
 
     usr = _read_usr_files('/lib/appFw.so')
@@ -383,12 +384,12 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     uc64.emu_start(0x017B06EC, 0x1000FFF0)
     assert uc64.reg_read(UC_ARM64_REG_W0) == 0
 
-    def run_ap_commit(entry_va, attr, val, *, expect_ipc=True):
+    def run_ap_commit(entry_va, attr, val, *, expect_ipc=True, null_ptr=False):
         captured_ipc.clear()
         captured_notify.clear()
         uc64.reg_write(UC_ARM64_REG_SP, 0x10008000)
         uc64.mem_write(0x10009000, struct.pack('<i', val))  # int value
-        uc64.mem_write(0x10009100, struct.pack('<QQII', 0x10009000, 0, attr, 0))
+        uc64.mem_write(0x10009100, struct.pack('<QQII', 0 if null_ptr else 0x10009000, 0, attr, 0))
         uc64.reg_write(UC_ARM64_REG_X0, 0x10009100)
         uc64.reg_write(UC_ARM64_REG_X30, 0x1000FFF0)
         uc64.emu_start(entry_va, 0x1000FFF0)
@@ -411,8 +412,10 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     cmd_prof_stock = run_ap_commit(0x1C11FE8, 0x7D3, 15)  # Volume raw=15 -> display=0 (Stock)
     assert run_ap_commit(0x1C11E00, 0x7D1, 0, expect_ipc=False) is None  # 0x7d1 Screen Reader stays unhooked
     assert run_ap_commit(0x1C120DC, 0x7D4, 1, expect_ipc=False) is None  # 0x7d4 Long Press stays unhooked
-    # The 0x7d2 tail is folded with attribute 0x1ce3 (factory value 4): never ours
+    # The 0x7d2 tail is folded with attribute 0x1ce3 (and may carry NULL [x0]): never ours, never crashes
     assert run_ap_commit(0x1C11EF4, 0x1CE3, 4, expect_ipc=False) is None
+    assert run_ap_commit(0x1C11EF4, 0x1CE3, 4, expect_ipc=False, null_ptr=True) is None
+    assert run_ap_commit(0x1C11EF4, 0x7D2, 4, expect_ipc=False, null_ptr=True) is None
     assert (cmd_temp_a3, cmd_prof_15, cmd_prof_9, cmd_temp_std, cmd_prof_stock) == (0xA1, 0xB0, 0xB6, 0xA4, 0xBF)
 
     # 2. Thumb-2 CP Unicorn: load real 2.01 cpapp-b.bin + LIVE_CODE_VA + LIVE_STATE_VA + MMIO
@@ -506,11 +509,24 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
         uc.reg_write(UC_ARM_REG_R0, 0)
         uc.reg_write(UC_ARM_REG_R1, 0x0300A100)  # msg_obj
         uc.reg_write(UC_ARM_REG_R2, 0x0300A000)  # vdf this
+        uc.reg_write(UC_ARM_REG_R4, 0x44444444)
+        uc.reg_write(UC_ARM_REG_R5, 0x55555555)
+        uc.reg_write(UC_ARM_REG_R6, 0x66666666)
+        uc.reg_write(UC_ARM_REG_R7, 0x77777777)
+        uc.reg_write(UC_ARM_REG_R11, 0xBBBBBBBB)
         uc.reg_write(UC_ARM_REG_LR, SENTINEL | 1)
         uc.emu_start(0x6D3B8A | 1, SENTINEL)
+        assert uc.reg_read(UC_ARM_REG_SP) == 0x03008000
+        assert uc.reg_read(UC_ARM_REG_R4) == 0x44444444
+        assert uc.reg_read(UC_ARM_REG_R5) == 0x55555555
+        assert uc.reg_read(UC_ARM_REG_R6) == 0x66666666
+        assert uc.reg_read(UC_ARM_REG_R7) == 0x77777777
+        assert uc.reg_read(UC_ARM_REG_R11) == 0xBBBBBBBB
         if dev == 1 and cmd >> 4 in (0xA, 0xB):
-            assert captured_vdf_store == [0]  # tagged value sanitized before VDF[0x594] store
-            assert captured_ipc_calls == ([(1, 0)] if active_display else [])
+            # Tagged LCD commands short-circuit to epilogue with r0=0 without touching 0x1fa664 or VDF[0x594]
+            assert uc.reg_read(UC_ARM_REG_R0) == 0
+            assert captured_vdf_store == []
+            assert captured_ipc_calls == []
         else:
             assert captured_vdf_store == [cmd]  # EVF or untagged Sony LCD payload untouched
             assert captured_ipc_calls == ([(dev, cmd)] if active_display else [])
@@ -574,11 +590,24 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     assert evf0['bgr'] == (128, 128, 128) and evf0['gam'] == screencolor.FACTORY_GAMMA49
 
     # B) AP sends Warm A3 (cmd_temp_a3) + Sat +2 (cmd_prof_9): authentic VPH tick 0xbe2866(0) consumes 0x0229BD10!
+    # Also confirm Matrix2 coefficients are committed BEFORE VPH_SET_MAT2_THROUGH clears the through bit.
+    order = []
+
+    def _on_mat2_order(u, addr, size, _):
+        order.append('mat2' if addr == screencolor.VPH_SET_MAT2 else 'through')
+
+    uc.ctl_remove_cache(screencolor.VPH_SET_MAT2, screencolor.VPH_SET_MAT2 + 4)
+    uc.ctl_remove_cache(screencolor.VPH_SET_MAT2_THROUGH, screencolor.VPH_SET_MAT2_THROUGH + 4)
+    order_h1 = uc.hook_add(UC_HOOK_CODE, _on_mat2_order, begin=screencolor.VPH_SET_MAT2, end=screencolor.VPH_SET_MAT2)
+    order_h2 = uc.hook_add(UC_HOOK_CODE, _on_mat2_order, begin=screencolor.VPH_SET_MAT2_THROUGH, end=screencolor.VPH_SET_MAT2_THROUGH)
     send_cp_ipc(1, cmd_temp_a3)
     send_cp_ipc(1, cmd_prof_9)
     assert uc.mem_read(screencolormenu.LIVE_STATE_VA + 7, 1)[0] == 1  # dirty set
     assert struct.unpack('<I', uc.mem_read(screencolormenu.VPH_SLOT0_DIRTY_VA, 4))[0] == 1
     tick1 = run_vph_tick_slot0()
+    uc.hook_del(order_h1)
+    uc.hook_del(order_h2)
+    assert order == ['mat2', 'through']
     assert uc.mem_read(screencolormenu.LIVE_STATE_VA + 7, 1)[0] == 0  # dirty cleared by mat2_gam49_handler
     assert struct.unpack('<I', uc.mem_read(screencolormenu.VPH_SLOT0_DIRTY_VA, 4))[0] == 0  # cleared by 0xbe2866(0)
     expected1 = bytearray(screencolormenu.compute_active_config(boot_norm, 1, 6))
@@ -656,6 +685,30 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     for value in (0x00, 0x05, 0x21, 0x7F):
         send_cp_ipc(1, value, active_display=1)
         assert bytes(uc.mem_read(screencolormenu.LIVE_STATE_VA, 36)) == before_state
+
+    # H) Unassigned/out-of-range hw_ch (>= 2) skips VPH_SET_MAT2_THROUGH and VPH_SET_RGBGAIN_VA safely
+    for bad_hw_ch in (2, 3):
+        uc.mem_write(0x01A7E808, struct.pack('<I', bad_hw_ch))
+        uc.mem_write(0xF42A7328, bytes(4))
+        uc.mem_write(0xF42A7340, struct.pack('<I', 1 << 31))
+        out_b, out_g, out_r = 0x03009000, 0x03009004, 0x03009008
+        uc.reg_write(UC_ARM_REG_SP, 0x03008000)
+        uc.reg_write(UC_ARM_REG_R0, out_b)
+        uc.reg_write(UC_ARM_REG_R1, out_g)
+        uc.reg_write(UC_ARM_REG_R2, out_r)
+        uc.reg_write(UC_ARM_REG_R3, 0)
+        uc.emu_start(0x5594CA | 1, 0x5594CE)
+        assert uc.mem_read(0xF42A7343, 1)[0] >> 7 == 1
+        send_cp_ipc(1, cmd_prof_9)
+        uc.reg_write(UC_ARM_REG_SP, 0x03008000)
+        uc.reg_write(UC_ARM_REG_R0, 0x0300813C)
+        uc.reg_write(UC_ARM_REG_R1, 1)  # caller's hw_ch for VPH_SET_MAT2
+        uc.reg_write(UC_ARM_REG_R4, 0)
+        uc.reg_write(UC_ARM_REG_LR, SENTINEL | 1)
+        uc.emu_start((screencolor.CAVE_VA + 8) | 1, SENTINEL)
+        assert struct.unpack('<I', uc.mem_read(0xF42A7328, 4))[0] == 0
+        assert uc.mem_read(0xF42A7343, 1)[0] >> 7 == 1
+    uc.mem_write(0x01A7E808, struct.pack('<I', 1))
 
 
 @pytest.mark.skipif(not HAS_PYSIDE6, reason='PySide6 required for desktop GUI panel test')

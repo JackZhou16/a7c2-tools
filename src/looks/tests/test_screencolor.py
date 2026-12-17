@@ -169,6 +169,7 @@ def test_firmwarefeatures_options_and_cli_screen_color(tmp_path, capsys):
 def test_emitted_thumb2_disassembles_cleanly():
     cfg_bytes = screencolor.encode_config(screencolor.normalize({'temp_ab': 2, 'tint_gm': -1, 'saturation': 1, 'gamma': 'srgb_22'}))
     cave, meta = screencolor.assemble_cave(cfg_bytes)
+    assert meta['code_bytes'] <= screencolor.CFG_VA - 4 - screencolor.CAVE_VA
     code_only = cave[:meta['code_bytes']]
 
     e_ident = b'\x7fELF\x01\x01\x01' + b'\x00' * 9
@@ -269,6 +270,22 @@ def test_unicorn_emulation_on_real_cp_201():
     assert evf_bgr == (128, 128, 128) and evf_mmio == 0x00808080
     assert lcd_bgr == norm['rgb_gain_q7']  # exact Q7 of 128 -> 1.0 * mul
     assert lcd_mmio == ((lcd_bgr[2] << 16) | (lcd_bgr[1] << 8) | lcd_bgr[0])
+
+    # Unassigned/out-of-range hw_ch (>= 2) skips VPH_SET_MAT2_THROUGH instead of indexing past vtable[0..1]
+    for bad_hw_ch in (2, 3):
+        uc = make_emu(patched_cp)
+        out_b, out_g, out_r = 0x03009000, 0x03009004, 0x03009008
+        uc.mem_write(0x01A7E808, struct.pack('<I', bad_hw_ch))
+        uc.mem_write(0xF42A7340, struct.pack('<I', 1 << 31))
+        uc.reg_write(UC_ARM_REG_SP, 0x03008000)
+        uc.reg_write(UC_ARM_REG_R0, out_b)
+        uc.reg_write(UC_ARM_REG_R1, out_g)
+        uc.reg_write(UC_ARM_REG_R2, out_r)
+        uc.reg_write(UC_ARM_REG_R3, 0)
+        uc.reg_write(UC_ARM_REG_LR, SENTINEL | 1)
+        uc.emu_start(0x5594CA | 1, 0x5594CE)
+        assert (uc.mem_read(out_b, 1)[0], uc.mem_read(out_g, 1)[0], uc.mem_read(out_r, 1)[0]) == norm['rgb_gain_q7']
+        assert struct.unpack('<I', uc.mem_read(0xF42A7340, 4))[0] >> 31 == 1
 
     def run_mat2_and_gam49(cp_bytes, slot):
         uc = make_emu(cp_bytes)
@@ -442,6 +459,7 @@ def test_configuration_types_are_checked(tmp_path, capsys):
         {'gamma': 10 ** 400}, {'gamma': [1]}, {'in_camera_menu': 'false'}, {'enabled': 'no', 'hue': 3},
         {'rgb_gain_q7': 100}, {'rgb_gain_q7': [100, 100]}, {'rgb_gain_q7': [100.5, 100, 100]},
         {'rgb_gain_q7': [True, 100, 100]}, {'gamma_poly_q10': ['1', 0, 0]}, {'matrix2_q8': [256] * 8},
+        {'normalized': True}, {'normalized': True, 'rgb_gain_q7': [128, 128, 128]},
     )
     for config in bad:
         with pytest.raises(ValueError):

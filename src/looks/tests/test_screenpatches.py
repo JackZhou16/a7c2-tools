@@ -45,6 +45,11 @@ def test_exiftool_command_srgb_and_adobe_rgb():
     adobe = screenpatches.exiftool_command('/usr/bin/exiftool', 'donor.jpg', 'raw.jpg', 'out.jpg', color_space='adobe_rgb')
     assert adobe == ['/usr/bin/exiftool', '-tagsFromFile', 'donor.jpg', '-all:all', '-unsafe',
                      '-EXIF:ColorSpace=Uncalibrated', '-InteropIndex=R03', '-o', 'out.jpg', 'raw.jpg']
+    safe = screenpatches.exiftool_command('/usr/bin/exiftool', '-donor.jpg', '-raw.jpg', '-out.jpg')
+    assert safe[2] == './-donor.jpg' and safe[-2:] == ['./-out.jpg', './-raw.jpg']
+    assert screenpatches.resolve_patches(patches=[{'name': '', 'group': '', 'rgb': [1, 2, 3]}]) == (
+        ('custom', 'patch_001', (1, 2, 3)),
+    )
 
 
 @pytest.mark.skipif(not HAS_PIL, reason='Pillow required to test JPEG generation')
@@ -269,3 +274,35 @@ def test_donor_is_protected_through_another_name(tmp_path):
     with pytest.raises(ValueError, match='overwrite donor'):
         screenpatches.generate_patches(donor, tmp_path, patches=[(1, 2, 3)], exiftool_path=sys.executable, overwrite=True)
     assert donor.read_bytes() == before
+
+
+@pytest.mark.skipif(not HAS_PIL, reason='Pillow required to generate test patches')
+def test_overwrite_cleans_stale_patches_but_preserves_photos(tmp_path):
+    from PIL import Image
+
+    def runner(cmd, **kwargs):
+        shutil.copyfile(cmd[-1], cmd[cmd.index('-o') + 1])
+        return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+
+    card = tmp_path / '100MSDCF'
+    card.mkdir()
+    donor = tmp_path / 'donor.jpg'
+    Image.new('RGB', (64, 48), (1, 2, 3)).save(donor, format='JPEG')
+    opts = dict(size=(16, 16), exiftool_path=sys.executable, runner=runner)
+
+    # First write 30 patches, then overwrite with 18: stale 19..30 are removed
+    screenpatches.generate_patches(donor, card, preset='blog30', **opts)
+    assert (card / 'DSC00030.JPG').is_file()
+    screenpatches.generate_patches(donor, card, preset='grayscale18', overwrite=True, **opts)
+    assert not (card / 'DSC00019.JPG').exists()
+    assert not (card / 'DSC00030.JPG').exists()
+    assert (card / 'DSC00018.JPG').is_file()
+
+    # Regenerating 30 patches succeeds without ForeignOutputError from orphaned files
+    screenpatches.generate_patches(donor, card, preset='blog30', overwrite=True, **opts)
+    assert (card / 'DSC00030.JPG').is_file()
+
+    # If a stale slot was replaced by a user photo, overwriting with 18 must NOT delete it
+    (card / 'DSC00025.JPG').write_bytes(b'real user photo')
+    screenpatches.generate_patches(donor, card, preset='grayscale18', overwrite=True, **opts)
+    assert (card / 'DSC00025.JPG').read_bytes() == b'real user photo'

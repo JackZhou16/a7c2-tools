@@ -838,11 +838,16 @@ class Window(W.QMainWindow):
         def show_screen_gain(*_):
             from looktool import screencolor
             args=self.firmware_screen_color_args() if self.local_screen_color.isChecked() else None
-            norm=screencolor.normalize(args)
+            try:
+                norm=screencolor.normalize(args)
+            except ValueError as exc:
+                self.screen_gain_label.setText(f'参数超出范围：{exc}')
+                return
             b,g,r=norm['rgb_gain_q7'] if norm else (128,128,128)
             self.screen_gain_label.setText(f'R {r/1.28:.1f}%　G {g/1.28:.1f}%　B {b/1.28:.1f}%')
         self.screen_preset.currentIndexChanged.connect(apply_screen_preset)
         for box in (*screen_fields,self.screen_rgb_r,self.screen_rgb_g,self.screen_rgb_b):box.valueChanged.connect(show_screen_gain)
+        self.screen_gamma.currentIndexChanged.connect(show_screen_gain)
         self.screen_rgb_custom.toggled.connect(show_screen_gain)
         self.local_screen_color.toggled.connect(show_screen_gain);show_screen_gain()
         for box in screen_fields:box.valueChanged.connect(screen_edited)

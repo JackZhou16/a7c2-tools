@@ -508,6 +508,9 @@ def _renormalize(norm):
     Its rgb_gain_q7 already includes the white point; normalizing it as a
     user trim again would apply temp_ab / tint_gm twice.
     """
+    for key in ('rgb_gain_q7', 'gamma_poly_q10', 'matrix2_q8'):
+        if key not in norm:
+            raise ValueError('Normalized screen color config is missing required field: ' + key)
     gains = _ints(norm['rgb_gain_q7'], 3, 32, 240, 'rgb_gain_q7 must be 3 ints [B, G, R] in [32, 240]')
     poly = _checked_poly(norm['gamma_poly_q10'])
     mat2 = _ints(norm['matrix2_q8'], 9, -512, 511, 'matrix2_q8 must be 9 signed ints in [-512, 511]')
@@ -586,8 +589,13 @@ def assemble_cave(cfg_bytes):
     lit_pos = len(code)
     code.extend(b'\x00\x00')                         # ldr r1, =VPH_SLOT_CH_TABLE_VA
     code.extend(_u16(0x6809))                        # ldr r1, [r1] (hw_ch of slot 0)
+    code.extend(_u16(0x2902))                        # cmp r1, #2 (table 0x011d6878 only has ch 0..1)
+    skip_through_pos = len(code)
+    code.extend(b'\x00\x00')                         # bhs skip_through
     code.extend(_u16(0x78E0))                        # ldrb r0, [r4, #3] (bit 0 = through)
     code.extend(_bl(here(), VPH_SET_MAT2_THROUGH))   # bl 0xbe74ee
+    skip_through = here()
+    struct.pack_into('<H', code, skip_through_pos, 0xD200 | (((skip_through - (CAVE_VA + skip_through_pos + 4)) >> 1) & 0xFF))
     code.extend(_u16(0xBD37))                        # pop {r0, r1, r2, r4, r5, pc}
 
     mat2_entry = here()
@@ -626,14 +634,14 @@ def assemble_cave(cfg_bytes):
 
     # Matrix2 always comes from the config (identity when unused): Sony's LCD
     # coefficients are only valid while the stage is in through mode.
-    code.extend(_u16(0x360A))                        # adds r6, #10
-    code.extend(_u16(0x9800))                        # ldr r0, [sp]
-    code.extend(_u16(0x2210))                        # movs r2, #16
+    # After gam_loop, r4 == mat2_ptr - 2; copy 9 halfwords at offsets 18, 16, ..., 2.
+    code.extend(_u16(0x3608))                        # adds r6, #8 (&cfg.matrix2 - 2)
+    code.extend(_u16(0x2212))                        # movs r2, #18
     mat_loop = here()
     code.extend(_u16(0x5A00 | (2 << 6) | (6 << 3) | 1))  # ldrh r1, [r6, r2]
-    code.extend(_u16(0x5200 | (2 << 6) | (0 << 3) | 1))  # strh r1, [r0, r2]
+    code.extend(_u16(0x5200 | (2 << 6) | (4 << 3) | 1))  # strh r1, [r4, r2]
     code.extend(_u16(0x3A02))                            # subs r2, #2
-    code.extend(_u16(0xD500 | (((mat_loop - (here() + 4)) >> 1) & 0xFF)))  # bpl mat_loop
+    code.extend(_u16(0xD100 | (((mat_loop - (here() + 4)) >> 1) & 0xFF)))  # bne mat_loop
     code.extend(_u32w(0xE8BD, 0x40F3))               # pop.w {r0, r1, r4, r5, r6, r7, lr}
     code.extend(_b_w(here(), VPH_SET_MAT2))          # b.w 0xbe6e56
 

@@ -81,7 +81,7 @@ def resolve_patches(preset='blog30', patches=None):
         out = []
         for idx, item in enumerate(patches, start=1):
             if isinstance(item, dict):
-                out.append((str(item.get('group', 'custom')), str(item.get('name', f'patch_{idx:03d}')), _validate_rgb(item.get('rgb'))))
+                out.append((str(item.get('group') or 'custom'), str(item.get('name') or f'patch_{idx:03d}'), _validate_rgb(item.get('rgb'))))
             elif isinstance(item, (list, tuple)) and len(item) == 3 and all(not isinstance(c, bool) and isinstance(c, int) for c in item):
                 out.append(('custom', f'patch_{idx:03d}', _validate_rgb(item)))
             elif isinstance(item, (list, tuple)) and len(item) == 3:
@@ -141,12 +141,17 @@ def resolve_exiftool(preferred=None, *, allow_download=False):
     )
 
 
+def _safe_arg(path):
+    text = str(path)
+    return './' + text if text.startswith('-') else text
+
+
 def exiftool_command(tool, donor, source_jpg, output_jpg, *, color_space='srgb', thumbnail=None, size=None):
     """Build exact ExifTool invocation matching Sony camera metadata transfer."""
     cs = str(color_space).strip().lower()
     if cs not in ('srgb', 'adobe_rgb'):
         raise ValueError('color_space must be "srgb" or "adobe_rgb"')
-    cmd = [str(tool), '-tagsFromFile', str(donor), '-all:all']
+    cmd = [str(tool), '-tagsFromFile', _safe_arg(donor), '-all:all']
     if cs == 'adobe_rgb':
         cmd.append('-unsafe')
     # Set the colour-space tags explicitly after the copy so the donor's own
@@ -163,7 +168,7 @@ def exiftool_command(tool, donor, source_jpg, output_jpg, *, color_space='srgb',
         # Replace the donor's IFD1 thumbnail; otherwise index and quick views
         # show the donor photo instead of the patch colour.
         cmd.append('-ThumbnailImage<=' + str(thumbnail))
-    cmd.extend(['-o', str(output_jpg), str(source_jpg)])
+    cmd.extend(['-o', _safe_arg(output_jpg), _safe_arg(source_jpg)])
     return cmd
 
 
@@ -246,6 +251,7 @@ def generate_patches(
     donor_path = Path(donor)
     if not donor_path.is_file():
         raise FileNotFoundError('Sony donor JPEG does not exist: ' + str(donor_path))
+    donor_path = donor_path.resolve()
     donor_bytes = donor_path.read_bytes()
     donor_sha = hashlib.sha256(donor_bytes).hexdigest()
 
@@ -329,6 +335,17 @@ def generate_patches(
             for target_path in written:
                 target_path.unlink(missing_ok=True)
             raise
+
+    # Remove orphaned patches from an earlier run only after the new set succeeds,
+    # and only when their digest still matches the previous manifest (never a photo).
+    if generated:
+        new_names = {p.name for p in targets}
+        for old_name in generated:
+            if old_name in new_names:
+                continue
+            old_path = out_dir / old_name
+            if old_path.is_file() and not old_path.samefile(donor_path) and _is_generated(old_path, generated):
+                old_path.unlink(missing_ok=True)
 
     manifest = {
         'schema': SCHEMA,
