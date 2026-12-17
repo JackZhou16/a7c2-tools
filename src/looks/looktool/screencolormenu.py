@@ -824,9 +824,17 @@ def inspect_cp_live(cp):
     vals = struct.unpack('<3BB3h9H', raw)
     from .fixedregion import SOURCE_CODE_START
     live_code_file = SOURCE_CODE_START + LIVE_CODE_OFFSET
-    live_code_present = False
-    if len(cp) >= live_code_file + 64 and any(cp[live_code_file:live_code_file + 64]):
-        live_code_present = True
+    # Everything but the boot-default profile row is independent of the configuration.
+    _, code, meta = assemble_live_cp(None)
+    expected = bytearray(code)
+    row = meta['profile_table_va'] - LIVE_CODE_VA + 7 * screencolor.CFG_SIZE
+    expected[row:row + screencolor.CFG_SIZE] = raw
+    actual = cp[live_code_file:live_code_file + len(expected)]
+    live_code_present = actual == bytes(expected)
+    if live_code_present:
+        pass
+    elif any(actual):
+        raise ValueError('Live screen-color engine differs at ' + hex(live_code_file))
     elif any(cp[SOURCE_CODE_START:SOURCE_CODE_START + 64]):
         # Fixed bank is present at 0xA400 yet 0x2000 live engine is empty
         raise ValueError('A7_FIXED region present but live screen-color engine missing at ' + hex(live_code_file))
@@ -847,11 +855,18 @@ def inspect_cp_live(cp):
     }
 
 
+def live_hooks_present(cp):
+    """True when the CP routes the panel-colour IPC into the cave (no validation).
+
+    Both layouts enter the cave at the same gain veneer; only the live one hooks the IPC.
+    """
+    patched = screencolor._bl(CP_BASE + CP_IPC_HOOK_FILE, screencolor.CAVE_VA + 16)
+    return cp[CP_IPC_HOOK_FILE:CP_IPC_HOOK_FILE + 4] == patched
+
+
 def inspect_any(cp):
     """Inspect either hook layout; None when the CP carries no screen color hooks."""
-    # Both layouts enter the cave at the same gain veneer; only the live one has the menu hooks.
-    at, _, live = _live_cp_hooks()[-1]
-    return inspect_cp_live(cp) if cp[at:at + len(live)] == live else screencolor.inspect(cp)
+    return inspect_cp_live(cp) if live_hooks_present(cp) else screencolor.inspect(cp)
 
 
 def patch_cp_live(cp, config=None, enabled=True):

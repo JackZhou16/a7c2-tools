@@ -580,23 +580,28 @@ class Window(W.QMainWindow):
         try:
             from looktool import screenpatches
             cs = 'adobe_rgb' if self.screen_patch_adobergb.isChecked() else 'srgb'
+            # Numbers already used by photos on the card are skipped, never offered for overwriting.
+            start = screenpatches.free_start_index(out_dir, len(screenpatches.resolve_patches('blog30')))
+            options = dict(preset='blog30', color_space=cs, start_index=start, allow_download=True)
             try:
-                manifest = screenpatches.generate_patches(donor, out_dir, preset='blog30', color_space=cs, allow_download=True, overwrite=False)
+                manifest = screenpatches.generate_patches(donor, out_dir, **options)
+            except screenpatches.ForeignOutputError:
+                raise
             except FileExistsError as exc:
                 ans = W.QMessageBox.question(
                     self,
                     '目标目录已有同名文件',
-                    f'{exc}\n\n是否覆盖目录中的现有色块或清单文件？',
+                    f'{exc}\n\n是否替换此前生成的测试色块和清单？照片不会被覆盖。',
                     W.QMessageBox.Yes | W.QMessageBox.No,
                     W.QMessageBox.No,
                 )
                 if ans != W.QMessageBox.Yes:
                     return
-                manifest = screenpatches.generate_patches(donor, out_dir, preset='blog30', color_space=cs, allow_download=True, overwrite=True)
+                manifest = screenpatches.generate_patches(donor, out_dir, overwrite=True, **options)
             W.QMessageBox.information(
                 self,
                 '测试色块已生成',
-                f"已生成 {manifest['count']} 张纯色测试图到：\n{out_dir}\n\n清单文件：patches.json（色彩空间：{cs}）",
+                f"已生成 {manifest['count']} 张纯色测试图（{manifest['patches'][0]['filename']} 起）到：\n{out_dir}\n\n清单文件：patches.json（色彩空间：{cs}）",
             )
         except Exception as exc:
             W.QMessageBox.warning(self, '生成测试色块失败', str(exc))

@@ -174,6 +174,8 @@ def main(argv=None):
                     cfg = None
                 else:
                     cfg = read_json(args.config_json) if args.config_json else {}
+                    if not isinstance(cfg,dict):
+                        raise ValueError("--config-json must contain an object of screen color options")
                     if cfg.get("normalized"):
                         raise ValueError("--config-json takes user options, not a normalized configuration")
                     if args.temp_ab is not None: cfg["temp_ab"] = args.temp_ab
@@ -191,7 +193,7 @@ def main(argv=None):
                 if cfg and cfg.get("in_camera_menu"):
                     raise ValueError("In-camera live menu mode requires A7_FIXED firmware composition via firmwarefeatures/desktopapp")
                 out_bytes = screencolor.plan(cp_bytes, cfg)
-                if args.output.exists() and args.output.resolve() == args.cp.resolve():
+                if args.output.exists() and args.output.samefile(args.cp):
                     raise ValueError("Write patched CP to a new output path instead of overwriting the source in place")
                 args.output.write_bytes(out_bytes)
                 info = screencolor.inspect(out_bytes)

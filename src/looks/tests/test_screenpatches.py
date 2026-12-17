@@ -205,3 +205,67 @@ def test_exiftool_command_replaces_donor_dimensions_and_rotation():
     cmd = screenpatches.exiftool_command('exiftool', 'd.jpg', 'r.jpg', 'o.jpg', size=(1920, 1080))
     assert cmd.index('-all:all') < cmd.index('-ExifIFD:ExifImageWidth=1920')
     assert '-ExifIFD:ExifImageHeight=1080' in cmd and '-IFD0:Orientation=Horizontal (normal)' in cmd
+
+
+@pytest.mark.skipif(not HAS_PIL, reason='Pillow required to generate test patches')
+def test_photos_are_never_replaced_by_patches(tmp_path):
+    from PIL import Image
+
+    def runner(cmd, **kwargs):
+        shutil.copyfile(cmd[-1], cmd[cmd.index('-o') + 1])
+        return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+
+    card = tmp_path / '100MSDCF'
+    card.mkdir()
+    donor = tmp_path / 'donor.jpg'
+    Image.new('RGB', (64, 48), (1, 2, 3)).save(donor, format='JPEG')
+    photo = card / 'DSC00002.JPG'
+    photo.write_bytes(donor.read_bytes() + b'photo')
+    options = dict(size=(16, 16), exiftool_path=sys.executable, runner=runner)
+    red, blue = [(255, 0, 0)] * 3, [(0, 0, 255)] * 3
+
+    with pytest.raises(screenpatches.ForeignOutputError, match='already exists'):
+        screenpatches.generate_patches(donor, card, patches=red, overwrite=True, **options)
+    assert photo.read_bytes().endswith(b'photo') and sorted(p.name for p in card.iterdir()) == ['DSC00002.JPG']
+
+    # RAW files and other prefixes occupy their DCF number as well
+    (card / 'DSC00005.ARW').write_bytes(b'raw')
+    (card / '_DSC0008.JPG').write_bytes(b'adobe')
+    start = screenpatches.free_start_index(card, 3)
+    assert start == 9
+    first = screenpatches.generate_patches(donor, card, patches=red, start_index=start, **options)
+    assert [row['filename'] for row in first['patches']] == ['DSC00009.JPG', 'DSC00010.JPG', 'DSC00011.JPG']
+
+    # A second run reuses its own numbers, and only with overwrite
+    assert screenpatches.free_start_index(card, 3) == 9
+    with pytest.raises(FileExistsError) as caught:
+        screenpatches.generate_patches(donor, card, patches=blue, start_index=9, **options)
+    assert not isinstance(caught.value, screenpatches.ForeignOutputError)
+    screenpatches.generate_patches(donor, card, patches=blue, start_index=9, overwrite=True, **options)
+    assert Image.open(card / 'DSC00009.JPG').getpixel((8, 8))[2] > 200
+
+    # A failure keeps the earlier set; a photo that took over a listed name is a photo again
+    before = {p.name: p.read_bytes() for p in card.iterdir()}
+    failing = dict(options, runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout='', stderr='no'))
+    with pytest.raises(RuntimeError):
+        screenpatches.generate_patches(donor, card, patches=red, start_index=9, overwrite=True, **failing)
+    assert {p.name: p.read_bytes() for p in card.iterdir()} == before
+    (card / 'DSC00010.JPG').write_bytes(b'new photo')
+    with pytest.raises(screenpatches.ForeignOutputError):
+        screenpatches.generate_patches(donor, card, patches=red, start_index=9, overwrite=True, **options)
+    assert (card / 'DSC00010.JPG').read_bytes() == b'new photo'
+
+
+@pytest.mark.skipif(not HAS_PIL, reason='Pillow required to generate test patches')
+def test_donor_is_protected_through_another_name(tmp_path):
+    from PIL import Image
+
+    donor = tmp_path / 'dsc00001.jpg'
+    Image.new('RGB', (16, 16)).save(donor, format='JPEG')
+    target = tmp_path / 'DSC00001.JPG'
+    if not target.exists():  # case-sensitive file system: use a hard link instead
+        target.hardlink_to(donor)
+    before = donor.read_bytes()
+    with pytest.raises(ValueError, match='overwrite donor'):
+        screenpatches.generate_patches(donor, tmp_path, patches=[(1, 2, 3)], exiftool_path=sys.executable, overwrite=True)
+    assert donor.read_bytes() == before

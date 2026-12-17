@@ -434,3 +434,25 @@ def test_hue_direction_matches_its_label():
     redder, yellower = skin(-6), skin(6)
     assert redder[0] > 200 and redder[1] < 150 and redder[2] > 120
     assert yellower[0] < 200 and yellower[1] > 150 and yellower[2] < 120
+
+
+def test_configuration_types_are_checked(tmp_path, capsys):
+    bad = (
+        {'temp_ab': '3'}, {'temp_ab': True}, {'tint_gm': [1]}, {'hue': float('nan')}, {'contrast': 10 ** 400},
+        {'gamma': 10 ** 400}, {'gamma': [1]}, {'in_camera_menu': 'false'}, {'enabled': 'no', 'hue': 3},
+        {'rgb_gain_q7': 100}, {'rgb_gain_q7': [100, 100]}, {'rgb_gain_q7': [100.5, 100, 100]},
+        {'rgb_gain_q7': [True, 100, 100]}, {'gamma_poly_q10': ['1', 0, 0]}, {'matrix2_q8': [256] * 8},
+    )
+    for config in bad:
+        with pytest.raises(ValueError):
+            screencolor.normalize(config)
+    assert screencolor.normalize({'temp_ab': None, 'in_camera_menu': None}) is None
+    assert screencolor.normalize({'rgb_gain_q7': [100.0, 128, 128]})['rgb_gain_q7'] == (100, 128, 128)
+
+    cp = tmp_path / 'cp.bin'
+    cp.write_bytes(bytes(16))
+    config = tmp_path / 'config.json'
+    for text in ('[1]', 'null', '"x"'):
+        config.write_text(text, encoding='utf-8')
+        assert looktool_cli.main(['screen-color', str(cp), '--output', str(tmp_path / 'o.bin'), '--config-json', str(config)]) == 2
+        assert 'must contain an object' in capsys.readouterr().err

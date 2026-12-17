@@ -172,6 +172,9 @@ def compose(current,records,args):
     if in_camera_menu and existing_profile:
         raise ValueError('机内实时屏幕色彩菜单需基于官方 2.01 固件构建，暂不支持叠加在已有 4.x 群内固件上')
     if features['screen_color'] and not in_camera_menu:
+        from looktool import screencolormenu
+        if existing_profile and screencolormenu.live_hooks_present(target['cpapp-b.bin']):
+            raise ValueError('当前固件已带机内屏幕色彩菜单，不能再叠加固定调色；请从官方 2.01 固件重新构建')
         composition.apply('screen-color',{'cpapp-b.bin':screencolor.plan(target['cpapp-b.bin'],features['screen_color'])})
         target.update(composition.current)
     if features['histogram_level']:
@@ -260,6 +263,16 @@ def compose(current,records,args):
             screen_summary=screencolormenu.inspect_cp_live(target['cpapp-b.bin'])
         else:
             screen_summary=screencolor.inspect(target['cpapp-b.bin'])
+    elif existing_profile:
+        # An unselected option keeps what the source firmware already carries; report it.
+        from looktool import screencolormenu
+        from looktool.fixedregion import SOURCE_CODE_START
+        cp=target['cpapp-b.bin'];at=SOURCE_CODE_START+screencolormenu.LIVE_CODE_OFFSET
+        size=len(screencolormenu.assemble_live_cp(None)[1])
+        if screencolormenu.live_hooks_present(cp) and cp[at:at+size]!=current['cpapp-b.bin'][at:at+size]:
+            raise ValueError('重建会丢失机内屏幕色彩菜单的实时代码，请从官方 2.01 固件重新构建')
+        try:screen_summary=screencolormenu.inspect_any(target['cpapp-b.bin'])
+        except ValueError as error:screen_summary=dict(unrecognized=str(error))
     return target,wanted,selected,files,dict(features=features,stages=composition.rows,
         precapture_removal=removal,screen_color=screen_summary,
         fixed_creative_looks=fixed,fixed_look_storage=fixed_storage,look_identity=identity,custom_shutter_sound=custom_sound,

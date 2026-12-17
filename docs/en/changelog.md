@@ -12,6 +12,9 @@
 - Reject unknown or conflicting screen colour options, and show the resulting RGB gains in the desktop panel.
 - Remove the live menu's first-use state initialisation, which two CP tasks could race, and compute the active configuration on the reader's stack. A selection that arrives during a panel refresh now keeps its refresh request instead of being lost.
 - Test patches replace the donor's pixel dimensions and rotation tags. A build with the in-camera menu fails if its string resources are missing.
+- Test patches never replace photos. Only files whose digest matches the previous `patches.json` can be overwritten, the desktop tool continues after the DCF numbers already in use, and the donor is compared by file identity; on case-insensitive volumes `DSC00001.jpg` as donor could previously be deleted. A new set is written only after all of it was generated.
+- Rebuilding from a firmware that already has the menu keeps it, reports it and stops if its live code would be lost. A fixed adjustment cannot be layered on the menu, and inspection compares the whole live engine instead of its first 64 bytes.
+- Check the type of every screen colour option; text, booleans and fractional gains are rejected with a message instead of being converted or failing with a traceback.
 - Add a playback test-patch JPEG generator that sets the colour-space tags and a matching thumbnail itself and keeps names within DCF numbering. Offline tests and dual-architecture emulation do not establish physical installation, menu behaviour or panel colorimetry.
 
 ## 3.20 release preparation (2026-12-11)

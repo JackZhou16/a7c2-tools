@@ -13,6 +13,7 @@ When disabled or restored to None/'stock', all five native call sites and the
 from __future__ import annotations
 
 import math
+import numbers
 import struct
 
 BASE = 0x108000
@@ -354,15 +355,38 @@ def matrix_from_hw(mat):
     return tuple(out)
 
 
+def _real(value, name):
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise ValueError(f'{name} must be a number: {value!r}')
+    try:
+        return float(value)
+    except OverflowError:
+        raise ValueError(f'{name} is out of range') from None
+
+
+def _ints(value, count, low, high, message):
+    """Return a tuple of whole numbers; reject text, booleans and fractions."""
+    if not isinstance(value, (list, tuple)) or len(value) != count:
+        raise ValueError(message)
+    if any(isinstance(x, bool) or not isinstance(x, numbers.Real) or not (low <= x <= high) or x != int(x) for x in value):
+        raise ValueError(message)
+    return tuple(int(x) for x in value)
+
+
+def _flag(config, name):
+    value = config.get(name)
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(f'{name} must be true or false: {value!r}')
+    return value
+
+
 def _checked_poly(value):
     """Validate Q10 tone coefficients, including range and monotonicity.
 
     The static hook stores its result without saturation, so every input below
     the 1024 white knot must stay inside 0..1023.
     """
-    poly = tuple(int(x) for x in value)
-    if len(poly) != 3 or any(not (-16384 <= c <= 16383) for c in poly):
-        raise ValueError('gamma_poly_q10 must be 3 signed ints in [-16384, 16383]')
+    poly = _ints(value, 3, -16384, 16383, 'gamma_poly_q10 must be 3 signed ints in [-16384, 16383]')
     if poly != (0, 0, 0):
         dense = [_eval_tone(poly, v) for v in range(1024)]
         if min(dense) < 0 or max(dense) > 1023 or any(b < a for a, b in zip(dense, dense[1:])):
@@ -386,7 +410,7 @@ def _parse_gamma(value):
             return key, GAMMA_PRESETS[key]
         value = float(key)
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        alpha = float(value)
+        alpha = _real(value, 'gamma')
         if abs(alpha - 1.0) < 1e-4:
             return 'stock', 1.0
         if not (0.65 <= alpha <= 1.40):
@@ -396,7 +420,8 @@ def _parse_gamma(value):
 
 
 def _bounded(config, name, low, high):
-    value = float(config.get(name, 0.0) or 0.0)
+    value = config.get(name)
+    value = 0.0 if value is None else _real(value, name)
     if not math.isfinite(value) or not (low <= value <= high):
         raise ValueError(f'{name} must be within [{low:+.1f}, {high:+.1f}]')
     return value
@@ -417,9 +442,10 @@ def normalize(config):
     unknown = sorted(str(key) for key in config if key not in CONFIG_KEYS)
     if unknown:
         raise ValueError('Unknown screen color option: ' + ', '.join(unknown))
-    if config.get('enabled') is False:
+    menu = _flag(config, 'in_camera_menu')
+    if _flag(config, 'enabled') is False:
         return None
-    if config.get('normalized'):
+    if _flag(config, 'normalized'):
         return _renormalize(config)
 
     temp_ab = _bounded(config, 'temp_ab', -WB_LIMIT, WB_LIMIT)
@@ -430,9 +456,7 @@ def normalize(config):
 
     trim = (128, 128, 128)
     if config.get('rgb_gain_q7') is not None:
-        trim = tuple(int(x) for x in config['rgb_gain_q7'])
-        if len(trim) != 3 or any(not (32 <= g <= 240) for g in trim):
-            raise ValueError('rgb_gain_q7 must be 3 ints [B, G, R] in [32, 240]')
+        trim = _ints(config['rgb_gain_q7'], 3, 32, 240, 'rgb_gain_q7 must be 3 ints [B, G, R] in [32, 240]')
     wr, wg, wb = white_point_gains(temp_ab, tint_gm)
     b_q7, g_q7, r_q7 = (max(32, min(240, int(round(t * w)))) for t, w in zip(trim, (wb, wg, wr)))
 
@@ -448,16 +472,14 @@ def normalize(config):
     if config.get('matrix2_q8') is not None:
         if saturation or hue:
             raise ValueError('matrix2_q8 replaces saturation and hue; do not combine them')
-        mat2 = tuple(int(x) for x in config['matrix2_q8'])
-        if len(mat2) != 9 or any(not (-512 <= v <= 511) for v in mat2):
-            raise ValueError('matrix2_q8 must be 9 signed ints in [-512, 511]')
+        mat2 = _ints(config['matrix2_q8'], 9, -512, 511, 'matrix2_q8 must be 9 signed ints in [-512, 511]')
     else:
         mat2 = color_matrix(saturation, hue)
 
     gain_en = (b_q7, g_q7, r_q7) != (128, 128, 128)
     gamma_en = poly != (0, 0, 0)
     mat2_en = mat2 != IDENTITY_Q8
-    in_camera_menu = bool(config.get('in_camera_menu'))
+    in_camera_menu = bool(menu)
 
     if not (gain_en or gamma_en or mat2_en or in_camera_menu):
         return None
@@ -486,13 +508,9 @@ def _renormalize(norm):
     Its rgb_gain_q7 already includes the white point; normalizing it as a
     user trim again would apply temp_ab / tint_gm twice.
     """
-    gains = tuple(int(x) for x in norm['rgb_gain_q7'])
+    gains = _ints(norm['rgb_gain_q7'], 3, 32, 240, 'rgb_gain_q7 must be 3 ints [B, G, R] in [32, 240]')
     poly = _checked_poly(norm['gamma_poly_q10'])
-    mat2 = tuple(int(x) for x in norm['matrix2_q8'])
-    if len(gains) != 3 or any(not (32 <= g <= 240) for g in gains):
-        raise ValueError('rgb_gain_q7 must be 3 ints [B, G, R] in [32, 240]')
-    if len(mat2) != 9 or any(not (-512 <= v <= 511) for v in mat2):
-        raise ValueError('matrix2_q8 must be 9 signed ints in [-512, 511]')
+    mat2 = _ints(norm['matrix2_q8'], 9, -512, 511, 'matrix2_q8 must be 9 signed ints in [-512, 511]')
     result = dict(norm, rgb_gain_q7=gains, gamma_poly_q10=poly, matrix2_q8=mat2,
                   gain_en=gains != (128, 128, 128), gamma_en=poly != (0, 0, 0),
                   mat2_en=mat2 != IDENTITY_Q8, in_camera_menu=bool(norm.get('in_camera_menu')))

@@ -175,6 +175,55 @@ def _require_pillow():
     return Image
 
 
+MANIFEST_NAME = 'patches.json'
+SCHEMA = 'a7c2-screen-patches/1'
+
+
+class ForeignOutputError(FileExistsError):
+    """An output name is taken by a file this tool did not generate, such as a photo."""
+
+
+def _generated(out_dir):
+    """Names and digests recorded by an earlier run in out_dir; None for a foreign manifest."""
+    path = Path(out_dir) / MANIFEST_NAME
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if data['schema'] != SCHEMA:
+            return None
+        return {row['filename']: row.get('sha256') for row in data['patches']}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _is_generated(path, generated):
+    digest = (generated or {}).get(path.name)
+    return bool(digest) and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+
+
+def free_start_index(output_dir, count, *, prefix='DSC'):
+    """Return the first start index that touches no photo in output_dir.
+
+    Patches from an earlier run are reused. DCF groups files by their last four
+    digits, so RAWs, movies and other prefixes (such as _DSC) take a number too.
+    """
+    out_dir = Path(output_dir)
+    generated = _generated(out_dir) or {}
+    taken, own = set(), set()
+    for path in out_dir.iterdir() if out_dir.is_dir() else ():
+        match = re.fullmatch(r'[A-Za-z0-9_]{4}(\d{4})', path.stem)
+        if match:
+            ours = path.name.startswith(prefix) and _is_generated(path, generated)
+            (own if ours else taken).add(int(match.group(1)))
+    own -= taken
+    for start in [*([min(own)] if own else []), *range(1, 9999 - count + 2)]:
+        wanted = range(start, start + count)
+        if wanted[-1] <= 9999 and taken.isdisjoint(wanted):
+            return start
+    raise ValueError(f'No {count} consecutive free file numbers for prefix {prefix}')
+
+
 def generate_patches(
     donor,
     output_dir,
@@ -226,14 +275,19 @@ def generate_patches(
 
     out_dir = Path(output_dir)
     targets = [out_dir / f'{prefix}{start_idx + i:05d}.JPG' for i in range(len(patch_list))]
-    manifest_path = out_dir / 'patches.json'
-    donor_resolved = donor_path.resolve()
-    if donor_resolved == manifest_path.resolve() or any(t.resolve() == donor_resolved for t in targets):
+    manifest_path = out_dir / MANIFEST_NAME
+    existing = [p for p in [*targets, manifest_path] if p.exists()]
+    # samefile also sees through case-insensitive file systems, where resolve() does not.
+    if any(p.samefile(donor_path) for p in existing):
         raise ValueError('Output path would overwrite donor JPEG; pick a different output directory, prefix, or start_index')
-    if not overwrite:
-        for p in [*targets, manifest_path]:
-            if p.exists():
-                raise FileExistsError('Output already exists (pass overwrite=True to replace): ' + str(p))
+    generated = _generated(out_dir)
+    foreign = [p for p in existing if (generated is None if p == manifest_path else not _is_generated(p, generated))]
+    if foreign:
+        more = f' (and {len(foreign) - 1} more)' if len(foreign) > 1 else ''
+        raise ForeignOutputError('Output already exists and is not a generated test patch; '
+                                 'use another directory, prefix or start index: ' + str(foreign[0]) + more)
+    if existing and not overwrite:
+        raise FileExistsError('Output already exists (pass overwrite=True to replace): ' + str(existing[0]))
     out_dir.mkdir(parents=True, exist_ok=True)
 
     records = []
@@ -244,30 +298,40 @@ def generate_patches(
     with tempfile.TemporaryDirectory(prefix='a7c2-screen-patches-') as tmp:
         tmp_dir = Path(tmp)
         for i, ((group, name, rgb), target_path) in enumerate(zip(patch_list, targets)):
-            if target_path.exists():
-                target_path.unlink()
+            staged = tmp_dir / target_path.name
             raw_path = tmp_dir / f'raw_{i:05d}.jpg'
             Image.new('RGB', target_size, rgb).save(raw_path, format='JPEG', quality=int(quality), subsampling=0)
             thumb_path = tmp_dir / f'thumb_{i:05d}.jpg'
             Image.new('RGB', (160, 120), rgb).save(thumb_path, format='JPEG', quality=95)
-            cmd = exiftool_command(tool, donor_path, raw_path, target_path, color_space=color_space, thumbnail=thumb_path, size=target_size)
+            cmd = exiftool_command(tool, donor_path, raw_path, staged, color_space=color_space, thumbnail=thumb_path, size=target_size)
             proc = runner(cmd, **run_kwargs)
             if proc.returncode:
                 raise RuntimeError(
                     f'ExifTool failed for {target_path.name} (exit {proc.returncode}): {proc.stdout}\n{proc.stderr}'.strip()
                 )
-            if not target_path.is_file():
-                raise RuntimeError(f'ExifTool did not create expected output JPEG: {target_path}')
+            if not staged.is_file():
+                raise RuntimeError(f'ExifTool did not create expected output JPEG: {target_path.name}')
             records.append({
                 'index': start_idx + i,
                 'filename': target_path.name,
                 'group': group,
                 'name': name,
                 'rgb': list(rgb),
+                'sha256': hashlib.sha256(staged.read_bytes()).hexdigest(),
             })
+        # Replace earlier patches only after the whole set was generated.
+        written = []
+        try:
+            for target_path in targets:
+                written.append(target_path)
+                shutil.copyfile(tmp_dir / target_path.name, target_path)
+        except OSError:
+            for target_path in written:
+                target_path.unlink(missing_ok=True)
+            raise
 
     manifest = {
-        'schema': 'a7c2-screen-patches/1',
+        'schema': SCHEMA,
         'preset': 'custom' if patches is not None else str(preset).strip().lower(),
         'color_space': str(color_space).strip().lower(),
         'size': list(target_size),

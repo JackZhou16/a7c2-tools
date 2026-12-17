@@ -702,3 +702,65 @@ def test_desktop_window_screen_color_panel():
     finally:
         view.process = None
         view.close()
+
+
+HAS_NATIVE_BUILD = all(importlib.util.find_spec(name) is not None for name in ('keystone', 'ziglang', 'usb', 'libusb_package'))
+DEFAULTS_201 = USR_PARTITION.parents[2] / '0110_backup/SYSIPSX-DSLR/PP/CX89701_ALLLANG.bin'
+
+
+@pytest.mark.skipif(not (HAS_NATIVE_BUILD and DEFAULTS_201.is_file() and USR_PARTITION.is_file() and CP_PARTITION.is_file()),
+                    reason='native build tools and local unpacked 2.01 firmware required')
+def test_real_composition_keeps_the_live_engine_through_rebuilds(tmp_path, monkeypatch):
+    """No stubs: official 2.01 -> 6 slots with the menu -> 18 slots, and refused overlays."""
+    from desktopapp import firmwarelocal
+    from looktool import fixedbank, nameworker, verticalpersist
+    from looktool.devicesession import modules
+    from looktool.fixedregion import SOURCE_CODE_START
+
+    monkeypatch.syspath_prepend(str(ROOT / 'src/shutter_sound'))
+    names = {'/share/app/' + name: 'resources/' + name for name in nameworker.filenames()}
+    names.update({f'/share/app/image_{i:02d}_{o}_IPSX.uxc': f'images/image_{i:02d}_{o}_IPSX.uxc' for i in range(3) for o in ('32', '23')})
+    names.update({'/share/app/' + name: 'strings/' + name for name in screencolormenu.UXC_LABELS_BY_FILE})
+    names.update({'/lib/appFw.so': 'appFw.so', '/lib/libmpr.so': 'libmpr.so'})
+    current = {names[path]: raw for path, raw in _read_usr_files(*names).items()}
+    defaults = DEFAULTS_201.read_bytes()
+    current.update({'cpapp-b.bin': _read_cp_201(), 'settings-ram.bin': defaults, 'settings-saved.bin': defaults})
+    records = modules()[1].backup_records(defaults)
+
+    def compose(source, name, slots, color):
+        folder = tmp_path / name
+        folder.mkdir()
+        target, wanted, _, files, report = firmwarefeatures.compose(dict(source), records, dict(
+            workspace=str(folder), custom_looks=True, fixed_looks=True, custom_slots=slots, looks=[], fl23=True,
+            vertical=True, sound=True, whitebalance=True, histogram_level=True, screen_color=color))
+        for path, raw in files.items():
+            if path.startswith('/share/app/image_'):
+                target['images/' + path.rsplit('/', 1)[1]] = raw
+        return target, wanted, report['screen_color']
+
+    color = {'temp_ab': 4, 'gamma': 'srgb_22', 'in_camera_menu': True}
+    _, code, _ = screencolormenu.assemble_live_cp(color)
+    at = SOURCE_CODE_START + screencolormenu.LIVE_CODE_OFFSET
+
+    six, wanted, summary = compose(current, 'six', 6, color)
+    assert summary['live_code_present'] and six['cpapp-b.bin'][at:at + len(code)] == code
+    template = firmwarelocal.patch_defaults(defaults, wanted, records, scalar_fields=(
+        voicelock.SETTING, voicelock.TRIGGER, verticalpersist.SETTING))
+    settings = modules()[1].backup_records(template)[0]
+    assert (settings[screencolormenu.TEMP_KEY].data, settings[screencolormenu.PROFILE_KEY].data) == (b'\x04', b'\x08')
+
+    # Without a new selection, a rebuild keeps and reports the menu, also when it adds slots
+    full, _, summary = compose(six, 'full', 18, None)
+    cp = full['cpapp-b.bin']
+    assert summary['live_code_present'] and cp[at:at + len(code)] == code
+    copied = [row['bytes'] for row in fixedbank.startup_copies(cp) if row['destination'] == screencolormenu.CODE_START]
+    assert copied and copied[0] >= screencolormenu.LIVE_CODE_OFFSET + len(code)
+    assert screencolormenu.active_ap(full['appFw.so'])
+
+    with pytest.raises(ValueError, match='已带机内屏幕色彩菜单'):
+        compose(six, 'overlay', 6, {'temp_ab': 2})
+
+    damaged = bytearray(cp)
+    damaged[at + 200] ^= 1
+    with pytest.raises(ValueError, match='engine differs'):
+        screencolormenu.inspect_any(bytes(damaged))
