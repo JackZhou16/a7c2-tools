@@ -411,9 +411,11 @@ def patch_ap(ap, enabled=True):
 
 
 def ap_menu_installed(ap):
-    """True when the dead speech body holds the LCD colour helper (no validation)."""
+    """True when the AP carries the current or an earlier LCD colour menu hook."""
     helper = assemble_ap_helper()
-    return ap[AP_CAVE_VA:AP_CAVE_VA + len(helper)] == helper
+    if ap[AP_CAVE_VA:AP_CAVE_VA + len(helper)] == helper:
+        return True
+    return any(ap[at:at + 4] == _a64_b(at, AP_CAVE_VA) for at, _ in AP_HELPER_SITES)
 
 
 # ---------------------------------------------------------------------------
@@ -822,7 +824,7 @@ def active_cp_live(cp):
     cur_cave = cp[screencolor.CAVE_FILE:screencolor.CAVE_FILE + screencolor.CAVE_SIZE]
     if cur_cave[:len(prefix)] == prefix:
         cfg_byte3 = cur_cave[screencolor.CFG_FILE - screencolor.CAVE_FILE + 3]
-        if (cfg_byte3 & 0xF0) != FLAG_LIVE_MAGIC:
+        if (cfg_byte3 & 0xF0) != FLAG_LIVE_MAGIC or bool(cfg_byte3 & screencolor.FLAG_MAT2) == bool(cfg_byte3 & screencolor.FLAG_MAT2_THROUGH):
             raise ValueError('Invalid live screen-color config signature in cave')
         cave_state = True
     elif cur_cave == bytes(screencolor.CAVE_SIZE):
@@ -936,13 +938,16 @@ def relabel_uxc(raw, labels=None, *, filename=None):
         encoded = text.encode('utf-8')
         if not encoded or b'\x00' in encoded:
             raise ValueError('Invalid UXC replacement text for ' + hex(rid))
+        pad = (-(len(target) - base)) % 4
+        if pad:
+            target.extend(bytes(pad))
         pointer = (len(target) - base) // 4
         if pointer >= 0xFFFF:
             raise ValueError('UXC string pointer space exhausted')
         idx_off = entry['index_offset']
         struct.pack_into('<H', target, idx_off, pointer)
         target.extend(struct.pack('<I', 0x1E000000 | (rid & 0xFFFFFF)) + encoded + b'\x00')
-        target.extend(bytes((-len(target)) % 4))
+        target.extend(bytes((-(len(target) - base)) % 4))
         changes.append({
             'id': rid,
             'index_offset': idx_off,

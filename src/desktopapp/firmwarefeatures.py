@@ -173,7 +173,7 @@ def compose(current,records,args):
         raise ValueError('机内实时屏幕色彩菜单需基于官方 2.01 固件构建，暂不支持叠加在已有 4.x 群内固件上')
     if features['screen_color'] and not in_camera_menu:
         from looktool import screencolormenu
-        if existing_profile and screencolormenu.live_hooks_present(target['cpapp-b.bin']):
+        if screencolormenu.live_hooks_present(target['cpapp-b.bin']):
             raise ValueError('当前固件已带机内屏幕色彩菜单，不能再叠加固定调色；请从官方 2.01 固件重新构建')
         composition.apply('screen-color',{'cpapp-b.bin':screencolor.plan(target['cpapp-b.bin'],features['screen_color'])})
         target.update(composition.current)

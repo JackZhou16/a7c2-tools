@@ -406,9 +406,14 @@ def _parse_gamma(value):
         return 'stock', 1.0
     if isinstance(value, str):
         key = value.strip().lower()
+        if not key:
+            return 'stock', 1.0
         if key in GAMMA_PRESETS:
             return key, GAMMA_PRESETS[key]
-        value = float(key)
+        try:
+            value = float(key)
+        except ValueError:
+            raise ValueError('Unsupported gamma setting: ' + repr(value)) from None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         alpha = _real(value, 'gamma')
         if abs(alpha - 1.0) < 1e-4:

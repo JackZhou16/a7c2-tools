@@ -188,23 +188,37 @@ class ForeignOutputError(FileExistsError):
     """An output name is taken by a file this tool did not generate, such as a photo."""
 
 
+def _safe_manifest_filename(name):
+    return isinstance(name, str) and bool(name) and name not in ('.', '..') and '/' not in name and '\\' not in name and Path(name).name == name
+
+
 def _generated(out_dir):
     """Names and digests recorded by an earlier run in out_dir; None for a foreign manifest."""
     path = Path(out_dir) / MANIFEST_NAME
+    if path.is_symlink():
+        return None
     if not path.exists():
         return {}
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
-        if data['schema'] != SCHEMA:
+        if not isinstance(data, dict) or data['schema'] != SCHEMA or not isinstance(data['patches'], list):
             return None
-        return {row['filename']: row.get('sha256') for row in data['patches']}
+        out = {}
+        for row in data['patches']:
+            if not isinstance(row, dict):
+                return None
+            name = row.get('filename')
+            if not _safe_manifest_filename(name):
+                return None
+            out[name] = row.get('sha256')
+        return out
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
 def _is_generated(path, generated):
     digest = (generated or {}).get(path.name)
-    return bool(digest) and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    return bool(digest) and not path.is_symlink() and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
 
 
 def free_start_index(output_dir, count, *, prefix='DSC'):
@@ -213,6 +227,8 @@ def free_start_index(output_dir, count, *, prefix='DSC'):
     Patches from an earlier run are reused. DCF groups files by their last four
     digits, so RAWs, movies and other prefixes (such as _DSC) take a number too.
     """
+    if isinstance(count, bool) or not isinstance(count, int) or not (1 <= count <= 9999):
+        raise ValueError('count must be an integer in [1, 9999]')
     out_dir = Path(output_dir)
     generated = _generated(out_dir) or {}
     taken, own = set(), set()
@@ -259,20 +275,24 @@ def generate_patches(
         with Image.open(donor_path) as im:
             target_size = (int(im.width), int(im.height))
     else:
-        if len(size) != 2 or any(isinstance(v, bool) for v in size) or int(size[0]) <= 0 or int(size[1]) <= 0:
+        if (
+            not isinstance(size, (list, tuple))
+            or len(size) != 2
+            or any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in size)
+        ):
             raise ValueError('Invalid patch dimensions: ' + repr(size))
-        target_size = (int(size[0]), int(size[1]))
+        target_size = (size[0], size[1])
 
-    if isinstance(quality, bool) or not (1 <= int(quality) <= 100):
+    if isinstance(quality, bool) or not isinstance(quality, int) or not (1 <= quality <= 100):
         raise ValueError('JPEG quality must be in [1, 100]')
     # DCF names are four free characters and a four-digit file number 0001..9999;
     # Sony writes them as e.g. DSC0 + 0001, which is a 3-character prefix and
     # a zero-padded five-digit field here.
     if not isinstance(prefix, str) or not re.fullmatch(r'[A-Z0-9_]{3}', prefix):
         raise ValueError('Invalid filename prefix (DCF needs 3 of A-Z, 0-9, _): ' + repr(prefix))
-    if isinstance(start_index, bool):
+    if isinstance(start_index, bool) or not isinstance(start_index, int):
         raise ValueError('Invalid start_index: ' + repr(start_index))
-    start_idx = int(start_index)
+    start_idx = start_index
 
     patch_list = resolve_patches(preset=preset, patches=patches)
     if start_idx < 1 or start_idx + len(patch_list) - 1 > 9999:
@@ -336,17 +356,6 @@ def generate_patches(
                 target_path.unlink(missing_ok=True)
             raise
 
-    # Remove orphaned patches from an earlier run only after the new set succeeds,
-    # and only when their digest still matches the previous manifest (never a photo).
-    if generated:
-        new_names = {p.name for p in targets}
-        for old_name in generated:
-            if old_name in new_names:
-                continue
-            old_path = out_dir / old_name
-            if old_path.is_file() and not old_path.samefile(donor_path) and _is_generated(old_path, generated):
-                old_path.unlink(missing_ok=True)
-
     manifest = {
         'schema': SCHEMA,
         'preset': 'custom' if patches is not None else str(preset).strip().lower(),
@@ -359,4 +368,15 @@ def generate_patches(
         'patches': records,
     }
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False, allow_nan=False) + '\n', encoding='utf-8')
+
+    # Remove orphaned patches from an earlier run only after both the new set and
+    # the new manifest succeed, and only when their digest matches the previous manifest.
+    if generated:
+        new_names = {p.name for p in targets}
+        for old_name in generated:
+            if old_name in new_names or not _safe_manifest_filename(old_name):
+                continue
+            old_path = out_dir / old_name
+            if not old_path.is_symlink() and old_path.is_file() and not old_path.samefile(donor_path) and _is_generated(old_path, generated):
+                old_path.unlink(missing_ok=True)
     return manifest

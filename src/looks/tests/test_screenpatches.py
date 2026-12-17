@@ -306,3 +306,72 @@ def test_overwrite_cleans_stale_patches_but_preserves_photos(tmp_path):
     (card / 'DSC00025.JPG').write_bytes(b'real user photo')
     screenpatches.generate_patches(donor, card, preset='grayscale18', overwrite=True, **opts)
     assert (card / 'DSC00025.JPG').read_bytes() == b'real user photo'
+
+
+@pytest.mark.skipif(not HAS_PIL, reason='Pillow required to test patch safety guards')
+def test_patch_input_bounds_manifest_paths_symlinks_and_cleanup_order(tmp_path, monkeypatch):
+    from PIL import Image
+
+    def runner(cmd, **kwargs):
+        shutil.copyfile(cmd[-1], cmd[cmd.index('-o') + 1])
+        return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+
+    donor = tmp_path / 'donor.jpg'
+    Image.new('RGB', (32, 32), (10, 20, 30)).save(donor, format='JPEG')
+    opts = dict(size=(16, 16), exiftool_path=sys.executable, runner=runner)
+
+    # free_start_index validates count strictly
+    for bad_count in (0, -1, True, 10000):
+        with pytest.raises(ValueError, match='count'):
+            screenpatches.free_start_index(tmp_path, bad_count)
+
+    # generate_patches validates size, quality, start_index strictly (no floats/None)
+    for bad_kw in (
+        {'size': None},
+        {'size': (16.5, 16)},
+        {'quality': 98.5},
+        {'start_index': 1.5},
+    ):
+        with pytest.raises(ValueError):
+            screenpatches.generate_patches(donor, tmp_path / 'bad_kw', **dict(opts, **bad_kw))
+
+    # Crafted manifest with path traversal must be rejected as foreign and never delete outside files
+    outside = tmp_path / 'outside.jpg'
+    outside.write_bytes(b'keep me')
+    import hashlib
+    outside_sha = hashlib.sha256(b'keep me').hexdigest()
+    crafted = tmp_path / 'crafted'
+    crafted.mkdir()
+    (crafted / 'patches.json').write_text(json.dumps({
+        'schema': screenpatches.SCHEMA,
+        'patches': [{'filename': '../outside.jpg', 'sha256': outside_sha}],
+    }), encoding='utf-8')
+    with pytest.raises(screenpatches.ForeignOutputError):
+        screenpatches.generate_patches(donor, crafted, preset='grayscale18', overwrite=True, **opts)
+    assert outside.read_bytes() == b'keep me'
+
+    # Symlink matching stale SHA256 must not be treated as generated or unlinked
+    sym_dir = tmp_path / 'sym_dir'
+    sym_dir.mkdir()
+    m30 = screenpatches.generate_patches(donor, sym_dir, preset='blog30', **opts)
+    stale_target = tmp_path / 'stale_real.jpg'
+    stale_target.write_bytes((sym_dir / 'DSC00025.JPG').read_bytes())
+    (sym_dir / 'DSC00025.JPG').unlink()
+    (sym_dir / 'DSC00025.JPG').symlink_to(stale_target)
+    screenpatches.generate_patches(donor, sym_dir, preset='grayscale18', overwrite=True, **opts)
+    assert (sym_dir / 'DSC00025.JPG').is_symlink() and stale_target.read_bytes()
+
+    # If writing the new patches.json fails, earlier stale patches remain untouched
+    fail_dir = tmp_path / 'fail_manifest'
+    screenpatches.generate_patches(donor, fail_dir, preset='blog30', **opts)
+    orig_write_text = Path.write_text
+
+    def failing_write(self, *args, **kwargs):
+        if self == fail_dir / 'patches.json':
+            raise OSError('disk full')
+        return orig_write_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'write_text', failing_write)
+    with pytest.raises(OSError, match='disk full'):
+        screenpatches.generate_patches(donor, fail_dir, preset='grayscale18', overwrite=True, **opts)
+    assert (fail_dir / 'DSC00030.JPG').is_file()

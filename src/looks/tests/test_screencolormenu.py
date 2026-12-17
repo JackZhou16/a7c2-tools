@@ -97,6 +97,13 @@ def test_ap_cp_live_guards_and_composition():
     with pytest.raises(ValueError, match='LCD color menu'):
         voicelock.patch(patched_ap, False)
 
+    # An earlier/different helper revision at AP_CAVE_VA referenced by AP_HELPER_SITES is still locked
+    legacy_ap = bytearray(patched_ap)
+    legacy_ap[screencolormenu.AP_CAVE_VA:screencolormenu.AP_CAVE_VA + 4] = b'\x1f\x20\x03\xd5'
+    assert screencolormenu.ap_menu_installed(bytes(legacy_ap))
+    with pytest.raises(ValueError, match='LCD color menu'):
+        voicelock.patch(bytes(legacy_ap), False)
+
     # Refuses patching if a 0x7d1 clamp was removed
     unclamped = bytearray(ap)
     at, original, _ = screencolormenu.AP_CLAMP_WINDOWS[0]
@@ -122,6 +129,11 @@ def test_ap_cp_live_guards_and_composition():
     assert info['live_code_va'] == screencolormenu.LIVE_CODE_VA
     assert '0x6d3bb4' in info['hooks']
     assert screencolormenu.patch_cp_live(patched_cp, enabled=False) == cp
+    for bad_flags in (0xB0, 0xB3):
+        bad_cp = bytearray(patched_cp)
+        bad_cp[screencolor.CFG_FILE + 3] = bad_flags
+        with pytest.raises(ValueError, match='Invalid live screen-color config signature'):
+            screencolormenu.active_cp_live(bytes(bad_cp))
     assert screencolormenu.inspect_any(cp) is None
     assert screencolormenu.inspect_any(patched_cp) == screencolormenu.inspect_cp_live(patched_cp)
     static_cp = screencolor.plan(cp, {'temp_ab': 4, 'saturation': 2})
@@ -339,6 +351,11 @@ def test_uxc_func_j_relabel_and_exact_inverse_on_real_201():
         expected = screencolormenu.UXC_LABELS_BY_FILE[fname]
         for rid, text in expected.items():
             assert dec['entries'][rid]['text'] == text
+    # Unaligned UXC trailing bytes are rejected cleanly by resources.decode()
+    sample_raw = next(iter(raws.values()))
+    sample_fname = Path(next(iter(raws))).name
+    with pytest.raises(ValueError, match='alignment'):
+        screencolormenu.relabel_uxc(sample_raw + b'\x00', filename=sample_fname)
 
 
 @pytest.mark.skipif(not (HAS_UNICORN and USR_PARTITION.is_file() and CP_PARTITION.is_file()), reason='unicorn and local unpacked 2.01 firmware required')

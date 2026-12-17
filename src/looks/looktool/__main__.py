@@ -163,15 +163,18 @@ def main(argv=None):
         elif args.command == "screen-color":
             from . import screencolor, screencolormenu
             cp_bytes = args.cp.read_bytes()
+            has_color_opts = bool(args.config_json or args.in_camera_menu or any(value is not None for value in (
+                args.temp_ab, args.tint_gm, args.saturation, args.hue, args.contrast, args.rgb_trim, args.gamma)))
             if args.output is None:
-                if args.disable or args.config_json or any(value is not None for value in (
-                        args.temp_ab, args.tint_gm, args.saturation, args.hue, args.contrast, args.rgb_trim, args.gamma)):
+                if args.disable or has_color_opts:
                     raise ValueError("Color options need --output; without it screen-color only inspects")
                 info = screencolormenu.inspect_any(cp_bytes)
                 result = {"active": info is not None, "screen_color": info, "camera_io": False}
             else:
+                if args.disable and has_color_opts:
+                    raise ValueError("--disable cannot be combined with color options")
                 if args.disable:
-                    cfg = None
+                    norm = None
                 else:
                     cfg = read_json(args.config_json) if args.config_json else {}
                     if not isinstance(cfg,dict):
@@ -190,9 +193,12 @@ def main(argv=None):
                         cfg["rgb_gain_q7"] = [b, g, r]
                     if args.gamma is not None: cfg["gamma"] = args.gamma
                     if args.in_camera_menu: cfg["in_camera_menu"] = True
-                if cfg and cfg.get("in_camera_menu"):
+                    norm = screencolor.normalize(cfg)
+                if norm and norm.get("in_camera_menu"):
                     raise ValueError("In-camera live menu mode requires A7_FIXED firmware composition via firmwarefeatures/desktopapp")
-                out_bytes = screencolor.plan(cp_bytes, cfg)
+                if screencolormenu.live_hooks_present(cp_bytes):
+                    raise ValueError("Cannot patch or disable a CP carrying the live in-camera screen color menu via CLI; rebuild from official 2.01")
+                out_bytes = screencolor.plan(cp_bytes, norm)
                 if args.output.exists() and args.output.samefile(args.cp):
                     raise ValueError("Write patched CP to a new output path instead of overwriting the source in place")
                 args.output.write_bytes(out_bytes)

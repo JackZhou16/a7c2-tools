@@ -163,6 +163,30 @@ def test_firmwarefeatures_options_and_cli_screen_color(tmp_path, capsys):
     assert looktool_cli.main(['screen-color', str(out_cp)]) == 0
     assert json.loads(capsys.readouterr().out)['screen_color'] == res['screen_color']
     assert looktool_cli.main(['screen-color', str(src_cp), '--temp-ab', '4']) == 2
+    assert looktool_cli.main(['screen-color', str(src_cp), '--in-camera-menu']) == 2
+    assert looktool_cli.main(['screen-color', str(out_cp), '--output', str(rev_cp), '--disable', '--temp-ab', '2']) == 2
+    capsys.readouterr()
+
+    # CLI normalizes before checking in_camera_menu, so bad types raise type errors and enabled=False reverts
+    bad_menu_json = tmp_path / 'bad_menu.json'
+    bad_menu_json.write_text('{"in_camera_menu": "yes"}', encoding='utf-8')
+    assert looktool_cli.main(['screen-color', str(src_cp), '--output', str(rev_cp), '--config-json', str(bad_menu_json)]) == 2
+    assert 'true or false' in capsys.readouterr().err
+    off_menu_json = tmp_path / 'off_menu.json'
+    off_menu_json.write_text('{"enabled": false, "in_camera_menu": true}', encoding='utf-8')
+    assert looktool_cli.main(['screen-color', str(out_cp), '--output', str(rev_cp), '--config-json', str(off_menu_json)]) == 0
+    assert rev_cp.read_bytes() == src_cp.read_bytes()
+
+    # Refuse patching or disabling a CP carrying live in-camera menu hooks via CLI
+    from looktool import screencolormenu
+    live_cp_path = tmp_path / 'live_cp.bin'
+    live_buf = bytearray(src_cp.read_bytes())
+    live_buf[screencolormenu.CP_IPC_HOOK_FILE:screencolormenu.CP_IPC_HOOK_FILE + 4] = screencolor._bl(
+        screencolormenu.CP_BASE + screencolormenu.CP_IPC_HOOK_FILE, screencolor.CAVE_VA + 16
+    )
+    live_cp_path.write_bytes(bytes(live_buf))
+    assert looktool_cli.main(['screen-color', str(live_cp_path), '--output', str(rev_cp), '--disable']) == 2
+    assert 'live in-camera screen color menu' in capsys.readouterr().err
 
 
 @pytest.mark.skipif(not HAS_OBJDUMP, reason='/usr/bin/objdump required')
@@ -465,6 +489,7 @@ def test_configuration_types_are_checked(tmp_path, capsys):
         with pytest.raises(ValueError):
             screencolor.normalize(config)
     assert screencolor.normalize({'temp_ab': None, 'in_camera_menu': None}) is None
+    assert screencolor.normalize({'gamma': '   '}) is None
     assert screencolor.normalize({'rgb_gain_q7': [100.0, 128, 128]})['rgb_gain_q7'] == (100, 128, 128)
 
     cp = tmp_path / 'cp.bin'
