@@ -10,6 +10,8 @@
 - Write Matrix2 in its G, B, R register order and leave Sony's through (bypass) mode only while saturation or hue is used. Previously the luma weights were assigned to the wrong channels and the stage stayed bypassed.
 - Apply white-point gains to gamma-encoded codes (`w^(1/2.6)`); the earlier linear gains shifted white about 2.6 times too far. A-B and G-M now accept ±10 steps.
 - Reject unknown or conflicting screen colour options, and show the resulting RGB gains in the desktop panel.
+- Remove the live menu's first-use state initialisation, which two CP tasks could race, and compute the active configuration on the reader's stack. A selection that arrives during a panel refresh now keeps its refresh request instead of being lost.
+- Test patches replace the donor's pixel dimensions and rotation tags. A build with the in-camera menu fails if its string resources are missing.
 - Add a playback test-patch JPEG generator that sets the colour-space tags and a matching thumbnail itself and keeps names within DCF numbering. Offline tests and dual-architecture emulation do not establish physical installation, menu behaviour or panel colorimetry.
 
 ## 3.20 release preparation (2026-12-11)

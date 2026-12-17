@@ -130,8 +130,8 @@ def resources(current,records,features,selected=(),*,existing_profile=False):
             wanted[0][key]=bytes((value,))
         for fname in screencolormenu.UXC_LABELS_BY_FILE:
             raw_uxc=current.get('strings/'+fname)
-            if raw_uxc is not None:
-                files['/share/app/'+fname],_=screencolormenu.relabel_uxc(raw_uxc,filename=fname)
+            if raw_uxc is None:raise ValueError('LCD color menu string resource is missing: '+fname)
+            files['/share/app/'+fname],_=screencolormenu.relabel_uxc(raw_uxc,filename=fname)
     return result,wanted,files
 
 

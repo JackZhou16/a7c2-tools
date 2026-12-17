@@ -199,3 +199,9 @@ def test_generate_patches_blocks_donor_overwrite_and_bad_inputs(tmp_path):
             screenpatches.generate_patches(donor, tmp_path / 'bad_s', start_index=bad_start, exiftool_path=fake_tool)
     thumb_cmd = screenpatches.exiftool_command('exiftool', 'd.jpg', 'r.jpg', 'o.jpg', thumbnail='t.jpg')
     assert thumb_cmd[-4] == '-ThumbnailImage<=t.jpg' and thumb_cmd[-3:] == ['-o', 'o.jpg', 'r.jpg']
+
+
+def test_exiftool_command_replaces_donor_dimensions_and_rotation():
+    cmd = screenpatches.exiftool_command('exiftool', 'd.jpg', 'r.jpg', 'o.jpg', size=(1920, 1080))
+    assert cmd.index('-all:all') < cmd.index('-ExifIFD:ExifImageWidth=1920')
+    assert '-ExifIFD:ExifImageHeight=1080' in cmd and '-IFD0:Orientation=Horizontal (normal)' in cmd

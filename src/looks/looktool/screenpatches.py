@@ -141,7 +141,7 @@ def resolve_exiftool(preferred=None, *, allow_download=False):
     )
 
 
-def exiftool_command(tool, donor, source_jpg, output_jpg, *, color_space='srgb', thumbnail=None):
+def exiftool_command(tool, donor, source_jpg, output_jpg, *, color_space='srgb', thumbnail=None, size=None):
     """Build exact ExifTool invocation matching Sony camera metadata transfer."""
     cs = str(color_space).strip().lower()
     if cs not in ('srgb', 'adobe_rgb'):
@@ -155,6 +155,10 @@ def exiftool_command(tool, donor, source_jpg, output_jpg, *, color_space='srgb',
         cmd.extend(['-EXIF:ColorSpace=Uncalibrated', '-InteropIndex=R03'])
     else:
         cmd.extend(['-EXIF:ColorSpace=sRGB', '-InteropIndex=R98'])
+    if size is not None:
+        # The donor's pixel dimensions and rotation describe the donor, not the patch.
+        cmd.extend([f'-ExifIFD:ExifImageWidth={size[0]}', f'-ExifIFD:ExifImageHeight={size[1]}',
+                    '-IFD0:Orientation=Horizontal (normal)'])
     if thumbnail is not None:
         # Replace the donor's IFD1 thumbnail; otherwise index and quick views
         # show the donor photo instead of the patch colour.
@@ -246,7 +250,7 @@ def generate_patches(
             Image.new('RGB', target_size, rgb).save(raw_path, format='JPEG', quality=int(quality), subsampling=0)
             thumb_path = tmp_dir / f'thumb_{i:05d}.jpg'
             Image.new('RGB', (160, 120), rgb).save(thumb_path, format='JPEG', quality=95)
-            cmd = exiftool_command(tool, donor_path, raw_path, target_path, color_space=color_space, thumbnail=thumb_path)
+            cmd = exiftool_command(tool, donor_path, raw_path, target_path, color_space=color_space, thumbnail=thumb_path, size=target_size)
             proc = runner(cmd, **run_kwargs)
             if proc.returncode:
                 raise RuntimeError(

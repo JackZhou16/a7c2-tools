@@ -24,10 +24,12 @@ from .fixedlayout import CODE_START, STATE_START
 LIVE_CODE_OFFSET = 0x2000
 LIVE_CODE_VA = CODE_START + LIVE_CODE_OFFSET  # 0x02702000
 # Inside the 4 KiB STATE_START page that fixedregion's boot copier zeroes on every
-# CP start, so the magic below can never survive from a previous boot or build.
+# CP start. Selections are stored XOR their boot default, so that zeroed page IS the
+# boot state: nothing needs a first-use initialisation that two tasks could race.
+#   +5 temperature ^ BOOT_TEMP_RAW, +6 profile ^ BOOT_PROFILE_RAW,
+#   +7 dirty (1 = new selection, 2 = refresh already repeated once)
 LIVE_STATE_VA = STATE_START + 0xF00           # 0x02880F00
 LIVE_STATE_BYTES = 0x40
-LIVE_STATE_MAGIC = 0x53434C52                 # 'SCLR'
 
 FLAG_LIVE_MAGIC = 0xB0
 # Value-byte tags in the 0x0164 payload; untagged values are Sony's own.
@@ -39,6 +41,11 @@ CP_BASE = screencolor.BASE
 CP_IPC_HOOK_FILE = 0x5CBBB4                      # 0x6d3bb4 (runs before vtable[0x40c] & VDF[0x6c8c] store)
 CP_IPC_ORIG_BL = bytes.fromhex('25f742f1')       # bl 0x1f8e3c
 CP_IPC_TARGET = 0x1F8E3C
+# Last call of the per-slot refresh tick 0xbe2866. The tick clears the refresh request
+# right after it, so a selection that arrives while a refresh runs would be lost.
+CP_TICK_HOOK_FILE = 0xADA8A0                     # 0xbe28a0 (r0 = r4 = slot)
+CP_TICK_ORIG_BL = bytes.fromhex('00f016fb')      # bl 0xbe2ed0
+CP_TICK_TARGET = 0xBE2ED0
 VPH_SLOT0_DIRTY_VA = 0x0229BD10                  # *(0x0229bc50 + 0*0xe8 + 0xc0), polled by 0xbe2866(0)
 VPH_SLOT_CH_TABLE_VA = screencolor.VPH_SLOT_CH_TABLE_VA  # slot -> VPH hw_ch table (slot 0 at +0)
 VPH_SET_RGBGAIN_VA = 0x00BE75B8                  # VPH_SetRgbGain(b, g, r, hw_ch)
@@ -46,6 +53,8 @@ VPH_SET_RGBGAIN_VA = 0x00BE75B8                  # VPH_SetRgbGain(b, g, r, hw_ch
 CP_LIVE_CONTEXT = screencolor.CONTEXT + (
     (CP_IPC_HOOK_FILE - 8, bytes.fromhex('8969884701a92246')),
     (CP_IPC_HOOK_FILE + 4, bytes.fromhex('0198052601381f28')),
+    (CP_TICK_HOOK_FILE - 8, bytes.fromhex('214675f5dff72046')),
+    (CP_TICK_HOOK_FILE + 4, bytes.fromhex('2e605df804bbf0bd')),   # str r6, [r5]; ldr fp; pop
 )
 
 # AP (appFw.so AArch64) locations
@@ -477,44 +486,22 @@ def assemble_live_cp(config=None):
             u16(0xBF00)
 
     # Place code first then aligned lookup tables so ADR.W uses forward offsets.
-    # Helper A: ensure_init() — preserves r0..r2 (clobbers r3), initializes LIVE_STATE_VA once
-    ensure_init_va = here()
-    u16(0xB507)                               # push {r0, r1, r2, lr}
-    code.extend(_lit32(0, LIVE_STATE_VA))     # r0 = LIVE_STATE_VA
-    code.extend(_lit32(1, LIVE_STATE_MAGIC))  # r1 = 'SCLR'
-    u16(0x6802)                               # ldr r2, [r0]
-    u16(0x428A)                               # cmp r2, r1
-    pos_init_done = len(code); u16(0)         # beq done
-    u16(0x6001)                               # str r1, [r0]        (magic)
-    code.extend(_lit32(1, 0x00080401))        # enabled=1, temp=4, color=8(->7), dirty=0
-    u16(0x6041)                               # str r1, [r0, #4]
-    code.extend(_lit32(1, screencolor.CFG_VA))# r1 = boot CFG_VA (28B)
-    u16(0x3008)                               # adds r0, #8
-    u16(0x2200)                               # movs r2, #0
-    init_loop = here()
-    u16(0x5800 | (2 << 6) | (1 << 3) | 3)     # ldr r3, [r1, r2]
-    u16(0x5000 | (2 << 6) | (0 << 3) | 3)     # str r3, [r0, r2]
-    u16(0x3204)                               # adds r2, #4
-    u16(0x2A1C)                               # cmp r2, #28
-    code.extend(_t16_bne(here(), init_loop))
-    init_done_va = here()
-    struct.pack_into('<H', code, pos_init_done, 0xD000 | (((init_done_va - (LIVE_CODE_VA + pos_init_done + 4)) >> 1) & 0xFF))
-    u16(0xBD07)                               # pop {r0, r1, r2, pc}
-
     # ------------------------------------------------------------------
-    # Helper B: recompute_active() — combines temp_table[temp_idx] + profile_table[15 - color_idx]
+    # Helper: compute_active(dst=r0) -> r0 = dst. Writes the 28-byte config for the current
+    # selection into the caller's own stack buffer, so no reader sees a half-written one.
     align4()
-    recompute_va = here()
+    compute_va = here()
     u16(0xB570)                               # push {r4, r5, r6, lr}
     code.extend(_lit32(4, LIVE_STATE_VA))     # r4 = LIVE_STATE_VA
-    u16(0x79A1)                               # ldrb r1, [r4, #6] (color_idx)
+    u16(0x4606)                               # mov r6, r0 (dst)
+    u16(0x79A1)                               # ldrb r1, [r4, #6] (color_idx ^ 8)
     u16(0xF001); u16(0x010F)                  # and r1, r1, #0xf
-    u16(0xF1C1); u16(0x010F)                  # rsb r1, r1, #15 (display_vol = 15 - (color_idx & 0xf))
+    u16(0xF081); u16(0x0100 | (15 ^ BOOT_PROFILE_RAW))  # eor r1, r1, #7 (display_vol = 15 - color_idx)
     u16(0x221C)                               # movs r2, #28
     u16(0x4351)                               # muls r1, r2
     pos_adr_prof = len(code); code.extend(b'\x00\x00\x00\x00')  # adr.w r0, prof_tbl
     u16(0x1841)                               # adds r1, r0, r1 (src profile)
-    u16(0xF104); u16(0x0008)                  # add.w r0, r4, #8 (dst active_cfg)
+    u16(0x4630)                               # mov r0, r6 (dst)
     u16(0x2200)                               # movs r2, #0
     copy_prof_loop = here()
     u16(0x5800 | (2 << 6) | (1 << 3) | 3)     # ldr r3, [r1, r2]
@@ -524,7 +511,8 @@ def assemble_live_cp(config=None):
     code.extend(_t16_bne(here(), copy_prof_loop))
 
     # Multiply BGR by temp_table[temp_idx] and clamp to [32, 240]
-    u16(0x7961)                               # ldrb r1, [r4, #5] (temp_idx)
+    u16(0x7961)                               # ldrb r1, [r4, #5] (temp_idx ^ 4)
+    u16(0xF081); u16(0x0100 | BOOT_TEMP_RAW)  # eor r1, r1, #4
     u16(0x2906)                               # cmp r1, #6
     u16(0xBF88)                               # it hi
     u16(0x2106)                               # movhi r1, #6
@@ -547,7 +535,7 @@ def assemble_live_cp(config=None):
     u16(0x3601)                               # adds r6, #1
     u16(0x2E03)                               # cmp r6, #3
     code.extend(_t16_bne(here(), mul_loop))
-    u16(0xBD70)                               # pop {r4, r5, r6, pc}
+    u16(0xBD70)                               # pop {r4, r5, r6, pc} (r0 = dst)
 
     # ------------------------------------------------------------------
     # Entry 1: ipc_handler(dest_id=r0, out_dev=r1, r2=r4) @ CP_IPC_HOOK_FILE (0x6d3bb4)
@@ -571,7 +559,6 @@ def assemble_live_cp(config=None):
     struct.pack_into('<H', code, pos_tagged, 0xD000 | (((tagged_va - (LIVE_CODE_VA + pos_tagged + 4)) >> 1) & 0xFF))
     u16(0x2000)                               # movs r0, #0
     u16(0x7068)                               # strb r0, [r5, #1] (tagged values never reach 0x1fa664 / VDF[0x594])
-    code.extend(_t16_bl_local(here(), ensure_init_va))   # preserves r0..r2
     code.extend(_lit32(4, LIVE_STATE_VA))
     u32w(0xF001, 0x030F)                      # and.w r3, r1, #0xf
     u16(0x2A00 | (TAG_TEMP >> 4))             # cmp r2, #0xA
@@ -579,14 +566,15 @@ def assemble_live_cp(config=None):
     u16(0x2B06)                               # cmp r3, #6
     u16(0xBF88)                               # it hi
     u16(0x2306)                               # movhi r3, #6
-    u16(0x7163)                               # strb r3, [r4, #5] (temp_idx)
-    pos_b_recomp = len(code); u16(0)          # b recompute
+    u32w(0xF083, 0x0300 | BOOT_TEMP_RAW)      # eor r3, r3, #4
+    u16(0x7163)                               # strb r3, [r4, #5] (temp_idx ^ 4)
+    pos_b_changed = len(code); u16(0)          # b changed
     color_va = here()
     struct.pack_into('<H', code, pos_is_color, 0xD100 | (((color_va - (LIVE_CODE_VA + pos_is_color + 4)) >> 1) & 0xFF))
-    u16(0x71A3)                               # strb r3, [r4, #6] (color_idx)
-    recomp_call_va = here()
-    struct.pack_into('<H', code, pos_b_recomp, 0xE000 | (((recomp_call_va - (LIVE_CODE_VA + pos_b_recomp + 4)) >> 1) & 0x7FF))
-    code.extend(_t16_bl_local(here(), recompute_va))
+    u32w(0xF083, 0x0300 | BOOT_PROFILE_RAW)   # eor r3, r3, #8
+    u16(0x71A3)                               # strb r3, [r4, #6] (color_idx ^ 8)
+    changed_va = here()
+    struct.pack_into('<H', code, pos_b_changed, 0xE000 | (((changed_va - (LIVE_CODE_VA + pos_b_changed + 4)) >> 1) & 0x7FF))
     u16(0x2001)                               # movs r0, #1
     u16(0x71E0)                               # strb r0, [r4, #7] (dirty = 1)
     code.extend(_lit32(1, VPH_SLOT0_DIRTY_VA))# r1 = 0x0229BD10 (polled by 0xbe2866(0) on VPH tick)
@@ -606,17 +594,16 @@ def assemble_live_cp(config=None):
     gain_lcd_va = here()
     struct.pack_into('<H', code, pos_gain_lcd, 0xD000 | (((gain_lcd_va - (LIVE_CODE_VA + pos_gain_lcd + 4)) >> 1) & 0xFF))
     u16(0xB537)                               # push {r0, r1, r2, r4, r5, lr}
-    code.extend(_t16_bl_local(here(), ensure_init_va))
+    u16(0xB088)                               # sub sp, #32       ([sp..sp+27] = active config)
     u16(0x2300)                               # movs r3, #0
     code.extend(_far_blx(screencolor.VPH_GET_RGB_GAIN))
-    code.extend(_lit32(4, LIVE_STATE_VA))
-    u16(0x7921)                               # ldrb r1, [r4, #4] (enabled)
-    u16(0x2900)                               # cmp r1, #0
-    pos_skip_gain = len(code); u16(0)         # beq
-    u16(0xF104); u16(0x0308)                  # add.w r3, r4, #8
+    u16(0x4668)                               # mov r0, sp
+    code.extend(_t16_bl_local(here(), compute_va))
+    u16(0x4603)                               # mov r3, r0        (config)
+    u16(0xAC08)                               # add r4, sp, #32   (saved out pointers)
     u16(0x2500)                               # movs r5, #0
     gain_loop = here()
-    u32w(0xF85D, 0x0025)                      # ldr.w r0, [sp, r5, lsl #2]
+    u32w(0xF854, 0x0025)                      # ldr.w r0, [r4, r5, lsl #2]
     u16(0x7801)                               # ldrb r1, [r0]
     u16(0x5C00 | (5 << 6) | (3 << 3) | 2)     # ldrb r2, [r3, r5]
     u16(0x4351)                               # muls r1, r2
@@ -632,11 +619,11 @@ def assemble_live_cp(config=None):
     u16(0x6809)                               # ldr r1, [r1]      (hw_ch for slot 0)
     u16(0x2903)                               # cmp r1, #3        (display not assigned)
     pos_skip_through = len(code); u16(0)      # beq skip
-    u16(0x7AE0)                               # ldrb r0, [r4, #11] (cfg flags, bit 0 = through)
+    u32w(0xF89D, 0x0003)                      # ldrb.w r0, [sp, #3] (cfg flags, bit 0 = through)
     code.extend(_far_blx(screencolor.VPH_SET_MAT2_THROUGH))
-    skip_gain_va = here()
-    struct.pack_into('<H', code, pos_skip_through, 0xD000 | (((skip_gain_va - (LIVE_CODE_VA + pos_skip_through + 4)) >> 1) & 0xFF))
-    struct.pack_into('<H', code, pos_skip_gain, 0xD000 | (((skip_gain_va - (LIVE_CODE_VA + pos_skip_gain + 4)) >> 1) & 0xFF))
+    skip_through_va = here()
+    struct.pack_into('<H', code, pos_skip_through, 0xD000 | (((skip_through_va - (LIVE_CODE_VA + pos_skip_through + 4)) >> 1) & 0xFF))
+    u16(0xB008)                               # add sp, #32
     u16(0xBD37)                               # pop {r0, r1, r2, r4, r5, pc}
 
     # ------------------------------------------------------------------
@@ -649,15 +636,14 @@ def assemble_live_cp(config=None):
     mat_lcd_va = here()
     struct.pack_into('<H', code, pos_mat_lcd, 0xD000 | (((mat_lcd_va - (LIVE_CODE_VA + pos_mat_lcd + 4)) >> 1) & 0xFF))
     u16(0xB5F3)                               # push {r0, r1, r4, r5, r6, r7, lr}
-    code.extend(_t16_bl_local(here(), ensure_init_va))
+    u16(0xB089)                               # sub sp, #36 ([sp+0..2] = b, g, r; [sp+8..35] = active config)
     code.extend(_lit32(6, LIVE_STATE_VA))
-    # Run RGB gain refresh BEFORE enabled check so toggling menu OFF restores stock gains via 0xbe75b8.
+    # A new selection also changes the gains, which this refresh path does not write itself.
     u16(0x79F3)                               # ldrb r3, [r6, #7] (dirty)
     u16(0x2B00)                               # cmp r3, #0
     pos_skip_dirty = len(code); u16(0)        # beq skip_dirty
     u16(0x2300)                               # movs r3, #0
     u16(0x71F3)                               # strb r3, [r6, #7] (dirty = 0)
-    u16(0xB081)                               # sub sp, #4        ([sp+0..2] = b, g, r)
     u16(0x4668)                               # mov r0, sp
     u16(0x1C41)                               # adds r1, r0, #1
     u16(0x1C82)                               # adds r2, r0, #2
@@ -673,14 +659,12 @@ def assemble_live_cp(config=None):
     code.extend(_far_blx(VPH_SET_RGBGAIN_VA))
     skip_setgain_va = here()
     struct.pack_into('<H', code, pos_skip_setgain, 0xD000 | (((skip_setgain_va - (LIVE_CODE_VA + pos_skip_setgain + 4)) >> 1) & 0xFF))
-    u16(0xB001)                               # add sp, #4
     skip_dirty_va = here()
     struct.pack_into('<H', code, pos_skip_dirty, 0xD000 | (((skip_dirty_va - (LIVE_CODE_VA + pos_skip_dirty + 4)) >> 1) & 0xFF))
-    u16(0x7933)                               # ldrb r3, [r6, #4] (enabled)
-    u16(0x2B00)                               # cmp r3, #0
-    pos_mat_fwd1 = len(code); u16(0)          # beq forward
-    u16(0x3608)                               # adds r6, #8 (r6 = active_cfg)
-    u16(0x9800)                               # ldr r0, [sp] (restore original mat2_ptr after optional dirty call)
+    u16(0xA802)                               # add r0, sp, #8
+    code.extend(_t16_bl_local(here(), compute_va))
+    u16(0x4606)                               # mov r6, r0 (active config)
+    u16(0x9809)                               # ldr r0, [sp, #36] (original mat2_ptr)
     # Apply Gamma49 polynomial on r4 = r0 - 0x128 (147 halfwords)
     u32w(0xF2A0, 0x1428)                      # subw r4, r0, #0x128
     u16(0x2593)                               # movs r5, #147
@@ -712,19 +696,43 @@ def assemble_live_cp(config=None):
     # Matrix2 always comes from the config (identity when unused): Sony's LCD
     # coefficients are only valid while the stage is in through mode.
     u16(0x360A)                               # adds r6, #10
-    u16(0x9800)                               # ldr r0, [sp]
+    u16(0x9809)                               # ldr r0, [sp, #36]
     u16(0x2210)                               # movs r2, #16
     mat_loop = here()
     u16(0x5A00 | (2 << 6) | (6 << 3) | 1)     # ldrh r1, [r6, r2]
     u16(0x5200 | (2 << 6) | (0 << 3) | 1)     # strh r1, [r0, r2]
     u16(0x3A02)                               # subs r2, #2
     u16(0xD500 | (((mat_loop - (here() + 4)) >> 1) & 0xFF))
-    mat_fwd_va = here()
-    struct.pack_into('<H', code, pos_mat_fwd1, 0xD000 | (((mat_fwd_va - (LIVE_CODE_VA + pos_mat_fwd1 + 4)) >> 1) & 0xFF))
+    u16(0xB009)                               # add sp, #36
     u32w(0xE8BD, 0x40F3)                      # pop.w {r0, r1, r4, r5, r6, r7, lr}
     code.extend(_far_bx(screencolor.VPH_SET_MAT2))
 
-    # Align and append lookup tables (resolved by ADR.W inside recompute_active)
+    # ------------------------------------------------------------------
+    # Entry 4: tick_tail(slot=r0=r4) replacing the tick's last `bl 0xbe2ed0`.
+    # Returns past the tick's `str r6, [r5]` when a selection arrived during this
+    # refresh, so its request survives for one more tick. Marking it 2 bounds that to
+    # one repeat even if the refresh never reaches the Matrix2 hook.
+    align4()
+    tick_entry_va = here()
+    u16(0xB508)                               # push {r3, lr}
+    code.extend(_far_blx(CP_TICK_TARGET))
+    u16(0x2C00)                               # cmp r4, #0
+    pos_tick_slot = len(code); u16(0)         # bne done
+    code.extend(_lit32(3, LIVE_STATE_VA))
+    u16(0x79D9)                               # ldrb r1, [r3, #7] (dirty)
+    u16(0x2901)                               # cmp r1, #1
+    pos_tick_clean = len(code); u16(0)        # bne done
+    u16(0x2102)                               # movs r1, #2
+    u16(0x71D9)                               # strb r1, [r3, #7]
+    u16(0x9901)                               # ldr r1, [sp, #4]
+    u16(0x3102)                               # adds r1, #2 (skip str r6, [r5])
+    u16(0x9101)                               # str r1, [sp, #4]
+    tick_done_va = here()
+    for pos in (pos_tick_slot, pos_tick_clean):
+        struct.pack_into('<H', code, pos, 0xD100 | (((tick_done_va - (LIVE_CODE_VA + pos + 4)) >> 1) & 0xFF))
+    u16(0xBD08)                               # pop {r3, pc}
+
+    # Align and append lookup tables (resolved by ADR.W inside compute_active)
     align4()
     temp_tbl_va = here()
     code.extend(temp_tbl)
@@ -732,15 +740,16 @@ def assemble_live_cp(config=None):
     prof_tbl_va = here()
     code.extend(prof_tbl)
 
-    # Patch forward ADR.W instructions inside recompute_active
+    # Patch forward ADR.W instructions inside compute_active
     code[pos_adr_prof:pos_adr_prof + 4] = _t32_adr_w(0, LIVE_CODE_VA + pos_adr_prof, prof_tbl_va)
     code[pos_adr_temp:pos_adr_temp + 4] = _t32_adr_w(5, LIVE_CODE_VA + pos_adr_temp, temp_tbl_va)
 
-    # 176-byte CP .text cave (3 x 8B veneers + NOPs + 28B boot_cfg)
+    # 176-byte CP .text cave (4 x 8B veneers + NOPs + 28B boot_cfg kept for inspection)
     cave = bytearray()
     cave.extend(_veneer(gain_entry_va))       # 0xC2F3E0 (8B)
     cave.extend(_veneer(mat2_entry_va))       # 0xC2F3E8 (8B)
     cave.extend(_veneer(ipc_entry_va))        # 0xC2F3F0 (8B)
+    cave.extend(_veneer(tick_entry_va))       # 0xC2F3F8 (8B)
     while len(cave) < screencolor.CFG_FILE - screencolor.CAVE_FILE:
         cave.extend(b'\x00\xbf')
     cave.extend(boot_cfg)
@@ -752,8 +761,8 @@ def assemble_live_cp(config=None):
         'rgbgain_handler_va': gain_entry_va,
         'mat2_gam49_handler_va': mat2_entry_va,
         'ipc_handler_va': ipc_entry_va,
-        'ensure_init_va': ensure_init_va,
-        'recompute_va': recompute_va,
+        'tick_tail_va': tick_entry_va,
+        'compute_va': compute_va,
         'temp_table_va': temp_tbl_va,
         'profile_table_va': prof_tbl_va,
         'code_bytes': len(code),
@@ -768,6 +777,7 @@ def _live_cp_hooks():
         veneer_va = screencolor.CAVE_VA if kind == 'gain' else screencolor.CAVE_VA + 8
         specs.append((file_off, orig_bl, screencolor._bl(va, veneer_va)))
     specs.append((CP_IPC_HOOK_FILE, CP_IPC_ORIG_BL, screencolor._bl(CP_BASE + CP_IPC_HOOK_FILE, screencolor.CAVE_VA + 16)))
+    specs.append((CP_TICK_HOOK_FILE, CP_TICK_ORIG_BL, screencolor._bl(CP_BASE + CP_TICK_HOOK_FILE, screencolor.CAVE_VA + 24)))
     return tuple(specs)
 
 
@@ -839,13 +849,13 @@ def inspect_cp_live(cp):
 
 def inspect_any(cp):
     """Inspect either hook layout; None when the CP carries no screen color hooks."""
-    # Both layouts enter the cave at the same gain veneer; only the live one hooks the IPC.
+    # Both layouts enter the cave at the same gain veneer; only the live one has the menu hooks.
     at, _, live = _live_cp_hooks()[-1]
     return inspect_cp_live(cp) if cp[at:at + len(live)] == live else screencolor.inspect(cp)
 
 
 def patch_cp_live(cp, config=None, enabled=True):
-    """Install or revert live veneers, boot config, and 6th IPC hook in cpapp-b.bin."""
+    """Install or revert live veneers, boot config, IPC and refresh-tick hooks in cpapp-b.bin."""
     active_cp_live(cp)
     result = bytearray(cp)
     if not enabled:

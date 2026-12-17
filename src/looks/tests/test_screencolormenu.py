@@ -51,6 +51,7 @@ def _synthetic_cp():
     for at, orig_bl, _ in screencolor.HOOK_SPECS:
         buf[at:at + len(orig_bl)] = orig_bl
     buf[screencolormenu.CP_IPC_HOOK_FILE:screencolormenu.CP_IPC_HOOK_FILE + 4] = screencolormenu.CP_IPC_ORIG_BL
+    buf[screencolormenu.CP_TICK_HOOK_FILE:screencolormenu.CP_TICK_HOOK_FILE + 4] = screencolormenu.CP_TICK_ORIG_BL
     return bytes(buf)
 
 
@@ -561,6 +562,10 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
         gain_bgr, mat2, gam = _decode_mmio()
         return {'setgain_hw': gain_bgr, 'mat2': mat2, 'gam': gam, 'through': uc.mem_read(0xF42A7343, 1)[0] >> 7}
 
+    # The boot copier's zeroed state page is the boot state; no first-use init writes it
+    read_slot_hw(0)
+    assert bytes(uc.mem_read(screencolormenu.LIVE_STATE_VA, screencolormenu.LIVE_STATE_BYTES)) == bytes(screencolormenu.LIVE_STATE_BYTES)
+
     # A) Boot defaults (before any IPC): LCD gets sRGB 2.2 + Green, EVF untouched
     lcd0 = read_slot_hw(0)
     evf0 = read_slot_hw(2)
@@ -609,6 +614,38 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     tick_boot_bk4 = run_vph_tick_slot0()
     assert tick_boot_bk4['setgain_hw'] == d1['gain_bgr_q7']
     assert tick_boot_bk4['mat2'] == screencolor.matrix_to_hw(d1['matrix2_q8']) and tick_boot_bk4['through'] == 0
+
+    # E2) A selection that arrives while the tick is still refreshing must not be lost
+    # to the tick's own trailing `request = 0`.
+    def _late_ipc(u, addr, size, _):
+        injected.append(late)
+        u.mem_write(screencolormenu.LIVE_STATE_VA + 5, bytes((late[0] ^ 4, late[1] ^ 8, late[2])))
+        u.mem_write(screencolormenu.VPH_SLOT0_DIRTY_VA, struct.pack('<I', 1))
+
+    def _request():
+        return struct.unpack('<I', uc.mem_read(screencolormenu.VPH_SLOT0_DIRTY_VA, 4))[0]
+
+    injected = []
+    late = (6, 15, 1)
+    send_cp_ipc(1, cmd_temp_a3)
+    uc.ctl_remove_cache(0x559510, 0x559514)  # already translated without the hook
+    handle = uc.hook_add(UC_HOOK_CODE, _late_ipc, begin=0x559510, end=0x559510)
+    run_vph_tick_slot0()
+    uc.hook_del(handle)
+    assert _request() == 1
+    late_tick = run_vph_tick_slot0()
+    late_cfg = screencolormenu.compute_active_config(boot_norm, 6, 15)
+    assert late_tick['setgain_hw'] == tuple(late_cfg[:3]) and late_tick['gam'] == screencolor.FACTORY_GAMMA49
+    assert _request() == 0
+    # A dirty flag the refresh cannot consume repeats the tick once, never forever
+    late = (6, 15, 2)
+    uc.ctl_remove_cache(0x559510, 0x559514)  # already translated without the hook
+    handle = uc.hook_add(UC_HOOK_CODE, _late_ipc, begin=0x559510, end=0x559510)
+    uc.mem_write(screencolormenu.VPH_SLOT0_DIRTY_VA, struct.pack('<I', 1))
+    run_vph_tick_slot0()
+    uc.hook_del(handle)
+    assert injected == [(6, 15, 1), (6, 15, 2)]
+    assert _request() == 0
 
     # F) Non-LCD EVF (dest_id 0x9059081a -> dev=2): passes through completely untouched
     before_state = bytes(uc.mem_read(screencolormenu.LIVE_STATE_VA, 36))
