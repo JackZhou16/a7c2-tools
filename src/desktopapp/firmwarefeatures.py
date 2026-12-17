@@ -171,7 +171,10 @@ def compose(current,records,args):
     in_camera_menu=bool(features['screen_color'] and features['screen_color'].get('in_camera_menu'))
     if in_camera_menu and existing_profile:
         raise ValueError('机内实时屏幕色彩菜单需基于官方 2.01 固件构建，暂不支持叠加在已有 4.x 群内固件上')
-    if features['screen_color'] and not in_camera_menu:
+    # Selected with stock values: an existing fixed adjustment is removed, not kept.
+    raw_screen=args.get('screen_color')
+    stock_color=existing_profile and isinstance(raw_screen,dict) and raw_screen.get('enabled') is not False and not features['screen_color']
+    if (features['screen_color'] and not in_camera_menu) or stock_color:
         from looktool import screencolormenu
         if screencolormenu.live_hooks_present(target['cpapp-b.bin']):
             raise ValueError('当前固件已带机内屏幕色彩菜单，不能再叠加固定调色；请从官方 2.01 固件重新构建')

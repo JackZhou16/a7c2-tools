@@ -1044,6 +1044,17 @@ def test_real_composition_keeps_the_live_engine_through_rebuilds(tmp_path, monke
 
     with pytest.raises(ValueError, match='已带机内屏幕色彩菜单'):
         compose(six, 'overlay', 6, {'temp_ab': 2})
+    stock = {'temp_ab': 0.0, 'tint_gm': 0.0, 'gamma': 'stock', 'in_camera_menu': False}
+    with pytest.raises(ValueError, match='已带机内屏幕色彩菜单'):
+        compose(six, 'stock-over-menu', 6, stock)
+
+    # A fixed adjustment stays when the option is off and is removed by stock values.
+    fixed, _, _ = compose(current, 'fixed', 6, {'temp_ab': 4, 'saturation': 2})
+    kept, _, summary = compose(fixed, 'fixed-kept', 6, None)
+    assert summary['gain_en'] and kept['cpapp-b.bin'] == fixed['cpapp-b.bin']
+    reverted, _, summary = compose(fixed, 'fixed-reverted', 6, stock)
+    plain, _, _ = compose(current, 'plain', 6, None)
+    assert summary is None and reverted['cpapp-b.bin'] == plain['cpapp-b.bin']
 
     damaged = bytearray(cp)
     damaged[at + 200] ^= 1
