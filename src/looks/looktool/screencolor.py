@@ -1,7 +1,8 @@
 """Optional C2 2.01 CP rear-LCD core color adjustment; never writes calibration BKIDs.
 
 Adjusts LCD (`slot == 0`) output only across the verified VPH_PNL hardware stages:
-- RGB Gain (Color Temp A-B / Tint G-M) at 0xf42a7328 via getter 0xbcec16 callers
+- RGB Gain (Color Temp A-B / Tint G-M) at 0xf42a7328 via getter 0xbcec16 callers;
+  the same hook controls the Matrix2 through bit (0xf42a7340 bit 31)
 - 3x3 Color Matrix #2 (Saturation / Custom Matrix) at 0xf42a7340..0xf42a7350
 - 3x49-Node 11-bit RGB Gamma LUT (Gamma curve) at 0xf42a7400 / 0x7480 / 0x7c00
 
@@ -24,13 +25,23 @@ CFG_FILE = CFG_VA - BASE
 
 VPH_GET_RGB_GAIN = 0xBCEC16
 VPH_SET_MAT2 = 0xBE6E56
+VPH_SET_MAT2_THROUGH = 0xBE74EE   # (through, hw_ch) -> 0xf42a7340 bit 31
+VPH_SLOT_CH_TABLE_VA = 0x01A7E808  # uint32_t hw_ch[slot]
 
 # Flag bits stored in cfg[3] with upper nibble 0xA0 signature
 FLAG_MAGIC = 0xA0
-FLAG_ACTIVE = 0x01
+# Bit 0 is passed unmasked to VPH_SET_MAT2_THROUGH, which uses only that bit.
+# Sony's LCD modes run with Matrix2 in "through" (bypass): their stored
+# coefficients are diag(0x1000, 0x1000, 0x100), i.e. (0, 0, 256) in the 10-bit
+# registers, which no RGB panel could display with the stage active.
+FLAG_MAT2_THROUGH = 0x01
 FLAG_MAT2 = 0x02
 FLAG_GAMMA = 0x04
 FLAG_GAIN = 0x08
+
+# Hardware row and column order of Matrix2 is G, B, R. Sony's own RGB->YCbCr
+# coefficients for the EVF (BKID 0x0066002c: 150, 29, 77 / ...) prove it.
+MAT2_HW_ORDER = (1, 2, 0)
 
 IDENTITY_Q8 = (256, 0, 0, 0, 256, 0, 0, 0, 256)
 
@@ -188,11 +199,8 @@ def fit_tone_poly(alpha=1.0, contrast=0.0):
     for c in coeffs:
         if not (-16384 <= c <= 16383):
             raise ValueError('Gamma polynomial coefficient overflows Q10 signed range')
-    # Check monotonicity on every 10-bit input, not only on the factory knots.
-    dense = eval_gamma_curve(coeffs, tuple(range(1025)))
-    if any(b < a for a, b in zip(dense, dense[1:])):
-        raise ValueError(f'Tone curve becomes non-monotonic (gamma {alpha:.3f}, contrast {contrast:+.1f})')
-    return coeffs
+    # Checked on every 10-bit input, not only on the factory knots.
+    return _checked_poly(coeffs)
 
 
 def fit_gamma_poly(alpha):
@@ -200,19 +208,16 @@ def fit_gamma_poly(alpha):
     return fit_tone_poly(alpha, 0.0)
 
 
+def _eval_tone(coeffs, v):
+    c0, c1, c2 = coeffs
+    t = 1024 - v
+    p = c0 + ((t * (c1 + ((t * c2) >> 10))) >> 10)
+    return v + ((((v * t) >> 10) * p) >> 10)
+
+
 def eval_gamma_curve(coeffs, base_curve=FACTORY_GAMMA49):
     """Evaluate exact fixed-point ARM Thumb-2 arithmetic in Python."""
-    c0, c1, c2 = coeffs
-    out = []
-    for v in base_curve:
-        if v >= 1024:
-            out.append(v)
-            continue
-        t = 1024 - v
-        p = c0 + ((t * (c1 + ((t * c2) >> 10))) >> 10)
-        vn = v + ((((v * t) >> 10) * p) >> 10)
-        out.append(max(0, min(1023, vn)))
-    return tuple(out)
+    return tuple(v if v >= 1024 else max(0, min(1023, _eval_tone(coeffs, v))) for v in base_curve)
 
 
 LUMA709 = (0.2126, 0.7152, 0.0722)
@@ -226,6 +231,10 @@ XYZ_TO_SRGB = (
 D65_MIRED = 1e6 / 6504.0
 MIRED_PER_STEP = 5.0      # one A-B step = 5 mired along the daylight locus
 DUV_PER_STEP = 0.002      # one G-M step = 0.002 Duv off the locus (M = negative Duv)
+WB_LIMIT = 10.0           # A-B and G-M range in steps
+# The VPH gains multiply gamma-encoded codes, not linear light. A linear white
+# point ratio w therefore needs the code gain w ** (1 / panel gamma).
+PANEL_GAMMA = 2.6
 
 
 def _daylight_uv(mired):
@@ -250,7 +259,7 @@ def _uv_to_linear_rgb(u, v):
 
 
 def white_point_gains(temp_ab, tint_gm):
-    """Return linear (r, g, b) gains that move D65 to the requested white.
+    """Return (r, g, b) code-value gains that move D65 to the requested white.
 
     A (positive temp_ab) lowers the correlated colour temperature by
     MIRED_PER_STEP per step; M (positive tint_gm) moves below the locus.
@@ -274,7 +283,7 @@ def white_point_gains(temp_ab, tint_gm):
     ref = _uv_to_linear_rgb(*_daylight_uv(D65_MIRED))
     ratio = [t / r for t, r in zip(target, ref)]
     top = max(ratio)
-    return tuple(c / top for c in ratio)
+    return tuple((c / top) ** (1.0 / PANEL_GAMMA) for c in ratio)
 
 
 def _q8_matrix(rows):
@@ -331,6 +340,42 @@ def _u10_to_s10(v):
     return v - 1024 if v >= 512 else v
 
 
+def matrix_to_hw(mat):
+    """Reorder a row-major RGB matrix into the G, B, R register order."""
+    return tuple(mat[3 * r + c] for r in MAT2_HW_ORDER for c in MAT2_HW_ORDER)
+
+
+def matrix_from_hw(mat):
+    """Inverse of matrix_to_hw."""
+    out = [0] * 9
+    for i, r in enumerate(MAT2_HW_ORDER):
+        for j, c in enumerate(MAT2_HW_ORDER):
+            out[3 * r + c] = mat[3 * i + j]
+    return tuple(out)
+
+
+def _checked_poly(value):
+    """Validate Q10 tone coefficients, including range and monotonicity.
+
+    The static hook stores its result without saturation, so every input below
+    the 1024 white knot must stay inside 0..1023.
+    """
+    poly = tuple(int(x) for x in value)
+    if len(poly) != 3 or any(not (-16384 <= c <= 16383) for c in poly):
+        raise ValueError('gamma_poly_q10 must be 3 signed ints in [-16384, 16383]')
+    if poly != (0, 0, 0):
+        dense = [_eval_tone(poly, v) for v in range(1024)]
+        if min(dense) < 0 or max(dense) > 1023 or any(b < a for a, b in zip(dense, dense[1:])):
+            raise ValueError('Tone curve leaves 0..1023 or becomes non-monotonic')
+    return poly
+
+
+CONFIG_KEYS = frozenset((
+    'enabled', 'normalized', 'in_camera_menu', 'temp_ab', 'tint_gm', 'saturation', 'hue',
+    'contrast', 'gamma', 'rgb_gain_q7', 'gamma_poly_q10', 'matrix2_q8', 'gain_en', 'gamma_en', 'mat2_en',
+))
+
+
 def _parse_gamma(value):
     """Return (name, relative exponent) for a preset key or a numeric exponent."""
     if value is None or value == '' or value == 'stock':
@@ -363,18 +408,22 @@ def normalize(config):
     White balance (temp_ab / tint_gm) and the optional per-channel trim
     (rgb_gain_q7, [B, G, R] with 128 = unity) multiply. Saturation and hue
     form Matrix2; gamma and contrast form the Gamma49 tone polynomial.
+    Explicit matrix2_q8 is row-major in R, G, B order.
     """
     if config is None or config is False:
         return None
     if not isinstance(config, dict):
         raise ValueError('screen_color must be a mapping or None')
+    unknown = sorted(str(key) for key in config if key not in CONFIG_KEYS)
+    if unknown:
+        raise ValueError('Unknown screen color option: ' + ', '.join(unknown))
     if config.get('enabled') is False:
         return None
     if config.get('normalized'):
         return _renormalize(config)
 
-    temp_ab = _bounded(config, 'temp_ab', -5.0, 5.0)
-    tint_gm = _bounded(config, 'tint_gm', -5.0, 5.0)
+    temp_ab = _bounded(config, 'temp_ab', -WB_LIMIT, WB_LIMIT)
+    tint_gm = _bounded(config, 'tint_gm', -WB_LIMIT, WB_LIMIT)
     saturation = _bounded(config, 'saturation', -5.0, 5.0)
     hue = _bounded(config, 'hue', -15.0, 15.0)
     contrast = _bounded(config, 'contrast', -5.0, 5.0)
@@ -388,15 +437,17 @@ def normalize(config):
     b_q7, g_q7, r_q7 = (max(32, min(240, int(round(t * w)))) for t, w in zip(trim, (wb, wg, wr)))
 
     if config.get('gamma_poly_q10') is not None:
-        poly = tuple(int(x) for x in config['gamma_poly_q10'])
-        if len(poly) != 3 or any(not (-16384 <= c <= 16383) for c in poly):
-            raise ValueError('gamma_poly_q10 must be 3 signed ints in [-16384, 16383]')
+        if contrast or config.get('gamma') not in (None, '', 'stock'):
+            raise ValueError('gamma_poly_q10 replaces gamma and contrast; do not combine them')
+        poly = _checked_poly(config['gamma_poly_q10'])
         gamma_name = 'custom_poly'
     else:
         gamma_name, alpha = _parse_gamma(config.get('gamma', 'stock'))
         poly = fit_tone_poly(alpha, contrast)
 
     if config.get('matrix2_q8') is not None:
+        if saturation or hue:
+            raise ValueError('matrix2_q8 replaces saturation and hue; do not combine them')
         mat2 = tuple(int(x) for x in config['matrix2_q8'])
         if len(mat2) != 9 or any(not (-512 <= v <= 511) for v in mat2):
             raise ValueError('matrix2_q8 must be 9 signed ints in [-512, 511]')
@@ -436,12 +487,10 @@ def _renormalize(norm):
     user trim again would apply temp_ab / tint_gm twice.
     """
     gains = tuple(int(x) for x in norm['rgb_gain_q7'])
-    poly = tuple(int(x) for x in norm['gamma_poly_q10'])
+    poly = _checked_poly(norm['gamma_poly_q10'])
     mat2 = tuple(int(x) for x in norm['matrix2_q8'])
     if len(gains) != 3 or any(not (32 <= g <= 240) for g in gains):
         raise ValueError('rgb_gain_q7 must be 3 ints [B, G, R] in [32, 240]')
-    if len(poly) != 3 or any(not (-16384 <= c <= 16383) for c in poly):
-        raise ValueError('gamma_poly_q10 must be 3 signed ints in [-16384, 16383]')
     if len(mat2) != 9 or any(not (-512 <= v <= 511) for v in mat2):
         raise ValueError('matrix2_q8 must be 9 signed ints in [-512, 511]')
     result = dict(norm, rgb_gain_q7=gains, gamma_poly_q10=poly, matrix2_q8=mat2,
@@ -458,12 +507,11 @@ def encode_config(norm):
     c0, c1, c2 = norm['gamma_poly_q10']
     flags = (
         FLAG_MAGIC
-        | FLAG_ACTIVE
-        | (FLAG_MAT2 if norm['mat2_en'] else 0)
+        | (FLAG_MAT2 if norm['mat2_en'] else FLAG_MAT2_THROUGH)
         | (FLAG_GAMMA if norm['gamma_en'] else 0)
         | (FLAG_GAIN if norm['gain_en'] else 0)
     )
-    mat2_u10 = [_s10_to_u10(v) for v in norm['matrix2_q8']]
+    mat2_u10 = [_s10_to_u10(v) for v in matrix_to_hw(norm['matrix2_q8'])]
     return struct.pack('<3BB3h9H', b_q7, g_q7, r_q7, flags, c0, c1, c2, *mat2_u10)
 
 
@@ -473,10 +521,10 @@ def decode_config(raw):
         raise ValueError('Unexpected screen color config size')
     vals = struct.unpack('<3BB3h9H', raw)
     b_q7, g_q7, r_q7, flags = vals[:4]
-    if (flags & 0xF0) != FLAG_MAGIC or not (flags & FLAG_ACTIVE):
+    if (flags & 0xF0) != FLAG_MAGIC or bool(flags & FLAG_MAT2) == bool(flags & FLAG_MAT2_THROUGH):
         raise ValueError('Invalid screen color config signature')
     poly = vals[4:7]
-    mat2 = tuple(_u10_to_s10(v) for v in vals[7:16])
+    mat2 = matrix_from_hw([_u10_to_s10(v) for v in vals[7:16]])
     return {
         'gain_bgr_q7': (b_q7, g_q7, r_q7),
         'flags': flags,
@@ -498,13 +546,13 @@ def assemble_cave(cfg_bytes):
     def here():
         return CAVE_VA + len(code)
 
-    # Helper 1: rgbgain_hook(out_b, out_g, out_r, slot) @ 0xC2F3E0 (42 bytes)
+    # Helper 1: rgbgain_hook(out_b, out_g, out_r, slot) @ 0xC2F3E0
     code.extend(_u16(0x2B00))                        # cmp r3, #0
     code.extend(_bne_w(here(), VPH_GET_RGB_GAIN))     # bne.w 0xbcec16 (EVF/other passthrough)
     code.extend(_u16(0xB537))                        # push {r0, r1, r2, r4, r5, lr}
     code.extend(_bl(here(), VPH_GET_RGB_GAIN))        # bl 0xbcec16
     code.extend(_adr_t1(4, here(), CFG_VA))           # adr r4, CFG_VA
-    code.extend(_u16(0x2500))                        # movs r5, #0
+    code.extend(_u16(0x2502))                        # movs r5, #2
     gain_loop = here()
     code.extend(_u32w(0xF85D, 0x0025))               # ldr.w r0, [sp, r5, lsl #2]
     code.extend(_u16(0x7801))                        # ldrb r1, [r0]
@@ -513,9 +561,15 @@ def assemble_cave(cfg_bytes):
     code.extend(_u16(0x3140))                        # adds r1, #64
     code.extend(_u32w(0xF3A1, 0x11C8))               # usat r1, #8, r1, asr #7
     code.extend(_u16(0x7001))                        # strb r1, [r0]
-    code.extend(_u16(0x3501))                        # adds r5, #1
-    code.extend(_u16(0x2D03))                        # cmp r5, #3
-    code.extend(_u16(0xD100 | (((gain_loop - (here() + 4)) >> 1) & 0xFF)))
+    code.extend(_u16(0x3D01))                        # subs r5, #1
+    code.extend(_u16(0xD500 | (((gain_loop - (here() + 4)) >> 1) & 0xFF)))  # bpl gain_loop
+    # Every display-mode set restores Sony's Matrix2 through bit and then reaches
+    # this hook (0xbe1f36 -> 0xbe2006), so the bit is (re)asserted here.
+    lit_pos = len(code)
+    code.extend(b'\x00\x00')                         # ldr r1, =VPH_SLOT_CH_TABLE_VA
+    code.extend(_u16(0x6809))                        # ldr r1, [r1] (hw_ch of slot 0)
+    code.extend(_u16(0x78E0))                        # ldrb r0, [r4, #3] (bit 0 = through)
+    code.extend(_bl(here(), VPH_SET_MAT2_THROUGH))   # bl 0xbe74ee
     code.extend(_u16(0xBD37))                        # pop {r0, r1, r2, r4, r5, pc}
 
     mat2_entry = here()
@@ -527,13 +581,12 @@ def assemble_cave(cfg_bytes):
     code.extend(_adr_t1(6, here(), CFG_VA))           # adr r6, CFG_VA
     code.extend(_u32w(0xF2A0, 0x1428))               # subw r4, r0, #0x128 (&gam49[0])
     code.extend(_u16(0x2593))                        # movs r5, #147 (3 * 49 halfwords)
+    code.extend(_u32w(0xF240, 0x4000))               # movw r0, #0x400
     gam_loop = here()
     code.extend(_u16(0x8821))                        # ldrh r1, [r4]
-    code.extend(_u32w(0xF240, 0x4200))               # movw r2, #0x400
-    code.extend(_u16(0x4291))                        # cmp r1, r2
+    code.extend(_u16(0x1A42))                        # subs r2, r0, r1 (t = 1024 - v)
     gam_skip_pos = len(code)
-    code.extend(b'\x00\x00')                         # bge gam_skip (preserve v >= 1024)
-    code.extend(_u16(0x1A52))                        # subs r2, r2, r1 (t = 1024 - v)
+    code.extend(b'\x00\x00')                         # ble gam_skip (preserve v >= 1024)
     code.extend(_u32w(0xF9B6, 0x3008))               # ldrsh.w r3, [r6, #8] (c2)
     code.extend(_u16(0x4353))                        # muls r3, r2
     code.extend(_u32w(0xF9B6, 0x7006))               # ldrsh.w r7, [r6, #6] (c1)
@@ -546,19 +599,15 @@ def assemble_cave(cfg_bytes):
     code.extend(_u16(0x4359))                        # muls r1, r3
     code.extend(_u16(0x8823))                        # ldrh r3, [r4]
     code.extend(_u32w(0xEB03, 0x21A1))               # add.w r1, r3, r1, asr #10
-    code.extend(_u32w(0xF381, 0x010A))               # usat r1, #10, r1
-    code.extend(_u16(0x8021))                        # strh r1, [r4]
+    code.extend(_u16(0x8021))                        # strh r1, [r4] (0..1023, see _checked_poly)
     gam_skip = here()
-    struct.pack_into('<H', code, gam_skip_pos, 0xDA00 | (((gam_skip - (CAVE_VA + gam_skip_pos + 4)) >> 1) & 0xFF))
+    struct.pack_into('<H', code, gam_skip_pos, 0xDD00 | (((gam_skip - (CAVE_VA + gam_skip_pos + 4)) >> 1) & 0xFF))
     code.extend(_u16(0x3402))                        # adds r4, #2
     code.extend(_u16(0x3D01))                        # subs r5, #1
     code.extend(_u16(0xD100 | (((gam_loop - (here() + 4)) >> 1) & 0xFF)))
 
-    # Optional Matrix2 override when bit1 (FLAG_MAT2) of [r6, #3] is set
-    code.extend(_u16(0x78F3))                        # ldrb r3, [r6, #3]
-    code.extend(_u16(0x079B))                        # lsls r3, r3, #30 (bit 1 -> N flag)
-    mat_done_pos = len(code)
-    code.extend(b'\x00\x00')                         # bpl mat_done
+    # Matrix2 always comes from the config (identity when unused): Sony's LCD
+    # coefficients are only valid while the stage is in through mode.
     code.extend(_u16(0x360A))                        # adds r6, #10
     code.extend(_u16(0x9800))                        # ldr r0, [sp]
     code.extend(_u16(0x2210))                        # movs r2, #16
@@ -567,16 +616,17 @@ def assemble_cave(cfg_bytes):
     code.extend(_u16(0x5200 | (2 << 6) | (0 << 3) | 1))  # strh r1, [r0, r2]
     code.extend(_u16(0x3A02))                            # subs r2, #2
     code.extend(_u16(0xD500 | (((mat_loop - (here() + 4)) >> 1) & 0xFF)))  # bpl mat_loop
-    mat_done = here()
-    struct.pack_into('<H', code, mat_done_pos, 0xD500 | (((mat_done - (CAVE_VA + mat_done_pos + 4)) >> 1) & 0xFF))
     code.extend(_u32w(0xE8BD, 0x40F3))               # pop.w {r0, r1, r4, r5, r6, r7, lr}
     code.extend(_b_w(here(), VPH_SET_MAT2))          # b.w 0xbe6e56
 
     code_end = len(code)
-    if CAVE_VA + code_end > CFG_VA:
-        raise ValueError(f'Screen color hook code exceeds cave budget: {code_end} > {CFG_VA - CAVE_VA}')
-    while CAVE_VA + len(code) < CFG_VA:
+    literal_va = CFG_VA - 4
+    if CAVE_VA + code_end > literal_va:
+        raise ValueError(f'Screen color hook code exceeds cave budget: {code_end} > {literal_va - CAVE_VA}')
+    while CAVE_VA + len(code) < literal_va:
         code.extend(b'\x00\xbf')  # nop
+    code.extend(struct.pack('<I', VPH_SLOT_CH_TABLE_VA))
+    code[lit_pos:lit_pos + 2] = _u16(0x4900 | ((literal_va - ((CAVE_VA + lit_pos + 4) & ~3)) >> 2))
     code.extend(cfg_bytes)
     assert len(code) == CAVE_SIZE
     return bytes(code), {

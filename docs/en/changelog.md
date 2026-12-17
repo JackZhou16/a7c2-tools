@@ -5,7 +5,11 @@
 - Add optional rear-LCD (slot 0) colour adjustment: white point (A-B 5 mired and G-M 0.002 Duv per step along the daylight locus, normalized so no channel exceeds unity), per-channel trim, saturation, hue rotation, gamma and a mid-tone contrast curve. EVF and factory calibration BKIDs stay unchanged.
 - The optional in-camera menu reuses only the Screen Reader Speed (colour temperature) and Volume (16 colour profiles) rows. Screen Reader On/Off stays clamped Off by the voice lock; profile 0 with Standard temperature is the neutral state.
 - The menu sends tagged values (`0xA_`/`0xB_`) and the CP claims only those, so other LCD panel-colour payloads pass through unchanged. Live state sits in the fixed state page zeroed at every CP start.
-- Voice unlock refuses an AP that carries the menu, and voice settings keep the stored colour temperature.
+- Voice unlock refuses an AP that carries the menu.
+- Correct the menu's settings keys: On/Off is `0x02cf0475`, Speed `0x02cf0476` and Volume `0x02cf0477`. Earlier builds of this branch wrote the colour temperature into On/Off and left Volume unset. The shared Speed notify tail also serves attribute `0x1ce3`, which no longer changes the colour profile.
+- Write Matrix2 in its G, B, R register order and leave Sony's through (bypass) mode only while saturation or hue is used. Previously the luma weights were assigned to the wrong channels and the stage stayed bypassed.
+- Apply white-point gains to gamma-encoded codes (`w^(1/2.6)`); the earlier linear gains shifted white about 2.6 times too far. A-B and G-M now accept ±10 steps.
+- Reject unknown or conflicting screen colour options, and show the resulting RGB gains in the desktop panel.
 - Add a playback test-patch JPEG generator that sets the colour-space tags and a matching thumbnail itself and keeps names within DCF numbering. Offline tests and dual-architecture emulation do not establish physical installation, menu behaviour or panel colorimetry.
 
 ## 3.20 release preparation (2026-12-11)

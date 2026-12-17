@@ -765,10 +765,10 @@ class Window(W.QMainWindow):
         for label,data in (
             ('sRGB 2.2 校准推荐（修正偏品红与 ~2.6 伽马）', dict(temp_ab=0.0,tint_gm=-1.5,saturation=0.0,gamma='srgb_22')),
             ('原厂默认（仅启用调节／机内菜单）', dict(temp_ab=0.0,tint_gm=0.0,saturation=0.0,gamma='stock')),
-            ('暖色人像（A+2 / 柔和 2.0 / 色相 -3°）', dict(temp_ab=2.0,tint_gm=-0.5,saturation=1.0,hue=-3.0,gamma='soft_20')),
-            ('清冷通透（B-2 / 饱和 +1 / 对比 +1）', dict(temp_ab=-2.0,tint_gm=0.0,saturation=1.0,contrast=1.0,gamma='srgb_22')),
+            ('暖色人像（A+4 / 柔和 2.0 / 色相 -3°）', dict(temp_ab=4.0,tint_gm=-0.5,saturation=1.0,hue=-3.0,gamma='soft_20')),
+            ('清冷通透（B-4 / 饱和 +1 / 对比 +1）', dict(temp_ab=-4.0,tint_gm=0.0,saturation=1.0,contrast=1.0,gamma='srgb_22')),
             ('户外强光（对比 +2 / 饱和 +1.5）', dict(temp_ab=0.0,tint_gm=-1.0,saturation=1.5,contrast=2.0,gamma='srgb_22')),
-            ('暗环境护眼（A+3 / 对比 -1.5）', dict(temp_ab=3.0,tint_gm=0.0,saturation=-0.5,contrast=-1.5,gamma='soft_20')),
+            ('暗环境护眼（A+8 / 对比 -1.5）', dict(temp_ab=8.0,tint_gm=0.0,saturation=-0.5,contrast=-1.5,gamma='soft_20')),
             ('自定义参数', None),
         ):
             self.screen_preset.addItem(label,data)
@@ -776,10 +776,10 @@ class Window(W.QMainWindow):
         def fine_spin(low,high,suffix,value=0.0,step=0.1):
             box=W.QDoubleSpinBox();box.setRange(low,high);box.setSingleStep(step);box.setDecimals(1)
             box.setValue(value);box.setSuffix(suffix);return box
-        self.screen_temp_ab=fine_spin(-5.0,5.0,'  （负冷 B / 正暖 A，每档 5 mired）')
-        self.screen_tint_gm=fine_spin(-5.0,5.0,'  （负绿 G / 正品 M，每档 0.002 Duv）',-1.5)
+        self.screen_temp_ab=fine_spin(-10.0,10.0,'  （负冷 B / 正暖 A，每档 5 mired）',step=0.5)
+        self.screen_tint_gm=fine_spin(-10.0,10.0,'  （负绿 G / 正品 M，每档 0.002 Duv）',-1.5,step=0.5)
         self.screen_saturation=fine_spin(-5.0,5.0,'  （每档 6%）')
-        self.screen_hue=fine_spin(-15.0,15.0,'°  （负偏暖肤色 / 正偏青）',step=0.5)
+        self.screen_hue=fine_spin(-15.0,15.0,'°  （负：肤色偏红 / 正：肤色偏黄）',step=0.5)
         self.screen_contrast=fine_spin(-5.0,5.0,'  （中间调 S 曲线，黑白点不变）')
         self.screen_gamma=W.QComboBox()
         for label,code in (('sRGB 2.2（推荐）','srgb_22'),('原厂（≈2.6）','stock'),('柔和 2.0','soft_20'),('鲜艳 2.4','vivid_24'),('深沉 2.8','dark_28')):
@@ -800,6 +800,8 @@ class Window(W.QMainWindow):
         rgb_row.addStretch()
         self.screen_rgb_custom.toggled.connect(lambda on:(self.screen_rgb_r.setEnabled(on),self.screen_rgb_g.setEnabled(on),self.screen_rgb_b.setEnabled(on)))
         sc_form.addRow(self.screen_rgb_custom,rgb_row)
+        self.screen_gain_label=W.QLabel();self.screen_gain_label.setToolTip('写入 LCD 的开机增益；1/128 为最小步进。')
+        sc_form.addRow('实际增益',self.screen_gain_label)
         patch_row=W.QHBoxLayout();patch_row.setSpacing(10)
         self.screen_patch_button=W.QPushButton('生成 30 色块校色 JPEG...')
         self.screen_patch_adobergb=W.QCheckBox('Adobe RGB（-unsafe R03）')
@@ -828,7 +830,16 @@ class Window(W.QMainWindow):
             custom=self.screen_preset.count()-1
             if self.screen_preset.currentIndex()!=custom:
                 self.screen_preset.blockSignals(True);self.screen_preset.setCurrentIndex(custom);self.screen_preset.blockSignals(False)
+        def show_screen_gain(*_):
+            from looktool import screencolor
+            args=self.firmware_screen_color_args() if self.local_screen_color.isChecked() else None
+            norm=screencolor.normalize(args)
+            b,g,r=norm['rgb_gain_q7'] if norm else (128,128,128)
+            self.screen_gain_label.setText(f'R {r/1.28:.1f}%　G {g/1.28:.1f}%　B {b/1.28:.1f}%')
         self.screen_preset.currentIndexChanged.connect(apply_screen_preset)
+        for box in (*screen_fields,self.screen_rgb_r,self.screen_rgb_g,self.screen_rgb_b):box.valueChanged.connect(show_screen_gain)
+        self.screen_rgb_custom.toggled.connect(show_screen_gain)
+        self.local_screen_color.toggled.connect(show_screen_gain);show_screen_gain()
         for box in screen_fields:box.valueChanged.connect(screen_edited)
         self.screen_gamma.currentIndexChanged.connect(screen_edited)
         self.screen_rgb_custom.toggled.connect(screen_edited)

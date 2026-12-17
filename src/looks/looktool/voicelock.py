@@ -62,8 +62,4 @@ def settings(ap,records):
         if row[:3]!=(3,key,0x10000) or row[6]!=attribute or len(records[0][key].data)!=1:
             raise ValueError('Voice-guide setting descriptor differs: '+hex(key))
         result[key]=value
-    if _lcd_color_menu(ap):
-        # 0x7d2 holds the LCD colour temperature (0..6) on these bodies.
-        current=records[0][SETTING].data
-        result[SETTING]=current if current[0]<=6 else b'\4'
     return result

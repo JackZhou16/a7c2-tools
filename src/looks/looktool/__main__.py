@@ -76,8 +76,8 @@ def main(argv=None):
     p.add_argument("cp",type=Path)
     p.add_argument("--output",type=Path,default=None,help="Write modified cpapp-b.bin here; omit to inspect only")
     p.add_argument("--disable",action="store_true",help="Restore stock bytes cleanly")
-    p.add_argument("--temp-ab",type=float,default=None)
-    p.add_argument("--tint-gm",type=float,default=None)
+    p.add_argument("--temp-ab",type=float,default=None,help="White point A-B, -10..10 (A/warm positive, 5 mired per step)")
+    p.add_argument("--tint-gm",type=float,default=None,help="White point G-M, -10..10 (M positive, 0.002 Duv per step)")
     p.add_argument("--saturation",type=float,default=None)
     p.add_argument("--hue",type=float,default=None,help="Hue rotation in degrees around Rec.709 luma, -15..15")
     p.add_argument("--contrast",type=float,default=None,help="Mid-tone S-curve, -5..5; black and white stay fixed")
@@ -164,13 +164,18 @@ def main(argv=None):
             from . import screencolor, screencolormenu
             cp_bytes = args.cp.read_bytes()
             if args.output is None:
-                info = screencolormenu.inspect_cp_live(cp_bytes) if args.in_camera_menu else screencolor.inspect(cp_bytes)
+                if args.disable or args.config_json or any(value is not None for value in (
+                        args.temp_ab, args.tint_gm, args.saturation, args.hue, args.contrast, args.rgb_trim, args.gamma)):
+                    raise ValueError("Color options need --output; without it screen-color only inspects")
+                info = screencolormenu.inspect_any(cp_bytes)
                 result = {"active": info is not None, "screen_color": info, "camera_io": False}
             else:
                 if args.disable:
                     cfg = None
                 else:
                     cfg = read_json(args.config_json) if args.config_json else {}
+                    if cfg.get("normalized"):
+                        raise ValueError("--config-json takes user options, not a normalized configuration")
                     if args.temp_ab is not None: cfg["temp_ab"] = args.temp_ab
                     if args.tint_gm is not None: cfg["tint_gm"] = args.tint_gm
                     if args.saturation is not None: cfg["saturation"] = args.saturation

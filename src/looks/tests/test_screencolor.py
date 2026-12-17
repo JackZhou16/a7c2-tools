@@ -59,7 +59,7 @@ def test_screencolor_plan_inspect_and_exact_revert():
 
     info = screencolor.inspect(patched)
     assert info is not None
-    assert info['gain_bgr_q7'] == screencolor.normalize(cfg)['rgb_gain_q7'] == (108, 128, 127)
+    assert info['gain_bgr_q7'] == screencolor.normalize(cfg)['rgb_gain_q7'] == (120, 128, 128)
     assert info['gain_en'] and info['gamma_en'] and info['mat2_en']
     assert info['cave_va'] == screencolor.CAVE_VA
 
@@ -159,6 +159,11 @@ def test_firmwarefeatures_options_and_cli_screen_color(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)['active'] is False
     assert rev_cp.read_bytes() == src_cp.read_bytes()
 
+    # A patched CP inspects without --output; options without --output are refused, not ignored.
+    assert looktool_cli.main(['screen-color', str(out_cp)]) == 0
+    assert json.loads(capsys.readouterr().out)['screen_color'] == res['screen_color']
+    assert looktool_cli.main(['screen-color', str(src_cp), '--temp-ab', '4']) == 2
+
 
 @pytest.mark.skipif(not HAS_OBJDUMP, reason='/usr/bin/objdump required')
 def test_emitted_thumb2_disassembles_cleanly():
@@ -211,13 +216,13 @@ def test_unicorn_emulation_on_real_cp_201():
         uc.mem_map(0xF42A7000, 0x00002000)  # VPH MMIO 0xf42a7000..0xf42a9000
 
         # Populate factory slot 0 (LCD) and slot 2 (EVF) defaults:
-        # gain_en=0 -> returns stock neutral (0x80, 0x80, 0x80); mat2 = identity; gam49 = FACTORY_GAMMA49
+        # gain_en=0 -> stock neutral gains; mat2 = Sony's LCD record (valid only in through mode)
         for slot in (0, 2):
             base = 0x0226A420 + slot * 0x84BA
             uc.mem_write(base + 0x82AE, b'\x01')  # hw_ch = 1 (VPH_PNL)
             struct.pack_into('<I', mem := bytearray(4), 0, 1)
             uc.mem_write(0x01A7E808 + slot * 4, bytes(mem))
-            mat_id = struct.pack('<9H', 0x100, 0, 0, 0, 0x100, 0, 0, 0, 0x100)
+            mat_id = struct.pack('<9H', *((0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x100) if slot == 0 else (150, 29, 77, 939, 128, 981, 917, 1003, 128)))
             uc.mem_write(base + 0x575E, mat_id)
             gam_bytes = struct.pack('<49H', *screencolor.FACTORY_GAMMA49)
             uc.mem_write(base + 0x61B6, gam_bytes)
@@ -236,6 +241,7 @@ def test_unicorn_emulation_on_real_cp_201():
         uc.reg_write(UC_ARM_REG_R1, out_g)
         uc.reg_write(UC_ARM_REG_R2, out_r)
         uc.reg_write(UC_ARM_REG_R3, slot)
+        uc.mem_write(0xF42A7340, struct.pack('<I', 1 << 31))  # display-mode set: Matrix2 through
         uc.reg_write(UC_ARM_REG_LR, SENTINEL | 1)
         # Execute the exact BL at 0x5594ca up to the next instruction 0x5594ce!
         uc.emu_start(0x5594CA | 1, 0x5594CE)
@@ -250,12 +256,15 @@ def test_unicorn_emulation_on_real_cp_201():
         uc.reg_write(UC_ARM_REG_LR, SENTINEL | 1)
         uc.emu_start(0xBE75B8 | 1, SENTINEL)
         mmio_7328 = struct.unpack('<I', uc.mem_read(0xF42A7328, 4))[0]
-        return (b, g, r), mmio_7328
+        return (b, g, r), mmio_7328, struct.unpack('<I', uc.mem_read(0xF42A7340, 4))[0] >> 31
 
     # Check slot=0 (LCD) -> adjusted; slot=2 (EVF) -> untouched!
-    lcd_bgr, lcd_mmio = run_rgbgain(patched_cp, 0)
-    evf_bgr, evf_mmio = run_rgbgain(patched_cp, 2)
-    stock_bgr, stock_mmio = run_rgbgain(stock_cp, 0)
+    lcd_bgr, lcd_mmio, lcd_through = run_rgbgain(patched_cp, 0)
+    evf_bgr, evf_mmio, evf_through = run_rgbgain(patched_cp, 2)
+    stock_bgr, stock_mmio, stock_through = run_rgbgain(stock_cp, 0)
+    assert (lcd_through, evf_through, stock_through) == (0, 1, 1)  # Matrix2 active only for the adjusted LCD
+    gamma_only = screencolor.plan(stock_cp, {'gamma': 'srgb_22'})
+    assert run_rgbgain(gamma_only, 0)[2] == 1  # unused matrix stays in through mode
     assert stock_bgr == (128, 128, 128) and stock_mmio == 0x00808080
     assert evf_bgr == (128, 128, 128) and evf_mmio == 0x00808080
     assert lcd_bgr == norm['rgb_gain_q7']  # exact Q7 of 128 -> 1.0 * mul
@@ -314,10 +323,10 @@ def test_unicorn_emulation_on_real_cp_201():
     lcd_mat2, lcd_gams = run_mat2_and_gam49(patched_cp, 0)
     evf_mat2, evf_gams = run_mat2_and_gam49(patched_cp, 2)
 
-    assert evf_mat2 == (256, 0, 0, 0, 256, 0, 0, 0, 256)
+    assert evf_mat2 == (150, 29, 77, 939 - 1024, 128, 981 - 1024, 917 - 1024, 1003 - 1024, 128)
     assert all(g == screencolor.FACTORY_GAMMA49 for g in evf_gams)
 
-    assert lcd_mat2 == norm['matrix2_q8']
+    assert lcd_mat2 == screencolor.matrix_to_hw(norm['matrix2_q8'])
     expected_gam = screencolor.eval_gamma_curve(norm['gamma_poly_q10'])
     assert all(g == expected_gam for g in lcd_gams)
 
@@ -389,3 +398,39 @@ def test_normalize_is_idempotent_for_composition():
         assert screencolor.normalize(once) == once
         assert screencolor.plan(_synthetic_cp(), once) == screencolor.plan(_synthetic_cp(), cfg)
     assert screencolor.normalize(dict(screencolor.normalize({'in_camera_menu': True}), in_camera_menu=False)) is None
+
+
+def test_matrix_register_order_matches_sony_ycbcr_coefficients():
+    # BT.601 RGB -> YCbCr rows sent on the G (Y), B (Cb) and R (Cr) lanes.
+    rgb_order = (128, -107, -21, 77, 150, 29, -43, -85, 128)
+    sony = (150, 29, 77, 939 - 1024, 128, 981 - 1024, 917 - 1024, 1003 - 1024, 128)
+    assert screencolor.matrix_to_hw(rgb_order) == sony
+    assert screencolor.matrix_from_hw(sony) == rgb_order
+    mat = screencolor.normalize({'saturation': 3, 'hue': -4})['matrix2_q8']
+    assert screencolor.matrix_from_hw(screencolor.matrix_to_hw(mat)) == mat
+
+
+def test_white_point_gains_apply_to_gamma_encoded_codes():
+    # 5 mired per step must be the displayed shift after the ~2.6 panel gamma.
+    r, g, b = (c ** screencolor.PANEL_GAMMA for c in screencolor.white_point_gains(4, 0))
+    ref = screencolor._uv_to_linear_rgb(*screencolor._daylight_uv(screencolor.D65_MIRED))
+    target = screencolor._uv_to_linear_rgb(*screencolor._daylight_uv(screencolor.D65_MIRED + 20))
+    assert b / r == pytest.approx((target[2] / ref[2]) / (target[0] / ref[0]))
+    assert screencolor.normalize({'temp_ab': 10})['rgb_gain_q7'][0] > 96
+
+
+def test_rejects_ignored_or_unsafe_options():
+    for cfg in ({'saturtion': 2}, {'matrix2_q8': screencolor.IDENTITY_Q8, 'saturation': 1},
+                {'gamma_poly_q10': (10, 0, 0), 'contrast': 1}, {'gamma_poly_q10': (10, 0, 0), 'gamma': 'srgb_22'},
+                {'gamma_poly_q10': (4000, 0, 0)}, {'gamma_poly_q10': (-3000, 0, 0)}, {'temp_ab': 10.5}):
+        with pytest.raises(ValueError):
+            screencolor.normalize(cfg)
+
+
+def test_hue_direction_matches_its_label():
+    def skin(hue):
+        mat = screencolor.color_matrix(0, hue)
+        return [sum(mat[3 * r + c] * (200, 150, 120)[c] for c in range(3)) / 256 for r in range(3)]
+    redder, yellower = skin(-6), skin(6)
+    assert redder[0] > 200 and redder[1] < 150 and redder[2] > 120
+    assert yellower[0] < 200 and yellower[1] > 150 and yellower[2] < 120

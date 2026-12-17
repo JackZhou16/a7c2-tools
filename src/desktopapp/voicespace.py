@@ -26,12 +26,7 @@ def run(action,args,job,*,factory=None):
         try:
             for memory in (True,False):
                 records=camera.records(camera.snapshot(memory))
-                # 0x02cf0474 (attribute 0x7d1) is Screen Reader On/Off; the voice
-                # lock clamps it to 1. With the LCD colour menu installed, 0x7d2
-                # carries the colour temperature instead of the legacy value 1.
-                onoff=records[0].get(0x02cf0474)
-                locked=records[0][voicelock.SETTING].data==b'\1' or (onoff is not None and onoff.data==b'\1')
-                if not locked or records[0][voicelock.TRIGGER].data!=b'\0':
+                if records[0][voicelock.SETTING].data!=b'\1' or records[0][voicelock.TRIGGER].data!=b'\0':
                     raise ValueError('无障碍功能尚未关闭，未开始资源操作')
             Resources(camera,owner,'voice').delete()
         except BaseException as error:

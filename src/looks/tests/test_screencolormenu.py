@@ -121,6 +121,10 @@ def test_ap_cp_live_guards_and_composition():
     assert info['live_code_va'] == screencolormenu.LIVE_CODE_VA
     assert '0x6d3bb4' in info['hooks']
     assert screencolormenu.patch_cp_live(patched_cp, enabled=False) == cp
+    assert screencolormenu.inspect_any(cp) is None
+    assert screencolormenu.inspect_any(patched_cp) == screencolormenu.inspect_cp_live(patched_cp)
+    static_cp = screencolor.plan(cp, {'temp_ab': 4, 'saturation': 2})
+    assert screencolormenu.inspect_any(static_cp) == screencolor.inspect(static_cp)
 
     # options dependency check: in_camera_menu requires fixed_looks/custom_looks
     with pytest.raises(ValueError, match='固定外观'):
@@ -167,8 +171,8 @@ def test_firmwarefeatures_compose_static_and_live_menu(tmp_path, monkeypatch):
         {
             voicelock.SETTING: _Rec(1),
             voicelock.TRIGGER: _Rec(1),
-            0x02CF0474: _Rec(1),
-            0x02CF0476: _Rec(1),
+            screencolormenu.TEMP_KEY: _Rec(1),
+            screencolormenu.PROFILE_KEY: _Rec(1),
             verticalpersist.SETTING: _Rec(1),
         },
         {},
@@ -234,11 +238,17 @@ def test_firmwarefeatures_compose_static_and_live_menu(tmp_path, monkeypatch):
     assert screencolormenu.active_ap(target_live['appFw.so'])
     assert screencolormenu.active_cp_live(target_live['cpapp-b.bin'])
     assert not voicelock.wb_presets_hidden(target_live['appFw.so'])
-    assert 0x02CF0474 not in wanted_live[0]  # Screen Reader On/Off is left Off by the voice lock
+    assert wanted_live[0][voicelock.SETTING] == b'\x01'  # 0x7d1 Screen Reader stays Off
     for at, _, clamped in screencolormenu.AP_CLAMP_WINDOWS:
         assert target_live['appFw.so'][at:at + len(clamped)] == clamped
-    assert wanted_live[0][voicelock.SETTING] == b'\x04'
-    assert wanted_live[0][0x02CF0476] == b'\x08'
+    assert wanted_live[0][0x02CF0476] == b'\x04' and wanted_live[0][0x02CF0477] == b'\x08'
+    # Keys and attributes come from Sony's own tables, not from neighbouring records.
+    for key, attribute in ((voicelock.SETTING, 0x7D1), (screencolormenu.TEMP_KEY, 0x7D2), (screencolormenu.PROFILE_KEY, 0x7D3)):
+        row = 0x4BAC870 + (attribute - 0x7D1) * 0x38
+        assert struct.unpack_from('<III', stock_ap, row) == (key, 0, attribute)
+        descriptor = 0x57BB980 + (attribute - 0x7D1) * 0x20
+        assert struct.unpack_from('<I', stock_ap, descriptor + 8)[0] == attribute
+        assert struct.unpack_from('<II', stock_ap, descriptor + 16) == (3, key)
     assert meta_live['screen_color']['in_camera_menu'] is True
     assert meta_live['screen_color']['live_code_present'] is True
     assert '/share/app/string_simplifiedchinese_func_j.uxc' in files_live
@@ -400,6 +410,8 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     cmd_prof_stock = run_ap_commit(0x1C11FE8, 0x7D3, 15)  # Volume raw=15 -> display=0 (Stock)
     assert run_ap_commit(0x1C11E00, 0x7D1, 0, expect_ipc=False) is None  # 0x7d1 Screen Reader stays unhooked
     assert run_ap_commit(0x1C120DC, 0x7D4, 1, expect_ipc=False) is None  # 0x7d4 Long Press stays unhooked
+    # The 0x7d2 tail is folded with attribute 0x1ce3 (factory value 4): never ours
+    assert run_ap_commit(0x1C11EF4, 0x1CE3, 4, expect_ipc=False) is None
     assert (cmd_temp_a3, cmd_prof_15, cmd_prof_9, cmd_temp_std, cmd_prof_stock) == (0xA1, 0xB0, 0xB6, 0xA4, 0xBF)
 
     # 2. Thumb-2 CP Unicorn: load real 2.01 cpapp-b.bin + LIVE_CODE_VA + LIVE_STATE_VA + MMIO
@@ -426,7 +438,7 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
         base = 0x0226A420 + slot * 0x84BA
         uc.mem_write(base + 0x82AE, b'\x01')
         uc.mem_write(0x01A7E808 + slot * 4, struct.pack('<I', 1))  # hw_ch = 1 (VPH_PNL -> 0xF42A7xxx)
-        uc.mem_write(base + 0x575E, struct.pack('<9H', 0x100, 0, 0, 0, 0x100, 0, 0, 0, 0x100))
+        uc.mem_write(base + 0x575E, struct.pack('<9H', *((0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x100) if slot == 0 else (0x100, 0, 0, 0, 0x100, 0, 0, 0, 0x100))))
         gam_bytes = struct.pack('<49H', *screencolor.FACTORY_GAMMA49)
         uc.mem_write(base + 0x61B6, gam_bytes)
         uc.mem_write(base + 0x6226, gam_bytes)
@@ -519,7 +531,7 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
 
     def read_slot_hw(slot):
         uc.mem_write(0xF42A7328, bytes(4))
-        uc.mem_write(0xF42A7340, bytes(20))
+        uc.mem_write(0xF42A7340, struct.pack('<5I', 1 << 31, 0, 0, 0, 0))  # mode set: through
         uc.mem_write(0xF42A7400, bytes(100))
         sp = 0x03008000
         out_b, out_g, out_r = 0x03009000, 0x03009004, 0x03009008
@@ -536,18 +548,18 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
         uc.mem_write(0x0229BC50 + slot * 0xE8 + 0x28, struct.pack('<I', 1))
         uc.emu_start(0x558B1C | 1, SENTINEL)
         _, mat2, gam = _decode_mmio()
-        return {'bgr': (b, g, r), 'mat2': mat2, 'gam': gam}
+        return {'bgr': (b, g, r), 'mat2': mat2, 'gam': gam, 'through': uc.mem_read(0xF42A7343, 1)[0] >> 7}
 
     def run_vph_tick_slot0():
         uc.mem_write(0xF42A7328, bytes(4))
-        uc.mem_write(0xF42A7340, bytes(20))
+        uc.mem_write(0xF42A7340, struct.pack('<5I', 1 << 31, 0, 0, 0, 0))  # mode set: through
         uc.mem_write(0xF42A7400, bytes(100))
         uc.reg_write(UC_ARM_REG_SP, 0x03008000)
         uc.reg_write(UC_ARM_REG_R0, 0)
         uc.reg_write(UC_ARM_REG_LR, SENTINEL | 1)
         uc.emu_start(0xBE2866 | 1, SENTINEL)
         gain_bgr, mat2, gam = _decode_mmio()
-        return {'setgain_hw': gain_bgr, 'mat2': mat2, 'gam': gam}
+        return {'setgain_hw': gain_bgr, 'mat2': mat2, 'gam': gam, 'through': uc.mem_read(0xF42A7343, 1)[0] >> 7}
 
     # A) Boot defaults (before any IPC): LCD gets sRGB 2.2 + Green, EVF untouched
     lcd0 = read_slot_hw(0)
@@ -568,8 +580,9 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     expected1[3] = (expected1[3] & 0x0F) | screencolor.FLAG_MAGIC
     d1 = screencolor.decode_config(bytes(expected1))
     assert tick1['setgain_hw'] == d1['gain_bgr_q7']
-    assert tick1['mat2'] == d1['matrix2_q8']
+    assert tick1['mat2'] == screencolor.matrix_to_hw(d1['matrix2_q8']) and tick1['through'] == 0
     evf1 = read_slot_hw(2)
+    assert evf1['through'] == 1  # Sony's EVF mode value is not touched
     assert evf1['bgr'] == (128, 128, 128) and evf1['mat2'] == (256, 0, 0, 0, 256, 0, 0, 0, 256)
 
     # C) AP sends Profile 15 (cmd_prof_15) -> 0xbe2866(0) updates Gamma49 to sRGB 2.2 and gain to sRGB2.2+Green+A3
@@ -582,7 +595,7 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     send_cp_ipc(1, cmd_temp_std)
     tick_off = run_vph_tick_slot0()
     assert tick_off['setgain_hw'] == (128, 128, 128)
-    assert tick_off['mat2'] == (256, 0, 0, 0, 256, 0, 0, 0, 256)
+    assert tick_off['mat2'] == (256, 0, 0, 0, 256, 0, 0, 0, 256) and tick_off['through'] == 1
     assert tick_off['gam'] == screencolor.FACTORY_GAMMA49
 
     send_cp_ipc(1, cmd_prof_15)
@@ -595,7 +608,7 @@ def test_dual_arch_unicorn_ap_to_cp_live_menu_flow():
     send_cp_ipc(1, cmd_prof_9, active_display=0)
     tick_boot_bk4 = run_vph_tick_slot0()
     assert tick_boot_bk4['setgain_hw'] == d1['gain_bgr_q7']
-    assert tick_boot_bk4['mat2'] == d1['matrix2_q8']
+    assert tick_boot_bk4['mat2'] == screencolor.matrix_to_hw(d1['matrix2_q8']) and tick_boot_bk4['through'] == 0
 
     # F) Non-LCD EVF (dest_id 0x9059081a -> dev=2): passes through completely untouched
     before_state = bytes(uc.mem_read(screencolormenu.LIVE_STATE_VA, 36))

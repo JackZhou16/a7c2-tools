@@ -2,7 +2,7 @@
 
 Repurposes the Speed (0x7d2) and Volume (0x7d3) rows of the already-disabled
 Setup -> Accessibility -> Screen Reader menu. Screen Reader itself (0x7d1,
-BK4 0x02cf0474) stays OFF: the voice lock's three setter clamps and the speech
+BK4 0x02cf0475) stays OFF: the voice lock's three setter clamps and the speech
 gate (0x17b06ec) are kept, so accessibility mode is never entered. Colour
 profile 0 ("Stock") with Standard temperature is the neutral/off state.
 
@@ -40,7 +40,7 @@ CP_IPC_HOOK_FILE = 0x5CBBB4                      # 0x6d3bb4 (runs before vtable[
 CP_IPC_ORIG_BL = bytes.fromhex('25f742f1')       # bl 0x1f8e3c
 CP_IPC_TARGET = 0x1F8E3C
 VPH_SLOT0_DIRTY_VA = 0x0229BD10                  # *(0x0229bc50 + 0*0xe8 + 0xc0), polled by 0xbe2866(0)
-VPH_SLOT_CH_TABLE_VA = 0x01A7E808                # slot -> VPH hw_ch table (slot 0 at +0)
+VPH_SLOT_CH_TABLE_VA = screencolor.VPH_SLOT_CH_TABLE_VA  # slot -> VPH hw_ch table (slot 0 at +0)
 VPH_SET_RGBGAIN_VA = 0x00BE75B8                  # VPH_SetRgbGain(b, g, r, hw_ch)
 
 CP_LIVE_CONTEXT = screencolor.CONTEXT + (
@@ -77,31 +77,33 @@ AP_CONTEXT = (
     (0x1C11FE8 + 8, bytes.fromhex('c0035fd6fd7bb9a9')),
 )
 
-# BK4 keys behind the repurposed rows (descriptors at appFw.so 0x57bb970..0x57bb9b0).
-ONOFF_KEY = 0x02CF0474     # 0x7d1 Screen Reader On/Off: voice lock keeps 1 (Off)
-TEMP_KEY = 0x02CF0475      # 0x7d2 Speed  -> Color Temp (== voicelock.SETTING)
-PROFILE_KEY = 0x02CF0476   # 0x7d3 Volume -> Color Profile
+# BK4 keys behind the rows. Descriptor records start with the value pointer and
+# attribute (0x57bb970: ptr, 0x7d1, 3, 0x02cf0475), as the key/attribute tables at
+# 0x4bac838 and the restore code at 0x2efb5bc confirm. Factory values: 1, 4, 8.
+ONOFF_KEY = voicelock.SETTING  # 0x02cf0475, 0x7d1 Screen Reader On/Off: stays 1 (Off)
+TEMP_KEY = 0x02CF0476      # 0x7d2 Speed  -> Color Temp
+PROFILE_KEY = 0x02CF0477   # 0x7d3 Volume -> Color Profile
 BOOT_TEMP_RAW = 4          # Standard
 BOOT_PROFILE_RAW = 8       # displayed 7 = boot default
 
 # 7-step Color Temp (0x7d2 speed raw 0..6; Sony factory default raw=4 -> Standard)
 TEMP_STEPS = (
-    {'raw': 0, 'id_suffix': 0x2008785, 'label_zh': '暖 +4 (A4)', 'label_en': 'Warm +4 (A4)', 'temp_ab': 4.0},
-    {'raw': 1, 'id_suffix': 0x2008784, 'label_zh': '暖 +3 (A3)', 'label_en': 'Warm +3 (A3)', 'temp_ab': 3.0},
-    {'raw': 2, 'id_suffix': 0x2008783, 'label_zh': '暖 +2 (A2)', 'label_en': 'Warm +2 (A2)', 'temp_ab': 2.0},
-    {'raw': 3, 'id_suffix': 0x2008782, 'label_zh': '暖 +1 (A1)', 'label_en': 'Warm +1 (A1)', 'temp_ab': 1.0},
+    {'raw': 0, 'id_suffix': 0x2008785, 'label_zh': '暖 +4 (A4)', 'label_en': 'Warm +4 (A4)', 'temp_ab': 8.0},
+    {'raw': 1, 'id_suffix': 0x2008784, 'label_zh': '暖 +3 (A3)', 'label_en': 'Warm +3 (A3)', 'temp_ab': 6.0},
+    {'raw': 2, 'id_suffix': 0x2008783, 'label_zh': '暖 +2 (A2)', 'label_en': 'Warm +2 (A2)', 'temp_ab': 4.0},
+    {'raw': 3, 'id_suffix': 0x2008782, 'label_zh': '暖 +1 (A1)', 'label_en': 'Warm +1 (A1)', 'temp_ab': 2.0},
     {'raw': 4, 'id_suffix': 0x2008786, 'label_zh': '标准 (0)', 'label_en': 'Standard (0)', 'temp_ab': 0.0},
-    {'raw': 5, 'id_suffix': 0x2008787, 'label_zh': '冷 -1 (B1)', 'label_en': 'Cool -1 (B1)', 'temp_ab': -1.5},
-    {'raw': 6, 'id_suffix': 0x2008788, 'label_zh': '冷 -2 (B2)', 'label_en': 'Cool -2 (B2)', 'temp_ab': -3.0},
+    {'raw': 5, 'id_suffix': 0x2008787, 'label_zh': '冷 -1 (B1)', 'label_en': 'Cool -1 (B1)', 'temp_ab': -3.0},
+    {'raw': 6, 'id_suffix': 0x2008788, 'label_zh': '冷 -2 (B2)', 'label_en': 'Cool -2 (B2)', 'temp_ab': -6.0},
 )
 
 # 16-step Color Profiles (0x7d3 volume displayed as display = 15 - (raw & 0xf); raw=8 -> 7)
 COLOR_PROFILES = (
     {'display': 0,  'name_zh': '原厂直通',       'name_en': 'Stock Neutral',       'cfg': {}},
-    {'display': 1,  'name_zh': '偏绿 G+1',       'name_en': 'Tint Green +1',       'cfg': {'tint_gm': -1.5}},
-    {'display': 2,  'name_zh': '偏绿 G+2',       'name_en': 'Tint Green +2',       'cfg': {'tint_gm': -3.0}},
-    {'display': 3,  'name_zh': '偏品 M+1',       'name_en': 'Tint Magenta +1',     'cfg': {'tint_gm': 1.5}},
-    {'display': 4,  'name_zh': '偏品 M+2',       'name_en': 'Tint Magenta +2',     'cfg': {'tint_gm': 3.0}},
+    {'display': 1,  'name_zh': '偏绿 G+1',       'name_en': 'Tint Green +1',       'cfg': {'tint_gm': -2.5}},
+    {'display': 2,  'name_zh': '偏绿 G+2',       'name_en': 'Tint Green +2',       'cfg': {'tint_gm': -5.0}},
+    {'display': 3,  'name_zh': '偏品 M+1',       'name_en': 'Tint Magenta +1',     'cfg': {'tint_gm': 2.5}},
+    {'display': 4,  'name_zh': '偏品 M+2',       'name_en': 'Tint Magenta +2',     'cfg': {'tint_gm': 5.0}},
     {'display': 5,  'name_zh': '饱和度 -2',      'name_en': 'Saturation -2',       'cfg': {'saturation': -2.5}},
     {'display': 6,  'name_zh': '饱和度 -1',      'name_en': 'Saturation -1',       'cfg': {'saturation': -1.2}},
     {'display': 7,  'name_zh': '固件默认预设',   'name_en': 'Boot Default',        'cfg': 'BOOT_DEFAULT'},
@@ -109,7 +111,7 @@ COLOR_PROFILES = (
     {'display': 9,  'name_zh': '饱和度 +2',      'name_en': 'Saturation +2',       'cfg': {'saturation': 3.0}},
     {'display': 10, 'name_zh': '对比度 -1',      'name_en': 'Contrast -1',         'cfg': {'contrast': -2.0}},
     {'display': 11, 'name_zh': '对比度 +1',      'name_en': 'Contrast +1',         'cfg': {'contrast': 2.0}},
-    {'display': 12, 'name_zh': '肤色暖调 H-4°',  'name_en': 'Hue -4 (skin warm)',  'cfg': {'hue': -4.0}},
+    {'display': 12, 'name_zh': '肤色偏红 H-4°',  'name_en': 'Hue -4 (skin redder)', 'cfg': {'hue': -4.0}},
     {'display': 13, 'name_zh': '柔和伽马 2.0',   'name_en': 'Soft Gamma 2.0',      'cfg': {'gamma': 'soft_20'}},
     {'display': 14, 'name_zh': 'sRGB 2.2 校准',  'name_en': 'sRGB 2.2 Calibrated', 'cfg': {'gamma': 'srgb_22'}},
     {'display': 15, 'name_zh': 'sRGB2.2 + 绿微调', 'name_en': 'sRGB 2.2 + Green',  'cfg': {'gamma': 'srgb_22', 'tint_gm': -1.5}},
@@ -228,7 +230,7 @@ def compute_active_config(boot_norm, temp_idx, color_idx):
 
 
 # ---------------------------------------------------------------------------
-# AArch64 AP helper encoder (0x17b071c, 140 bytes)
+# AArch64 AP helper encoder (0x17b071c)
 # ---------------------------------------------------------------------------
 
 def _a64_b(pc, target):
@@ -256,8 +258,10 @@ def assemble_ap_helper():
     """Emit the AArch64 helper placed in the dead speech body at AP_CAVE_VA.
 
     Entered by `b` from the 0x7d2/0x7d3 notify tails with x0 = notify record
-    ([x0] -> value, [x0 + 0x10] = attribute). Sends one tagged BB IPC and then
-    tail-calls the original notify(attr) exactly as the replaced `ldr; b` did.
+    ([x0] -> value, [x0 + 0x10] = attribute). Those tails are folded code: the
+    0x7d2 one also serves attribute 0x1ce3 (BK4 0x02cf0e35). Only 0x7d2 and 0x7d3
+    send one tagged BB IPC; every attribute then tail-calls the original
+    notify(attr) exactly as the replaced `ldr; b` did.
     """
     code = bytearray()
 
@@ -282,7 +286,9 @@ def assemble_ap_helper():
     emit(0x711F493F)  # cmp w9, #0x7d2
     movz_w(11, TAG_TEMP)                         # mov w11, #0xa0 (flags preserved)
     pos_beq = len(code); emit(0)                 # b.eq tagged (Speed -> Color Temp)
+    emit(0x711F4D3F)  # cmp w9, #0x7d3
     movz_w(11, TAG_PROFILE)                      # mov w11, #0xb0 (Volume -> Color Profile)
+    pos_bne = len(code); emit(0)                 # b.ne other (shared tail, not ours)
     tagged_va = here()
     emit(0x2A0B014A)  # orr w10, w10, w11
     emit(0xA9BD7BFD)  # stp x29, x30, [sp, #-0x30]!
@@ -310,7 +316,11 @@ def assemble_ap_helper():
     emit(0xB94013E0)  # ldr w0, [sp, #0x10]     ; w0 = attr
     emit(0xA8C37BFD)  # ldp x29, x30, [sp], #0x30
     code.extend(_a64_b(here(), AP_NOTIFY_FN))
+    other_va = here()
+    emit(0x2A0903E0)  # mov w0, w9
+    code.extend(_a64_b(here(), AP_NOTIFY_FN))
 
+    code[pos_bne:pos_bne + 4] = _a64_b_cond(0x1, AP_CAVE_VA + pos_bne, other_va)
     code[pos_beq:pos_beq + 4] = _a64_b_cond(0x0, AP_CAVE_VA + pos_beq, tagged_va)
 
     if len(code) > AP_CAVE_SIZE:
@@ -616,7 +626,16 @@ def assemble_live_cp(config=None):
     u16(0x3501)                               # adds r5, #1
     u16(0x2D03)                               # cmp r5, #3
     code.extend(_t16_bne(here(), gain_loop))
+    # Re-assert the Matrix2 through bit: every display-mode set restores Sony's
+    # value and then reaches this handler (0xbe1f36 -> 0xbe2006).
+    code.extend(_lit32(1, VPH_SLOT_CH_TABLE_VA))
+    u16(0x6809)                               # ldr r1, [r1]      (hw_ch for slot 0)
+    u16(0x2903)                               # cmp r1, #3        (display not assigned)
+    pos_skip_through = len(code); u16(0)      # beq skip
+    u16(0x7AE0)                               # ldrb r0, [r4, #11] (cfg flags, bit 0 = through)
+    code.extend(_far_blx(screencolor.VPH_SET_MAT2_THROUGH))
     skip_gain_va = here()
+    struct.pack_into('<H', code, pos_skip_through, 0xD000 | (((skip_gain_va - (LIVE_CODE_VA + pos_skip_through + 4)) >> 1) & 0xFF))
     struct.pack_into('<H', code, pos_skip_gain, 0xD000 | (((skip_gain_va - (LIVE_CODE_VA + pos_skip_gain + 4)) >> 1) & 0xFF))
     u16(0xBD37)                               # pop {r0, r1, r2, r4, r5, pc}
 
@@ -690,10 +709,8 @@ def assemble_live_cp(config=None):
     u16(0x3402)                               # adds r4, #2
     u16(0x3D01)                               # subs r5, #1
     code.extend(_t16_bne(here(), gam_loop))
-    # Matrix2 copy if FLAG_MAT2 (bit 1 of [r6, #3])
-    u16(0x78F3)                               # ldrb r3, [r6, #3]
-    u16(0x079B)                               # lsls r3, r3, #30
-    pos_mat_fwd2 = len(code); u16(0)          # bpl forward
+    # Matrix2 always comes from the config (identity when unused): Sony's LCD
+    # coefficients are only valid while the stage is in through mode.
     u16(0x360A)                               # adds r6, #10
     u16(0x9800)                               # ldr r0, [sp]
     u16(0x2210)                               # movs r2, #16
@@ -704,7 +721,6 @@ def assemble_live_cp(config=None):
     u16(0xD500 | (((mat_loop - (here() + 4)) >> 1) & 0xFF))
     mat_fwd_va = here()
     struct.pack_into('<H', code, pos_mat_fwd1, 0xD000 | (((mat_fwd_va - (LIVE_CODE_VA + pos_mat_fwd1 + 4)) >> 1) & 0xFF))
-    struct.pack_into('<H', code, pos_mat_fwd2, 0xD500 | (((mat_fwd_va - (LIVE_CODE_VA + pos_mat_fwd2 + 4)) >> 1) & 0xFF))
     u32w(0xE8BD, 0x40F3)                      # pop.w {r0, r1, r4, r5, r6, r7, lr}
     code.extend(_far_bx(screencolor.VPH_SET_MAT2))
 
@@ -812,13 +828,20 @@ def inspect_cp_live(cp):
         'gamma_en': bool(vals[3] & screencolor.FLAG_GAMMA),
         'mat2_en': bool(vals[3] & screencolor.FLAG_MAT2),
         'gamma_poly_q10': vals[4:7],
-        'matrix2_q8': tuple(screencolor._u10_to_s10(v) for v in vals[7:16]),
+        'matrix2_q8': screencolor.matrix_from_hw([screencolor._u10_to_s10(v) for v in vals[7:16]]),
         'live_code_va': LIVE_CODE_VA,
         'live_state_va': LIVE_STATE_VA,
         'live_code_present': live_code_present,
         'cave_va': screencolor.CAVE_VA,
         'hooks': [hex(CP_BASE + spec[0]) for spec in _live_cp_hooks()],
     }
+
+
+def inspect_any(cp):
+    """Inspect either hook layout; None when the CP carries no screen color hooks."""
+    # Both layouts enter the cave at the same gain veneer; only the live one hooks the IPC.
+    at, _, live = _live_cp_hooks()[-1]
+    return inspect_cp_live(cp) if cp[at:at + len(live)] == live else screencolor.inspect(cp)
 
 
 def patch_cp_live(cp, config=None, enabled=True):
