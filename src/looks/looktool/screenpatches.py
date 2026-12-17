@@ -8,6 +8,7 @@ camera Playback mode for colorimeter measurement.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -167,7 +168,8 @@ def exiftool_command(tool, donor, source_jpg, output_jpg, *, color_space='srgb',
     if thumbnail is not None:
         # Replace the donor's IFD1 thumbnail; otherwise index and quick views
         # show the donor photo instead of the patch colour.
-        cmd.append('-ThumbnailImage<=' + str(thumbnail))
+        cmd.extend(['--PreviewImage', '--MPF:all', '--ICC_Profile:all',
+                    '-IFD1:Orientation=Horizontal (normal)', '-ThumbnailImage<=' + str(thumbnail)])
     cmd.extend(['-o', _safe_arg(output_jpg), _safe_arg(source_jpg)])
     return cmd
 
@@ -188,8 +190,9 @@ class ForeignOutputError(FileExistsError):
     """An output name is taken by a file this tool did not generate, such as a photo."""
 
 
-def _safe_manifest_filename(name):
-    return isinstance(name, str) and bool(name) and name not in ('.', '..') and '/' not in name and '\\' not in name and Path(name).name == name
+def _dcf_number(path):
+    match = re.fullmatch(r'[A-Za-z0-9_]{4}([0-9]{4})', path.stem)
+    return int(match[1]) if match else None
 
 
 def _generated(out_dir):
@@ -208,9 +211,12 @@ def _generated(out_dir):
             if not isinstance(row, dict):
                 return None
             name = row.get('filename')
-            if not _safe_manifest_filename(name):
+            digest = row.get('sha256')
+            if (not isinstance(name, str) or not re.fullmatch(r'[A-Z0-9_]{3}0[0-9]{4}\.JPG', name)
+                    or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
+                    or name in out):
                 return None
-            out[name] = row.get('sha256')
+            out[name] = digest
         return out
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -233,16 +239,87 @@ def free_start_index(output_dir, count, *, prefix='DSC'):
     generated = _generated(out_dir) or {}
     taken, own = set(), set()
     for path in out_dir.iterdir() if out_dir.is_dir() else ():
-        match = re.fullmatch(r'[A-Za-z0-9_]{4}(\d{4})', path.stem)
-        if match:
+        number = _dcf_number(path)
+        if number is not None:
             ours = path.name.startswith(prefix) and _is_generated(path, generated)
-            (own if ours else taken).add(int(match.group(1)))
+            (own if ours else taken).add(number)
     own -= taken
     for start in [*([min(own)] if own else []), *range(1, 9999 - count + 2)]:
         wanted = range(start, start + count)
         if wanted[-1] <= 9999 and taken.isdisjoint(wanted):
             return start
     raise ValueError(f'No {count} consecutive free file numbers for prefix {prefix}')
+
+
+def _check_outputs(donor, targets, manifest_path, overwrite):
+    """Check files and DCF numbers before staging and again before publication."""
+    out_dir = manifest_path.parent
+    generated = _generated(out_dir)
+    existing = {p for p in [*targets, manifest_path] if p.is_symlink() or p.exists()}
+    if any(p.exists() and p.samefile(donor) for p in existing):
+        raise ValueError('Output path would overwrite donor JPEG; pick a different output directory, prefix, or start_index')
+
+    numbers = {_dcf_number(p) for p in targets}
+    conflicts = {p for p in existing if p != manifest_path and not _is_generated(p, generated)}
+    if generated is None:
+        conflicts.add(manifest_path)
+    if out_dir.is_dir():
+        conflicts.update(p for p in out_dir.iterdir() if p not in existing and _dcf_number(p) in numbers)
+    if conflicts:
+        raise ForeignOutputError('Output already exists or the DCF file number is in use: ' + str(min(conflicts)))
+    if existing and not overwrite:
+        raise FileExistsError('Output already exists (pass overwrite=True to replace): ' + str(min(existing)))
+    return existing, generated
+
+
+def _publish_patches(staging, targets, manifest_path, manifest, donor, overwrite):
+    """Publish one set under a directory lock and roll back failed replacements."""
+    staged_manifest = staging / MANIFEST_NAME
+    staged_manifest.write_text(json.dumps(manifest, indent=2, ensure_ascii=False, allow_nan=False) + '\n',
+                               encoding='utf-8')
+    lock = manifest_path.parent / '.a7c2-screen-patches.lock'
+    try:
+        lock.mkdir()
+    except FileExistsError as exc:
+        raise ForeignOutputError('Another run is writing patches here. If none is, an interrupted run left '
+                                 'this folder behind; delete it and retry: ' + str(lock)) from exc
+    try:
+        existing, generated = _check_outputs(donor, targets, manifest_path, overwrite)
+        backups = staging / 'previous'
+        backups.mkdir()
+        for target in targets:
+            if target in existing:
+                shutil.copyfile(target, backups / target.name)
+
+        written = []
+        try:
+            for target in [*targets, manifest_path]:
+                if target not in existing:
+                    try:
+                        target.touch(exist_ok=False)
+                    except FileExistsError as exc:
+                        raise ForeignOutputError('Output already exists: ' + str(target)) from exc
+                    written.append(target)
+                (staging / target.name).replace(target)
+                if target in existing:
+                    written.append(target)
+        except BaseException:
+            for target in reversed(written):
+                backup = backups / target.name
+                if backup.exists():
+                    backup.replace(target)
+                else:
+                    target.unlink(missing_ok=True)
+            raise
+
+        # Only remove old files whose contents still match the previous manifest.
+        new_names = {p.name for p in targets}
+        for old_name in generated.keys() - new_names:
+            old_path = manifest_path.parent / old_name
+            if _is_generated(old_path, generated) and not old_path.samefile(donor):
+                old_path.unlink(missing_ok=True)
+    finally:
+        lock.rmdir()
 
 
 def generate_patches(
@@ -302,81 +379,57 @@ def generate_patches(
     out_dir = Path(output_dir)
     targets = [out_dir / f'{prefix}{start_idx + i:05d}.JPG' for i in range(len(patch_list))]
     manifest_path = out_dir / MANIFEST_NAME
-    existing = [p for p in [*targets, manifest_path] if p.exists()]
-    # samefile also sees through case-insensitive file systems, where resolve() does not.
-    if any(p.samefile(donor_path) for p in existing):
-        raise ValueError('Output path would overwrite donor JPEG; pick a different output directory, prefix, or start_index')
-    generated = _generated(out_dir)
-    foreign = [p for p in existing if (generated is None if p == manifest_path else not _is_generated(p, generated))]
-    if foreign:
-        more = f' (and {len(foreign) - 1} more)' if len(foreign) > 1 else ''
-        raise ForeignOutputError('Output already exists and is not a generated test patch; '
-                                 'use another directory, prefix or start index: ' + str(foreign[0]) + more)
-    if existing and not overwrite:
-        raise FileExistsError('Output already exists (pass overwrite=True to replace): ' + str(existing[0]))
+    _check_outputs(donor_path, targets, manifest_path, overwrite)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    records = []
     run_kwargs = {'capture_output': True, 'text': True, 'timeout': 30}
     if os.name == 'nt':
         run_kwargs['creationflags'] = 0x08000000
 
-    with tempfile.TemporaryDirectory(prefix='a7c2-screen-patches-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='.a7c2-screen-patches-', dir=out_dir.resolve()) as tmp:
         tmp_dir = Path(tmp)
-        for i, ((group, name, rgb), target_path) in enumerate(zip(patch_list, targets)):
+
+        def stage(job):
+            i, (group, name, rgb), target_path = job
             staged = tmp_dir / target_path.name
             raw_path = tmp_dir / f'raw_{i:05d}.jpg'
-            Image.new('RGB', target_size, rgb).save(raw_path, format='JPEG', quality=int(quality), subsampling=0)
+            Image.new('RGB', target_size, rgb).save(raw_path, format='JPEG', quality=quality, subsampling=0)
             thumb_path = tmp_dir / f'thumb_{i:05d}.jpg'
             Image.new('RGB', (160, 120), rgb).save(thumb_path, format='JPEG', quality=95)
             cmd = exiftool_command(tool, donor_path, raw_path, staged, color_space=color_space, thumbnail=thumb_path, size=target_size)
-            proc = runner(cmd, **run_kwargs)
+            try:
+                proc = runner(cmd, **run_kwargs)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(f'ExifTool timed out for {target_path.name}') from exc
             if proc.returncode:
                 raise RuntimeError(
                     f'ExifTool failed for {target_path.name} (exit {proc.returncode}): {proc.stdout}\n{proc.stderr}'.strip()
                 )
             if not staged.is_file():
                 raise RuntimeError(f'ExifTool did not create expected output JPEG: {target_path.name}')
-            records.append({
+            raw_path.unlink()
+            return {
                 'index': start_idx + i,
                 'filename': target_path.name,
                 'group': group,
                 'name': name,
                 'rgb': list(rgb),
                 'sha256': hashlib.sha256(staged.read_bytes()).hexdigest(),
-            })
-        # Replace earlier patches only after the whole set was generated.
-        written = []
-        try:
-            for target_path in targets:
-                written.append(target_path)
-                shutil.copyfile(tmp_dir / target_path.name, target_path)
-        except OSError:
-            for target_path in written:
-                target_path.unlink(missing_ok=True)
-            raise
+            }
 
-    manifest = {
-        'schema': SCHEMA,
-        'preset': 'custom' if patches is not None else str(preset).strip().lower(),
-        'color_space': str(color_space).strip().lower(),
-        'size': list(target_size),
-        'donor_name': donor_path.name,
-        'donor_sha256': donor_sha,
-        'count': len(records),
-        'camera_io': False,
-        'patches': records,
-    }
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False, allow_nan=False) + '\n', encoding='utf-8')
-
-    # Remove orphaned patches from an earlier run only after both the new set and
-    # the new manifest succeed, and only when their digest matches the previous manifest.
-    if generated:
-        new_names = {p.name for p in targets}
-        for old_name in generated:
-            if old_name in new_names or not _safe_manifest_filename(old_name):
-                continue
-            old_path = out_dir / old_name
-            if not old_path.is_symlink() and old_path.is_file() and not old_path.samefile(donor_path) and _is_generated(old_path, generated):
-                old_path.unlink(missing_ok=True)
+        # ExifTool start-up dominates the run time, so transfer several patches at once.
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+            records = list(pool.map(stage, zip(range(len(patch_list)), patch_list, targets)))
+        manifest = {
+            'schema': SCHEMA,
+            'preset': 'custom' if patches is not None else str(preset).strip().lower(),
+            'color_space': str(color_space).strip().lower(),
+            'size': list(target_size),
+            'donor_name': donor_path.name,
+            'donor_sha256': donor_sha,
+            'count': len(records),
+            'camera_io': False,
+            'patches': records,
+        }
+        _publish_patches(tmp_dir, targets, manifest_path, manifest, donor_path, overwrite)
     return manifest

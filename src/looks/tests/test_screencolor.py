@@ -59,7 +59,7 @@ def test_screencolor_plan_inspect_and_exact_revert():
 
     info = screencolor.inspect(patched)
     assert info is not None
-    assert info['gain_bgr_q7'] == screencolor.normalize(cfg)['rgb_gain_q7'] == (120, 128, 128)
+    assert info['gain_bgr_q7'] == screencolor.normalize(cfg)['rgb_gain_q7'] == (119, 128, 127)
     assert info['gain_en'] and info['gamma_en'] and info['mat2_en']
     assert info['cave_va'] == screencolor.CAVE_VA
 

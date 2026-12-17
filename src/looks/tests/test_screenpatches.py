@@ -210,6 +210,9 @@ def test_exiftool_command_replaces_donor_dimensions_and_rotation():
     cmd = screenpatches.exiftool_command('exiftool', 'd.jpg', 'r.jpg', 'o.jpg', size=(1920, 1080))
     assert cmd.index('-all:all') < cmd.index('-ExifIFD:ExifImageWidth=1920')
     assert '-ExifIFD:ExifImageHeight=1080' in cmd and '-IFD0:Orientation=Horizontal (normal)' in cmd
+    cmd = screenpatches.exiftool_command('exiftool', 'd.jpg', 'r.jpg', 'o.jpg', thumbnail='t.jpg')
+    assert '-IFD1:Orientation=Horizontal (normal)' in cmd
+    assert {'--PreviewImage', '--MPF:all', '--ICC_Profile:all'} <= set(cmd)
 
 
 @pytest.mark.skipif(not HAS_PIL, reason='Pillow required to generate test patches')
@@ -236,6 +239,8 @@ def test_photos_are_never_replaced_by_patches(tmp_path):
     # RAW files and other prefixes occupy their DCF number as well
     (card / 'DSC00005.ARW').write_bytes(b'raw')
     (card / '_DSC0008.JPG').write_bytes(b'adobe')
+    with pytest.raises(screenpatches.ForeignOutputError, match='already exists'):
+        screenpatches.generate_patches(donor, card, patches=red, start_index=4, overwrite=True, **options)
     start = screenpatches.free_start_index(card, 3)
     assert start == 9
     first = screenpatches.generate_patches(donor, card, patches=red, start_index=start, **options)
@@ -259,6 +264,17 @@ def test_photos_are_never_replaced_by_patches(tmp_path):
     with pytest.raises(screenpatches.ForeignOutputError):
         screenpatches.generate_patches(donor, card, patches=red, start_index=9, overwrite=True, **options)
     assert (card / 'DSC00010.JPG').read_bytes() == b'new photo'
+
+    # A new file can arrive while ExifTool is generating the batch.
+    def late_photo(cmd, **kwargs):
+        (card / '_DSC0014.ARW').write_bytes(b'late raw photo')
+        return runner(cmd, **kwargs)
+
+    before = {p.name: p.read_bytes() for p in card.iterdir()}
+    with pytest.raises(screenpatches.ForeignOutputError):
+        screenpatches.generate_patches(
+            donor, card, patches=red, start_index=14, overwrite=True, **dict(options, runner=late_photo))
+    assert {p.name: p.read_bytes() for p in card.iterdir()} == {**before, '_DSC0014.ARW': b'late raw photo'}
 
 
 @pytest.mark.skipif(not HAS_PIL, reason='Pillow required to generate test patches')
@@ -353,6 +369,13 @@ def test_patch_input_bounds_manifest_paths_symlinks_and_cleanup_order(tmp_path, 
     # Symlink matching stale SHA256 must not be treated as generated or unlinked
     sym_dir = tmp_path / 'sym_dir'
     sym_dir.mkdir()
+    dangling = sym_dir / 'DSC00001.JPG'
+    missing_photo = tmp_path / 'missing-photo.jpg'
+    dangling.symlink_to(missing_photo)
+    with pytest.raises(screenpatches.ForeignOutputError):
+        screenpatches.generate_patches(donor, sym_dir, patches=[(255, 0, 0)], overwrite=True, **opts)
+    assert dangling.is_symlink() and not missing_photo.exists()
+    dangling.unlink()
     m30 = screenpatches.generate_patches(donor, sym_dir, preset='blog30', **opts)
     stale_target = tmp_path / 'stale_real.jpg'
     stale_target.write_bytes((sym_dir / 'DSC00025.JPG').read_bytes())
@@ -361,17 +384,18 @@ def test_patch_input_bounds_manifest_paths_symlinks_and_cleanup_order(tmp_path, 
     screenpatches.generate_patches(donor, sym_dir, preset='grayscale18', overwrite=True, **opts)
     assert (sym_dir / 'DSC00025.JPG').is_symlink() and stale_target.read_bytes()
 
-    # If writing the new patches.json fails, earlier stale patches remain untouched
+    # If publishing the new manifest fails after replacing JPEGs, restore the old set.
     fail_dir = tmp_path / 'fail_manifest'
     screenpatches.generate_patches(donor, fail_dir, preset='blog30', **opts)
-    orig_write_text = Path.write_text
+    before = {p.name: p.read_bytes() for p in fail_dir.iterdir()}
+    orig_replace = Path.replace
 
-    def failing_write(self, *args, **kwargs):
-        if self == fail_dir / 'patches.json':
+    def failing_replace(self, target):
+        if target == fail_dir / 'patches.json':
             raise OSError('disk full')
-        return orig_write_text(self, *args, **kwargs)
+        return orig_replace(self, target)
 
-    monkeypatch.setattr(Path, 'write_text', failing_write)
+    monkeypatch.setattr(Path, 'replace', failing_replace)
     with pytest.raises(OSError, match='disk full'):
         screenpatches.generate_patches(donor, fail_dir, preset='grayscale18', overwrite=True, **opts)
-    assert (fail_dir / 'DSC00030.JPG').is_file()
+    assert {p.name: p.read_bytes() for p in fail_dir.iterdir()} == before

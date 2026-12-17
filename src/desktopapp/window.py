@@ -26,6 +26,32 @@ NAVIGATION = (
 )
 
 
+class ScreenPatchWorker(QtCore.QThread):
+    def __init__(self, parent, donor, output_dir, color_space, overwrite=False):
+        super().__init__(parent)
+        self.donor = donor
+        self.output_dir = output_dir
+        self.color_space = color_space
+        self.overwrite = overwrite
+        self.manifest = None
+        self.error = None
+        self.can_retry = False
+
+    def run(self):
+        from looktool import screenpatches
+        try:
+            count = len(screenpatches.resolve_patches('blog30'))
+            start_index = screenpatches.free_start_index(self.output_dir, count)
+            self.manifest = screenpatches.generate_patches(
+                self.donor, self.output_dir, color_space=self.color_space, start_index=start_index,
+                allow_download=True, overwrite=self.overwrite,
+            )
+        except Exception as exc:
+            self.error = exc
+            self.can_retry = (not self.overwrite and isinstance(exc, FileExistsError)
+                              and not isinstance(exc, screenpatches.ForeignOutputError))
+
+
 class TransportChoice(W.QWidget):
     changed=QtCore.Signal()
 
@@ -62,6 +88,7 @@ class Window(W.QMainWindow):
         self.current_job = None
         self.log_offset = 0
         self.process = None
+        self.screen_patch_worker = None
         self.demo = demo
         self.camera_operation = False
         self.setStyleSheet(STYLE)
@@ -569,6 +596,8 @@ class Window(W.QMainWindow):
         return cfg
 
     def generate_screen_patches_dialog(self):
+        if self.screen_patch_worker is not None:
+            return
         donor = W.QFileDialog.getOpenFileName(
             self, '选择一张相机直出 Sony JPEG 作为元数据模板', '', 'JPEG (*.jpg *.JPG *.jpeg *.JPEG);;All files (*)'
         )[0]
@@ -577,34 +606,39 @@ class Window(W.QMainWindow):
         out_dir = W.QFileDialog.getExistingDirectory(self, '选择测试色块保存目录（建议直接选 SD 卡 DCIM/100MSDCF）')
         if not out_dir:
             return
-        try:
-            from looktool import screenpatches
-            cs = 'adobe_rgb' if self.screen_patch_adobergb.isChecked() else 'srgb'
-            # Numbers already used by photos on the card are skipped, never offered for overwriting.
-            start = screenpatches.free_start_index(out_dir, len(screenpatches.resolve_patches('blog30')))
-            options = dict(preset='blog30', color_space=cs, start_index=start, allow_download=True)
-            try:
-                manifest = screenpatches.generate_patches(donor, out_dir, **options)
-            except screenpatches.ForeignOutputError:
-                raise
-            except FileExistsError as exc:
-                ans = W.QMessageBox.question(
-                    self,
-                    '目标目录已有同名文件',
-                    f'{exc}\n\n是否替换此前生成的测试色块和清单？照片不会被覆盖。',
-                    W.QMessageBox.Yes | W.QMessageBox.No,
-                    W.QMessageBox.No,
-                )
-                if ans != W.QMessageBox.Yes:
-                    return
-                manifest = screenpatches.generate_patches(donor, out_dir, overwrite=True, **options)
-            W.QMessageBox.information(
-                self,
-                '测试色块已生成',
-                f"已生成 {manifest['count']} 张纯色测试图（{manifest['patches'][0]['filename']} 起）到：\n{out_dir}\n\n清单文件：patches.json（色彩空间：{cs}）",
+        color_space = 'adobe_rgb' if self.screen_patch_adobergb.isChecked() else 'srgb'
+        self.start_screen_patches(donor, out_dir, color_space)
+
+    def start_screen_patches(self, donor, out_dir, color_space, *, overwrite=False):
+        worker = ScreenPatchWorker(self, donor, out_dir, color_space, overwrite)
+        self.screen_patch_worker = worker
+        self.screen_patch_button.setEnabled(False)
+        self.screen_patch_button.setText('正在生成校色 JPEG…')
+        worker.finished.connect(self.screen_patches_finished)
+        worker.start()
+
+    def screen_patches_finished(self):
+        worker = self.screen_patch_worker
+        self.screen_patch_worker = None
+        self.screen_patch_button.setText('生成 30 色块校色 JPEG...')
+        self.screen_patch_button.setEnabled(True)
+        if worker.can_retry:
+            answer = W.QMessageBox.question(
+                self, '目标目录已有同名文件', f'{worker.error}\n\n是否替换此前生成的测试色块和清单？',
+                W.QMessageBox.Yes | W.QMessageBox.No, W.QMessageBox.No,
             )
-        except Exception as exc:
-            W.QMessageBox.warning(self, '生成测试色块失败', str(exc))
+            if answer == W.QMessageBox.Yes:
+                self.start_screen_patches(worker.donor, worker.output_dir, worker.color_space, overwrite=True)
+        elif worker.error is not None:
+            W.QMessageBox.warning(self, '生成测试色块失败', str(worker.error))
+        else:
+            manifest = worker.manifest
+            W.QMessageBox.information(
+                self, '测试色块已生成',
+                f"已生成 {manifest['count']} 张纯色测试图（{manifest['patches'][0]['filename']} 起）到：\n"
+                f"{worker.output_dir}\n\n清单文件：patches.json（色彩空间：{worker.color_space}）",
+            )
+        worker.deleteLater()
 
     def firmware_sound_args(self):
         if not(self.local_sound.isChecked()and self.local_custom_sound.isChecked()):return None
@@ -694,7 +728,6 @@ class Window(W.QMainWindow):
             if not checked:self.local_ssh.setChecked(False)
             if hasattr(self,'local_screen_color_menu'):
                 self.local_screen_color_menu.setEnabled(checked)
-                if not checked:self.local_screen_color_menu.setChecked(False)
             refresh_looks()
             self.refresh_firmware_source()
         def slots_changed(checked):
@@ -762,7 +795,7 @@ class Window(W.QMainWindow):
         self.local_screen_color_menu=W.QCheckBox('启用机内实时菜单（复用“无障碍 → 屏幕阅读器”的语速／音量：色温 7 档／色彩模式 16 档）')
         self.local_screen_color_menu.setChecked(True)
         self.local_screen_color_menu.setEnabled(self.local_looks.isChecked())
-        self.local_screen_color_menu.setToolTip('需要启用“应用自定义外观”。屏幕朗读本身保持关闭；色彩模式 0 即原厂显示。仅调节后背 LCD，不影响 EVF 与原厂校准备份。')
+        self.local_screen_color_menu.setToolTip('需要启用“应用自定义外观”。屏幕朗读本身保持关闭。色彩模式 7 是下方设定的预设，1–6 与 8–14 在该预设上只改对应的一项；0 加标准色温即原厂显示。菜单选择在重启后保留。仅调节后背 LCD，不影响 EVF 与原厂校准备份。')
         sc_box.addWidget(self.local_screen_color_menu)
         sc_form=W.QFormLayout();sc_form.setContentsMargins(0,0,0,0);sc_form.setHorizontalSpacing(18);sc_form.setVerticalSpacing(8)
         sc_form.setFieldGrowthPolicy(W.QFormLayout.AllNonFixedFieldsGrow)
@@ -783,18 +816,18 @@ class Window(W.QMainWindow):
             box.setValue(value);box.setSuffix(suffix);return box
         self.screen_temp_ab=fine_spin(-10.0,10.0,'  （负冷 B / 正暖 A，每档 5 mired）',step=0.5)
         self.screen_tint_gm=fine_spin(-10.0,10.0,'  （负绿 G / 正品 M，每档 0.002 Duv）',-1.5,step=0.5)
-        self.screen_saturation=fine_spin(-5.0,5.0,'  （每档 6%）')
+        self.screen_saturation=fine_spin(-5.0,5.0,'  （每档 6%）',step=0.5)
         self.screen_hue=fine_spin(-15.0,15.0,'°  （负：肤色偏红 / 正：肤色偏黄）',step=0.5)
-        self.screen_contrast=fine_spin(-5.0,5.0,'  （中间调 S 曲线，黑白点不变）')
+        self.screen_contrast=fine_spin(-5.0,5.0,'  （中间调 S 曲线，黑白点不变）',step=0.5)
         self.screen_gamma=W.QComboBox()
         for label,code in (('sRGB 2.2（推荐）','srgb_22'),('原厂（≈2.6）','stock'),('柔和 2.0','soft_20'),('鲜艳 2.4','vivid_24'),('深沉 2.8','dark_28')):
             self.screen_gamma.addItem(label,code)
-        sc_form.addRow('开机默认色温',self.screen_temp_ab)
-        sc_form.addRow('开机默认色调',self.screen_tint_gm)
-        sc_form.addRow('开机默认饱和',self.screen_saturation)
-        sc_form.addRow('开机默认色相',self.screen_hue)
-        sc_form.addRow('开机默认对比',self.screen_contrast)
-        sc_form.addRow('开机默认伽马',self.screen_gamma)
+        sc_form.addRow('预设色温',self.screen_temp_ab)
+        sc_form.addRow('预设色调',self.screen_tint_gm)
+        sc_form.addRow('预设饱和度',self.screen_saturation)
+        sc_form.addRow('预设色相',self.screen_hue)
+        sc_form.addRow('预设对比度',self.screen_contrast)
+        sc_form.addRow('预设伽马',self.screen_gamma)
         self.screen_rgb_custom=W.QCheckBox('手动微调 R / G / B 增益（%）')
         rgb_row=W.QHBoxLayout();rgb_row.setSpacing(10)
         self.screen_rgb_r=W.QSpinBox();self.screen_rgb_g=W.QSpinBox();self.screen_rgb_b=W.QSpinBox()
@@ -805,7 +838,7 @@ class Window(W.QMainWindow):
         rgb_row.addStretch()
         self.screen_rgb_custom.toggled.connect(lambda on:(self.screen_rgb_r.setEnabled(on),self.screen_rgb_g.setEnabled(on),self.screen_rgb_b.setEnabled(on)))
         sc_form.addRow(self.screen_rgb_custom,rgb_row)
-        self.screen_gain_label=W.QLabel();self.screen_gain_label.setToolTip('写入 LCD 的开机增益；1/128 为最小步进。')
+        self.screen_gain_label=W.QLabel();self.screen_gain_label.setToolTip('写入 LCD 的预设增益；1/128 为最小步进。')
         sc_form.addRow('实际增益',self.screen_gain_label)
         patch_row=W.QHBoxLayout();patch_row.setSpacing(10)
         self.screen_patch_button=W.QPushButton('生成 30 色块校色 JPEG...')
@@ -843,12 +876,17 @@ class Window(W.QMainWindow):
             except ValueError as exc:
                 self.screen_gain_label.setText(f'参数超出范围：{exc}')
                 return
+            if args is not None and norm is None:
+                self.screen_gain_label.setText('与原厂显示相同，且未启用机内菜单：不会写入任何改动')
+                return
             b,g,r=norm['rgb_gain_q7'] if norm else (128,128,128)
             self.screen_gain_label.setText(f'R {r/1.28:.1f}%　G {g/1.28:.1f}%　B {b/1.28:.1f}%')
         self.screen_preset.currentIndexChanged.connect(apply_screen_preset)
+        apply_screen_preset(self.screen_preset.currentIndex())
         for box in (*screen_fields,self.screen_rgb_r,self.screen_rgb_g,self.screen_rgb_b):box.valueChanged.connect(show_screen_gain)
         self.screen_gamma.currentIndexChanged.connect(show_screen_gain)
         self.screen_rgb_custom.toggled.connect(show_screen_gain)
+        self.local_screen_color_menu.toggled.connect(show_screen_gain);self.local_looks.toggled.connect(show_screen_gain)
         self.local_screen_color.toggled.connect(show_screen_gain);show_screen_gain()
         for box in screen_fields:box.valueChanged.connect(screen_edited)
         self.screen_gamma.currentIndexChanged.connect(screen_edited)
@@ -1624,6 +1662,9 @@ class Window(W.QMainWindow):
     def closeEvent(self, event):
         if self.process:
             W.QMessageBox.information(self, '任务仍在运行', '请等待当前任务结束后关闭。相机写入期间不要结束程序或拔线。')
+            event.ignore()
+        elif self.screen_patch_worker is not None:
+            W.QMessageBox.information(self, '校色色块仍在生成', '请等待校色色块生成后关闭。')
             event.ignore()
         else:
             event.accept()

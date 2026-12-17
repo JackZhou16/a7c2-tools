@@ -6,9 +6,13 @@ BK4 0x02cf0475) stays OFF: the voice lock's three setter clamps and the speech
 gate (0x17b06ec) are kept, so accessibility mode is never entered. Colour
 profile 0 ("Stock") with Standard temperature is the neutral/off state.
 
-Row changes route AP -> CP BB IPC cmd 0x0164 (dev = 1 LCD) with a tagged value
-byte (0xA0 | temp, 0xB0 | profile). The CP live engine in A7_FIXED claims only
-tagged values; any other panel-colour payload passes through unchanged. State
+Row changes queue Sony's own viewfinder colour-temperature sequence; its thread then
+sends both selections as AP -> CP BB IPC cmd 0x0164 (dev = 1 LCD) with a tagged value
+byte (0xA0 | temp, 0xB0 | profile). Sony queues the same sequence at power-on. The CP turns 0x0164 into Sony's viewfinder
+colour temperature command, whose validator rejects anything but dev 2 with a
+value up to 15. The live engine in A7_FIXED therefore claims tagged LCD values
+where the CP is about to forward that command (0x1c45ca), before the validator;
+every other payload is forwarded unchanged. State
 lives in the fixed state page that the boot copier zeroes. EVF (slot = 2 /
 dev = 2) and all factory BKID calibration properties remain untouched.
 """
@@ -38,23 +42,35 @@ TAG_PROFILE = 0xB0
 
 # CP hook sites and fixed targets
 CP_BASE = screencolor.BASE
-CP_IPC_HOOK_FILE = 0x5CBBB4                      # 0x6d3bb4 (runs before vtable[0x40c] & VDF[0x6c8c] store)
-CP_IPC_ORIG_BL = bytes.fromhex('25f742f1')       # bl 0x1f8e3c
-CP_IPC_TARGET = 0x1F8E3C
-CP_IPC_EPILOGUE_OFFSET = 0x4E                    # 0x6d3bb8 + 0x4e -> 0x6d3c06 (mov r0, r6; ... pop)
+CP_IPC_HOOK_FILE = 0xBC5CA                       # 0x1c45ca, the only call that forwards message 0x0164
+CP_IPC_ORIG_BL = bytes.fromhex('0af055f8')       # bl 0x1ce678 (r0 = message; dev at +8, value at +9)
+CP_IPC_TARGET = 0x1CE678
+# 0x1c45ce + 0x12 = 0x1c45e0: Sony's own "answer 0x1164 with status r5, then free the
+# message". The AP waits for that answer without a timeout, so a claimed message needs it.
+CP_IPC_REPLY_OFFSET = 0x12
+# Earlier builds of this feature hooked the LCD panel-colour handler 0x6d3b8a instead.
+# Message 0x0164 never gets there, so their in-camera menu had no effect.
+CP_LEGACY_IPC_HOOK_FILE = 0x5CBBB4               # 0x6d3bb4
 # Last call of the per-slot refresh tick 0xbe2866. The tick clears the refresh request
 # right after it, so a selection that arrives while a refresh runs would be lost.
 CP_TICK_HOOK_FILE = 0xADA8A0                     # 0xbe28a0 (r0 = r4 = slot)
 CP_TICK_ORIG_BL = bytes.fromhex('00f016fb')      # bl 0xbe2ed0
 CP_TICK_TARGET = 0xBE2ED0
 VPH_SLOT0_DIRTY_VA = 0x0229BD10                  # *(0x0229bc50 + 0*0xe8 + 0xc0), polled by 0xbe2866(0)
+# Sony's 0xbca058(0): 1 while the rear LCD is switched on, committed by each mode change
+# (0xbc9d08). The LCD and the EVF share one colour channel, and Sony applies a panel's colour
+# commands only while this reads 1.
+VPH_SLOT0_ACTIVE_VA = 0x0226A0BC                 # *(0x0226a0b4 + 0*0xa8 + 8)
+CP_ACTIVE_FN_FILE = 0xAC2058                     # 0xbca058
 VPH_SLOT_CH_TABLE_VA = screencolor.VPH_SLOT_CH_TABLE_VA  # slot -> VPH hw_ch table (slot 0 at +0)
 VPH_SET_RGBGAIN_VA = 0x00BE75B8                  # VPH_SetRgbGain(b, g, r, hw_ch)
 
 CP_LIVE_CONTEXT = screencolor.CONTEXT + (
-    (CP_IPC_HOOK_FILE - 8, bytes.fromhex('8969884701a92246')),
-    (CP_IPC_HOOK_FILE + 4, bytes.fromhex('0198052601381f28')),
-    (CP_IPC_HOOK_FILE + 4 + CP_IPC_EPILOGUE_OFFSET, bytes.fromhex('304602b05df804bbf0bd')),
+    (CP_IPC_HOOK_FILE - 8, bytes.fromhex('d8f0b6f278e03046')),    # ...; b; mov r0, r6
+    (CP_IPC_HOOK_FILE + 4, bytes.fromhex('0546002d72d02168')),    # mov r5, r0; cmp; beq; ldr r1, [r4]
+    (CP_IPC_HOOK_FILE + 4 + CP_IPC_REPLY_OFFSET, bytes.fromhex('2268d8f80c002946d8f0ccf265e0')),
+    (CP_LEGACY_IPC_HOOK_FILE, bytes.fromhex('25f742f1')),         # must still be Sony's bl 0x1f8e3c
+    (CP_ACTIVE_FN_FILE, bytes.fromhex('4af2b401a822c0f2262100fb021080687047')),
     (CP_TICK_HOOK_FILE - 8, bytes.fromhex('214675f5dff72046')),
     (CP_TICK_HOOK_FILE + 4, bytes.fromhex('2e605df804bbf0bd')),   # str r6, [r5]; ldr fp; pop
 )
@@ -65,12 +81,18 @@ AP_SPEECH_GATE_OFF = voicelock.WINDOWS[0][2]
 AP_CAVE_VA = 0x17B071C
 AP_CAVE_SIZE = 368                        # ends at 0x17b088c (dead when speech gate OFF)
 AP_NOTIFY_FN = 0x2506FF0
-AP_BB_SEND_FN = 0x34E552C
+AP_BB_SEND_FN = 0x34E552C                 # send to the CP and wait for the answer (asserts on failure)
+AP_QUEUE_EVF_TEMP_FN = 0x24D3044          # queue sequence_set_evf_color_temp(flag*, 1, callback)
+AP_EVF_TEMP_SEND_FN = 0x34E8B80           # that sequence's own 0x0164 request (dev 2)
+AP_GET_TEMP_FN = 0x2779300                # current 0x7d2 value
+AP_GET_PROFILE_FN = 0x277933C             # current 0x7d3 value
 
 AP_HELPER_SITES = (
     (0x1C11EF4, bytes.fromhex('001040b93ed42314')),  # 0x7d2 speed (7-step Color Temp)
     (0x1C11FE8, bytes.fromhex('001040b901d42314')),  # 0x7d3 volume (16-step Color Profile)
 )
+# `bl 0x34e8b80`, its only caller, on the sequence thread.
+AP_SEQUENCE_SITE = (0x34C6140, bytes.fromhex('908a0094'))
 AP_ONOFF_SITE = (0x1C11E00, bytes.fromhex('001040b97bd42314'))  # 0x7d1 Screen Reader: never hooked
 
 # The voice lock forces every 0x7d1 setter to 1 (Off). They must stay clamped.
@@ -86,6 +108,11 @@ AP_CONTEXT = (
     (0x1C11EF4 + 8, bytes.fromhex('c0035fd6fd7bb9a9')),
     (0x1C11FE8 - 8, bytes.fromhex('420040b9220000b9')),
     (0x1C11FE8 + 8, bytes.fromhex('c0035fd6fd7bb9a9')),
+    (0x34C6140 - 12, bytes.fromhex('7cf40694e10314aae00313aa')),
+    (0x34C6140 + 4, bytes.fromhex('f35341a921058052fd7bc2a800008052')),
+    (AP_QUEUE_EVF_TEMP_FN, bytes.fromhex('fd7bbaa9fd030091f35301a9f40300aa')),
+    (AP_GET_TEMP_FN, bytes.fromhex('c0b702d0006040b9c0035fd6')),
+    (AP_GET_PROFILE_FN, bytes.fromhex('c0b702d0008840b9c0035fd6')),
 )
 
 # BK4 keys behind the rows. Descriptor records start with the value pointer and
@@ -97,41 +124,52 @@ PROFILE_KEY = 0x02CF0477   # 0x7d3 Volume -> Color Profile
 BOOT_TEMP_RAW = 4          # Standard
 BOOT_PROFILE_RAW = 8       # displayed 7 = boot default
 
-# 7-step Color Temp (0x7d2 speed raw 0..6; Sony factory default raw=4 -> Standard)
+# 7-step Color Temp (0x7d2 speed raw 0..6; Sony factory default raw=4 -> Standard).
+# Every step is 2.5 A-B units (12.5 mired) in both directions.
 TEMP_STEPS = (
-    {'raw': 0, 'id_suffix': 0x2008785, 'label_zh': '暖 +4 (A4)', 'label_en': 'Warm +4 (A4)', 'temp_ab': 8.0},
-    {'raw': 1, 'id_suffix': 0x2008784, 'label_zh': '暖 +3 (A3)', 'label_en': 'Warm +3 (A3)', 'temp_ab': 6.0},
-    {'raw': 2, 'id_suffix': 0x2008783, 'label_zh': '暖 +2 (A2)', 'label_en': 'Warm +2 (A2)', 'temp_ab': 4.0},
-    {'raw': 3, 'id_suffix': 0x2008782, 'label_zh': '暖 +1 (A1)', 'label_en': 'Warm +1 (A1)', 'temp_ab': 2.0},
+    {'raw': 0, 'id_suffix': 0x2008785, 'label_zh': '暖 +4 (A4)', 'label_en': 'Warm +4 (A4)', 'temp_ab': 10.0},
+    {'raw': 1, 'id_suffix': 0x2008784, 'label_zh': '暖 +3 (A3)', 'label_en': 'Warm +3 (A3)', 'temp_ab': 7.5},
+    {'raw': 2, 'id_suffix': 0x2008783, 'label_zh': '暖 +2 (A2)', 'label_en': 'Warm +2 (A2)', 'temp_ab': 5.0},
+    {'raw': 3, 'id_suffix': 0x2008782, 'label_zh': '暖 +1 (A1)', 'label_en': 'Warm +1 (A1)', 'temp_ab': 2.5},
     {'raw': 4, 'id_suffix': 0x2008786, 'label_zh': '标准 (0)', 'label_en': 'Standard (0)', 'temp_ab': 0.0},
-    {'raw': 5, 'id_suffix': 0x2008787, 'label_zh': '冷 -1 (B1)', 'label_en': 'Cool -1 (B1)', 'temp_ab': -3.0},
-    {'raw': 6, 'id_suffix': 0x2008788, 'label_zh': '冷 -2 (B2)', 'label_en': 'Cool -2 (B2)', 'temp_ab': -6.0},
+    {'raw': 5, 'id_suffix': 0x2008787, 'label_zh': '冷 -1 (B1)', 'label_en': 'Cool -1 (B1)', 'temp_ab': -2.5},
+    {'raw': 6, 'id_suffix': 0x2008788, 'label_zh': '冷 -2 (B2)', 'label_en': 'Cool -2 (B2)', 'temp_ab': -5.0},
 )
 
-# 16-step Color Profiles (0x7d3 volume displayed as display = 15 - (raw & 0xf); raw=8 -> 7)
+# One midtone step. Stock (about 2.6) becomes sRGB 2.2 and back, so neither step can
+# coincide with the preset as a fixed target gamma would.
+GAMMA_STEP = 2.2 / 2.6
+
+# 16-step Color Profiles (0x7d3 volume displayed as display = 15 - (raw & 0xf); raw=8 -> 7).
+# Sony's option records (0x59e0cc4, 0xb8 bytes each) name raw 0..15 with strings "15".."0".
+# Profiles 0 and 15 are absolute. 1..14 (except 7) change only what they are named after,
+# on top of the firmware preset: replacing the whole preset made "Contrast -1" darken the
+# picture and "Saturation -1" deepen blue whenever the preset carried a gamma curve.
 COLOR_PROFILES = (
-    {'display': 0,  'name_zh': '原厂直通',       'name_en': 'Stock Neutral',       'cfg': {}},
-    {'display': 1,  'name_zh': '偏绿 G+1',       'name_en': 'Tint Green +1',       'cfg': {'tint_gm': -2.5}},
-    {'display': 2,  'name_zh': '偏绿 G+2',       'name_en': 'Tint Green +2',       'cfg': {'tint_gm': -5.0}},
-    {'display': 3,  'name_zh': '偏品 M+1',       'name_en': 'Tint Magenta +1',     'cfg': {'tint_gm': 2.5}},
-    {'display': 4,  'name_zh': '偏品 M+2',       'name_en': 'Tint Magenta +2',     'cfg': {'tint_gm': 5.0}},
-    {'display': 5,  'name_zh': '饱和度 -2',      'name_en': 'Saturation -2',       'cfg': {'saturation': -2.5}},
-    {'display': 6,  'name_zh': '饱和度 -1',      'name_en': 'Saturation -1',       'cfg': {'saturation': -1.2}},
-    {'display': 7,  'name_zh': '固件默认预设',   'name_en': 'Boot Default',        'cfg': 'BOOT_DEFAULT'},
-    {'display': 8,  'name_zh': '饱和度 +1',      'name_en': 'Saturation +1',       'cfg': {'saturation': 1.5}},
-    {'display': 9,  'name_zh': '饱和度 +2',      'name_en': 'Saturation +2',       'cfg': {'saturation': 3.0}},
-    {'display': 10, 'name_zh': '对比度 -1',      'name_en': 'Contrast -1',         'cfg': {'contrast': -2.0}},
-    {'display': 11, 'name_zh': '对比度 +1',      'name_en': 'Contrast +1',         'cfg': {'contrast': 2.0}},
-    {'display': 12, 'name_zh': '肤色偏红 H-4°',  'name_en': 'Hue -4 (skin redder)', 'cfg': {'hue': -4.0}},
-    {'display': 13, 'name_zh': '柔和伽马 2.0',   'name_en': 'Soft Gamma 2.0',      'cfg': {'gamma': 'soft_20'}},
-    {'display': 14, 'name_zh': 'sRGB 2.2 校准',  'name_en': 'sRGB 2.2 Calibrated', 'cfg': {'gamma': 'srgb_22'}},
-    {'display': 15, 'name_zh': 'sRGB2.2 + 绿微调', 'name_en': 'sRGB 2.2 + Green',  'cfg': {'gamma': 'srgb_22', 'tint_gm': -1.5}},
+    {'display': 0,  'name_zh': '原厂直通',       'name_en': 'Stock Neutral',       'cfg': {}, 'absolute': True},
+    {'display': 1,  'name_zh': '偏绿 G+1',       'name_en': 'Tint Green +1',       'cfg': {'tint_gm': -1.5}},
+    {'display': 2,  'name_zh': '偏绿 G+2',       'name_en': 'Tint Green +2',       'cfg': {'tint_gm': -3.5}},
+    {'display': 3,  'name_zh': '偏品 M+1',       'name_en': 'Tint Magenta +1',     'cfg': {'tint_gm': 1.5}},
+    {'display': 4,  'name_zh': '偏品 M+2',       'name_en': 'Tint Magenta +2',     'cfg': {'tint_gm': 3.5}},
+    {'display': 5,  'name_zh': '饱和度 -2',      'name_en': 'Saturation -2',       'cfg': {'saturation': -5.0}},
+    {'display': 6,  'name_zh': '饱和度 -1',      'name_en': 'Saturation -1',       'cfg': {'saturation': -3.0}},
+    {'display': 7,  'name_zh': '固件预设',       'name_en': 'Firmware Preset',     'cfg': 'BOOT_DEFAULT'},
+    {'display': 8,  'name_zh': '饱和度 +1',      'name_en': 'Saturation +1',       'cfg': {'saturation': 3.0}},
+    {'display': 9,  'name_zh': '饱和度 +2',      'name_en': 'Saturation +2',       'cfg': {'saturation': 5.0}},
+    {'display': 10, 'name_zh': '对比度 -1',      'name_en': 'Contrast -1',         'cfg': {'contrast': -5.0}},
+    {'display': 11, 'name_zh': '对比度 +1',      'name_en': 'Contrast +1',         'cfg': {'contrast': 5.0}},
+    {'display': 12, 'name_zh': '肤色偏红 H-5°',  'name_en': 'Hue -5 (skin redder)', 'cfg': {'hue': -5.0}},
+    {'display': 13, 'name_zh': '提亮中间调',     'name_en': 'Brighter Midtones',   'cfg': {'gamma_ratio': GAMMA_STEP}},
+    {'display': 14, 'name_zh': '压暗中间调',     'name_en': 'Darker Midtones',     'cfg': {'gamma_ratio': 1.0 / GAMMA_STEP}},
+    # Gain only and unmistakable: shows at a glance that the menu reaches the panel and that
+    # red is red (blue would mean the gain register order is reversed).
+    {'display': 15, 'name_zh': '测试：明显偏红', 'name_en': 'Test: Strong Red',    'cfg': {'rgb_gain_q7': [88, 88, 128]}, 'absolute': True},
 )
 
 UXC_LABELS_ZH = {
     0x02008776: '屏幕色彩调节',
     0x02008777: '实时调节后背LCD的色温、色调、饱和度与伽马（固件内置）。',
-    0x02008778: '屏幕朗读保持关闭。用“色温”和“色彩模式”调节LCD；模式0为原厂。',
+    0x02008778: '屏幕朗读保持关闭。用“色温”和“色彩模式”调节LCD；标准色温加模式0为原厂。',
     0x02008779: '暖色温 +1 (A1)',
     0x0200877A: '暖色温 +2 (A2)',
     0x0200877B: '暖色温 +3 (A3)',
@@ -151,13 +189,13 @@ UXC_LABELS_ZH = {
     0x02008789: '色温 (A-B)',
     0x0200878A: '实时调整LCD屏幕色温：暖 (A4..A1) / 标准 / 冷 (B1..B2)。',
     0x0200878F: '色彩模式 (0-15)',
-    0x02008790: '0原厂 / 1-4色调G-M / 5-9饱和度(7开机默认) / 10-11对比度 / 12色相 / 13-15伽马',
+    0x02008790: '0原厂 / 7固件预设 / 在预设上微调：1-4色调G-M，5-9饱和度，10-11对比度，12肤色偏红，13提亮，14压暗 / 15红色测试',
 }
 
 UXC_LABELS_EN = {
     0x02008776: 'LCD Color Calibration',
     0x02008777: 'Adjust rear LCD color temperature, tint, saturation and gamma.',
-    0x02008778: 'Screen Reader stays Off. Use Color Temp and Color Profile; profile 0 is stock.',
+    0x02008778: 'Screen Reader stays Off. Standard color temp with profile 0 is stock.',
     0x02008779: 'Warm color temp +1 (A1)',
     0x0200877A: 'Warm color temp +2 (A2)',
     0x0200877B: 'Warm color temp +3 (A3)',
@@ -177,7 +215,7 @@ UXC_LABELS_EN = {
     0x02008789: 'Color Temp (A-B)',
     0x0200878A: 'Adjust rear LCD color temp: Warm A4..A1 / Standard / Cool B1..B2.',
     0x0200878F: 'Color Profile (0-15)',
-    0x02008790: '0 Stock / 1-4 Tint / 5-9 Sat (7 Boot) / 10-11 Contrast / 12 Hue / 13-15 Gamma',
+    0x02008790: '0 Stock / 7 Preset / Preset with: 1-4 Tint, 5-9 Sat, 10-11 Contrast, 12 Hue, 13 Brighter, 14 Darker / 15 Red test',
 }
 
 UXC_LABELS_BY_FILE = {
@@ -189,6 +227,9 @@ UXC_LABELS_BY_FILE = {
 # ---------------------------------------------------------------------------
 # Boot config & lookup tables (used by both live CP code and Python tests)
 # ---------------------------------------------------------------------------
+
+_NEUTRAL = {'rgb_gain_q7': (128, 128, 128), 'gamma_poly_q10': (0, 0, 0), 'matrix2_q8': screencolor.IDENTITY_Q8}
+
 
 def encode_boot_config(norm):
     """Pack a normalized screencolor dict (or None) into the 28-byte live CFG_VA block."""
@@ -206,23 +247,54 @@ def encode_boot_config(norm):
     return bytes(raw)
 
 
-def _encode_profile_entry(cfg_spec, boot_norm):
-    if cfg_spec == 'BOOT_DEFAULT':
+def _clamp_gain(value):
+    return max(32, min(240, int(round(value))))
+
+
+def _preset_with(boot, cfg):
+    """Return the firmware preset with one menu adjustment applied on top."""
+    gains, poly, matrix = (tuple(boot[key]) for key in ('rgb_gain_q7', 'gamma_poly_q10', 'matrix2_q8'))
+    tone = screencolor.tone_exponent(poly)
+    if 'tint_gm' in cfg:
+        r, g, b = screencolor.white_point_gains(0.0, cfg['tint_gm'], tone)
+        moved = [gain * step for gain, step in zip(gains, (b, g, r))]
+        scale = max(gains) / max(moved)  # the strongest channel keeps its level
+        gains = tuple(_clamp_gain(gain * scale) for gain in moved)
+    if 'contrast' in cfg:
+        poly = screencolor.add_contrast(poly, cfg['contrast'])
+    if 'gamma_ratio' in cfg:
+        poly = screencolor.change_gamma(poly, cfg['gamma_ratio'])
+        ratio = tone / screencolor.tone_exponent(poly)  # same white behind the new curve
+        gains = tuple(_clamp_gain(128.0 * (gain / 128.0) ** ratio) for gain in gains)
+    if 'saturation' in cfg or 'hue' in cfg:
+        matrix = screencolor.compose_matrix(
+            screencolor.color_matrix(cfg.get('saturation', 0.0), cfg.get('hue', 0.0)), matrix)
+    return screencolor.normalize({'normalized': True, 'in_camera_menu': True, 'rgb_gain_q7': gains,
+                                  'gamma_poly_q10': poly, 'matrix2_q8': matrix})
+
+
+def _encode_profile_entry(row, boot_norm):
+    if row['cfg'] == 'BOOT_DEFAULT':
         return encode_boot_config(boot_norm)
-    norm = screencolor.normalize(cfg_spec)
-    return encode_boot_config(norm)
+    if row.get('absolute'):
+        return encode_boot_config(screencolor.normalize(row['cfg']))
+    return encode_boot_config(_preset_with(boot_norm or _NEUTRAL, row['cfg']))
 
 
 def encode_lookup_tables(boot_norm=None):
-    """Build 7-entry Temp Q7 table (28B) + 16-entry Profile table (448B)."""
+    """Build 7-entry Temp Q7 table (28B) + 16-entry Profile table (448B).
+
+    Both follow from the preset's gains, tone polynomial and matrix alone, so
+    inspect_cp_live() can rebuild them from the installed 28-byte block.
+    """
+    tone = 1.0 if boot_norm is None else screencolor.tone_exponent(boot_norm['gamma_poly_q10'])
     temp_buf = bytearray()
     for row in TEMP_STEPS:
-        temp_norm = screencolor.normalize({'temp_ab': row['temp_ab']})
-        b, g, r = (128, 128, 128) if temp_norm is None else temp_norm['rgb_gain_q7']
-        temp_buf.extend(struct.pack('<4B', b, g, r, 0))
+        r, g, b = screencolor.white_point_gains(row['temp_ab'], 0.0, tone)
+        temp_buf.extend(struct.pack('<4B', *(_clamp_gain(128.0 * gain) for gain in (b, g, r)), 0))
     prof_buf = bytearray()
     for row in COLOR_PROFILES:
-        prof_buf.extend(_encode_profile_entry(row['cfg'], boot_norm))
+        prof_buf.extend(_encode_profile_entry(row, boot_norm))
     assert len(temp_buf) == 28 and len(prof_buf) == 16 * 28
     return bytes(temp_buf), bytes(prof_buf)
 
@@ -275,77 +347,108 @@ def _a64_cbz(rt, pc, target):
 def assemble_ap_helper():
     """Emit the AArch64 helper placed in the dead speech body at AP_CAVE_VA.
 
-    Entered by `b` from the 0x7d2/0x7d3 notify tails with x0 = notify record
-    ([x0] -> value, [x0 + 0x10] = attribute). Those tails are folded code: the
-    0x7d2 one also serves attribute 0x1ce3 (BK4 0x02cf0e35). Only 0x7d2 and 0x7d3
-    with a non-NULL value pointer send one tagged BB IPC; every attribute then
-    tail-calls the original notify(attr) exactly as the replaced `ldr; b` did.
+    Entry 1 (AP_CAVE_VA) is entered by `b` from the 0x7d2/0x7d3 notify tails with
+    x0 = notify record ([x0 + 0x10] = attribute). Those tails are folded code: the
+    0x7d2 one also serves attribute 0x1ce3 (BK4 0x02cf0e35). For 0x7d2 and 0x7d3 it
+    only queues Sony's own viewfinder colour-temperature sequence, then every
+    attribute tail-calls the original notify(attr) as the replaced `ldr; b` did.
+    It must never send by itself: boot_start_seq restores both settings on the boot
+    thread, where Sony sends nothing, and 0x34e552c asserts when the CP queue is
+    missing and waits without a limit for the answer.
+
+    Entry 2 (ap_sequence_entry_va) replaces `bl 0x34e8b80` in that sequence. It makes
+    the original call and then sends both current selections from the same thread.
+    Sony queues the sequence itself at power-on, so the saved selection is sent again
+    once the CP answers.
     """
     code = bytearray()
 
     def here():
         return AP_CAVE_VA + len(code)
 
-    def emit(word):
-        code.extend(struct.pack('<I', word))
+    def emit(*words):
+        for word in words:
+            code.extend(struct.pack('<I', word))
 
     def movz_w(rd, imm16):
         emit(0x52800000 | ((imm16 & 0xFFFF) << 5) | rd)
 
-    # Stack frame: 48 bytes
-    # [sp+0x00]: saved x29, x30
-    # [sp+0x10]: saved w9 (attr)
-    # [sp+0x14..0x1d]: 10-byte BB IPC msg <HHHHBB = (0x200d, 0x0164, 0x000a, 0x8001, dev=1, value)
-    # [sp+0x20..0x2f]: zero-filled 16-byte reply buffer
-    emit(0xB9401009)  # ldr w9, [x0, #0x10]     ; attr (0x7d2 or 0x7d3)
-    emit(0x711F493F)  # cmp w9, #0x7d2
-    movz_w(11, TAG_TEMP)                         # mov w11, #0xa0 (flags preserved)
-    pos_beq = len(code); emit(0)                 # b.eq tagged (Speed -> Color Temp)
-    emit(0x711F4D3F)  # cmp w9, #0x7d3
-    movz_w(11, TAG_PROFILE)                      # mov w11, #0xb0 (Volume -> Color Profile)
-    pos_bne = len(code); emit(0)                 # b.ne other (shared tail, not ours)
-    tagged_va = here()
-    emit(0xF940000A)  # ldr x10, [x0]           ; value pointer (only after attr match)
-    pos_cbz = len(code); emit(0)                 # cbz x10, other (NULL guard)
-    emit(0xB940014A)  # ldr w10, [x10]          ; value
-    emit(0x12000D4A)  # and w10, w10, #0xf
-    emit(0x2A0B014A)  # orr w10, w10, w11
-    emit(0xA9BD7BFD)  # stp x29, x30, [sp, #-0x30]!
-    emit(0x910003FD)  # mov x29, sp
-    emit(0xB90013E9)  # str w9, [sp, #0x10]     ; save attr
-    movz_w(11, 0x200D)
-    emit(0x79002BEB)  # strh w11, [sp, #0x14]
-    movz_w(11, 0x0164)
-    emit(0x79002FEB)  # strh w11, [sp, #0x16]
-    movz_w(11, 0x000A)
-    emit(0x790033EB)  # strh w11, [sp, #0x18]
-    movz_w(11, 0x8001)
-    emit(0x790037EB)  # strh w11, [sp, #0x1a]
-    movz_w(11, 1)     # dev = 1 (LCD)
-    emit(0x390073EB)  # strb w11, [sp, #0x1c]
-    emit(0x390077EA)  # strb w10, [sp, #0x1d]   ; tagged value byte
-    emit(0xA9027FFF)  # stp xzr, xzr, [sp, #0x20]
-    emit(0x5280E8E0)  # mov w0, #0x0747
-    emit(0x72B25080)  # movk w0, #0x9284, lsl #16
-    emit(0x910053E1)  # add x1, sp, #0x14
-    emit(0x52800142)  # mov w2, #10
-    emit(0x910083E3)  # add x3, sp, #0x20
-    emit(0x52800184)  # mov w4, #12
-    code.extend(_a64_bl(here(), AP_BB_SEND_FN))
-    emit(0xB94013E0)  # ldr w0, [sp, #0x10]     ; w0 = attr
-    emit(0xA8C37BFD)  # ldp x29, x30, [sp], #0x30
-    code.extend(_a64_b(here(), AP_NOTIFY_FN))
-    other_va = here()
-    emit(0x2A0903E0)  # mov w0, w9
-    code.extend(_a64_b(here(), AP_NOTIFY_FN))
+    def bl(target):
+        code.extend(_a64_bl(here(), target))
 
-    code[pos_bne:pos_bne + 4] = _a64_b_cond(0x1, AP_CAVE_VA + pos_bne, other_va)
-    code[pos_cbz:pos_cbz + 4] = _a64_cbz(10, AP_CAVE_VA + pos_cbz, other_va)
-    code[pos_beq:pos_beq + 4] = _a64_b_cond(0x0, AP_CAVE_VA + pos_beq, tagged_va)
+    # Entry 1: notify tail.
+    emit(0xB9401009)                             # ldr w9, [x0, #0x10]  ; attribute
+    emit(0x711F493F)                             # cmp w9, #0x7d2
+    pos_beq = len(code); emit(0)                 # b.eq queue (Speed -> Color Temp)
+    emit(0x711F4D3F)                             # cmp w9, #0x7d3
+    pos_bne = len(code); emit(0)                 # b.ne tail (shared tail, not ours)
+    queue_va = here()
+    emit(0xA9BE7BFD, 0x910003FD)                 # stp x29, x30, [sp, #-0x20]!; mov x29, sp
+    emit(0xB90013E9)                             # str w9, [sp, #0x10]
+    emit(0xD2800000)                             # mov x0, #0          ; no flag byte
+    movz_w(1, 1)                                 # mov w1, #1          ; as Sony's callers
+    emit(0xD2800002)                             # mov x2, #0          ; no completion callback
+    bl(AP_QUEUE_EVF_TEMP_FN)                     # no-op until Sony opens the sequence list
+    emit(0xB94013E9)                             # ldr w9, [sp, #0x10]
+    emit(0xA8C27BFD)                             # ldp x29, x30, [sp], #0x20
+    tail_va = here()
+    emit(0x2A0903E0)                             # mov w0, w9
+    code.extend(_a64_b(here(), AP_NOTIFY_FN))
+    code[pos_beq:pos_beq + 4] = _a64_b_cond(0x0, AP_CAVE_VA + pos_beq, queue_va)
+    code[pos_bne:pos_bne + 4] = _a64_b_cond(0x1, AP_CAVE_VA + pos_bne, tail_va)
+
+    # Entry 2: sequence thread, x0/x1 = Sony's arguments.
+    assert here() == ap_sequence_entry_va()
+    emit(0xA9BE7BFD, 0x910003FD)                 # stp x29, x30, [sp, #-0x20]!; mov x29, sp
+    emit(0xF9000BF3)                             # str x19, [sp, #0x10]
+    bl(AP_EVF_TEMP_SEND_FN)
+    emit(0xAA0003F3)                             # mov x19, x0
+    pos_sends = []
+    for getter, tag in ((AP_GET_TEMP_FN, TAG_TEMP), (AP_GET_PROFILE_FN, TAG_PROFILE)):
+        bl(getter)                               # w0 = current setting (one aligned load)
+        movz_w(1, tag)
+        pos_sends.append(len(code)); emit(0)     # bl send
+    emit(0xAA1303E0)                             # mov x0, x19
+    emit(0xF9400BF3)                             # ldr x19, [sp, #0x10]
+    emit(0xA8C27BFD, 0xD65F03C0)                 # ldp x29, x30, [sp], #0x20; ret
+
+    # send(w0 = value, w1 = tag): [sp+0x14..0x1d] = <HHHHBB (0x200d, 0x0164, 0x000a,
+    # 0x8001, dev=1, tag | value & 0xf)>, [sp+0x20..0x2f] = reply buffer.
+    send_va = here()
+    for pos in pos_sends:
+        code[pos:pos + 4] = _a64_bl(AP_CAVE_VA + pos, send_va)
+    emit(0xA9BD7BFD, 0x910003FD)                 # stp x29, x30, [sp, #-0x30]!; mov x29, sp
+    emit(0x12000C00)                             # and w0, w0, #0xf
+    emit(0x2A01000A)                             # orr w10, w0, w1
+    for off, value in ((0x14, 0x200D), (0x16, 0x0164), (0x18, 0x000A), (0x1A, 0x8001)):
+        movz_w(11, value)
+        emit(0x79000000 | ((off // 2) << 10) | (31 << 5) | 11)  # strh w11, [sp, #off]
+    movz_w(11, 1)                                # dev = 1 (LCD)
+    emit(0x390073EB)                             # strb w11, [sp, #0x1c]
+    emit(0x390077EA)                             # strb w10, [sp, #0x1d]
+    emit(0xA9027FFF)                             # stp xzr, xzr, [sp, #0x20]
+    emit(0x5280E8E0, 0x72B25080)                 # mov w0, #0x0747; movk w0, #0x9284, lsl #16
+    emit(0x910053E1)                             # add x1, sp, #0x14
+    movz_w(2, 10)
+    emit(0x910083E3)                             # add x3, sp, #0x20
+    movz_w(4, 12)
+    bl(AP_BB_SEND_FN)
+    emit(0xA8C37BFD, 0xD65F03C0)                 # ldp x29, x30, [sp], #0x30; ret
 
     if len(code) > AP_CAVE_SIZE:
         raise ValueError(f'AP helper exceeds cave size: {len(code)} > {AP_CAVE_SIZE}')
     return bytes(code)
+
+
+def ap_sequence_entry_va():
+    return AP_CAVE_VA + 16 * 4
+
+
+def _ap_sites():
+    """(offset, original bytes, patched bytes) for every AP branch into the helper."""
+    nop = bytes.fromhex('1f2003d5')
+    return tuple((at, original, _a64_b(at, AP_CAVE_VA) + nop) for at, original in AP_HELPER_SITES) + (
+        (AP_SEQUENCE_SITE[0], AP_SEQUENCE_SITE[1], _a64_bl(AP_SEQUENCE_SITE[0], ap_sequence_entry_va())),)
 
 
 def active_ap(ap):
@@ -379,12 +482,11 @@ def active_ap(ap):
         raise ValueError('AP dead-speech cave conflicts at ' + hex(AP_CAVE_VA))
 
     states = [cave_state]
-    for at, orig8 in AP_HELPER_SITES:
-        patched8 = _a64_b(at, AP_CAVE_VA) + bytes.fromhex('1f2003d5')
-        cur = ap[at:at + 8]
-        if cur == patched8:
+    for at, original, patched in _ap_sites():
+        cur = ap[at:at + len(original)]
+        if cur == patched:
             states.append(True)
-        elif cur == orig8:
+        elif cur == original:
             states.append(False)
         else:
             raise ValueError('AP helper callsite conflicts at ' + hex(at))
@@ -405,8 +507,8 @@ def patch_ap(ap, enabled=True):
     result = bytearray(ap)
     helper = assemble_ap_helper()
     result[AP_CAVE_VA:AP_CAVE_VA + len(helper)] = helper
-    for at, _ in AP_HELPER_SITES:
-        result[at:at + 8] = _a64_b(at, AP_CAVE_VA) + bytes.fromhex('1f2003d5')
+    for at, _, patched in _ap_sites():
+        result[at:at + len(patched)] = patched
     return bytes(result)
 
 
@@ -551,23 +653,20 @@ def assemble_live_cp(config=None):
     u16(0xBD70)                               # pop {r4, r5, r6, pc} (r0 = dst)
 
     # ------------------------------------------------------------------
-    # Entry 1: ipc_handler(dest_id=r0, out_dev=r1, r2=r4) @ CP_IPC_HOOK_FILE (0x6d3bb4)
-    # r5 points to BB payload [dev, value]; original BL calls 0x1F8E3C(dest_id, out_dev, r4).
+    # Entry 1: ipc_handler(msg=r0) @ CP_IPC_HOOK_FILE (0x1c45ca), replacing bl 0x1ce678.
     # Only LCD (dev 1) values tagged 0xA_ (temp) / 0xB_ (profile) are claimed.
     align4()
     ipc_entry_va = here()
-    u16(0xB552)                               # push {r1, r4, r6, lr} ([sp+0]=&dev; 16B aligned)
-    code.extend(_far_blx(CP_IPC_TARGET))      # call 0x1F8E3C(dest_id, &dev, r4)
-    u16(0x9800)                               # ldr r0, [sp, #0]  (&dev)
-    u16(0x6800)                               # ldr r0, [r0]      (*(&dev))
-    u16(0x2801)                               # cmp r0, #1        (LCD?)
-    pos_ipc_skip = len(code); u16(0)          # bne ipc_done
-    u16(0x7869)                               # ldrb r1, [r5, #1] (value = payload[1])
+    u16(0xB510)                               # push {r4, lr}
+    u16(0x7A01)                               # ldrb r1, [r0, #8] (dev)
+    u16(0x2901)                               # cmp r1, #1        (LCD?)
+    pos_ipc_skip = len(code); u16(0)          # bne forward
+    u16(0x7A41)                               # ldrb r1, [r0, #9] (value)
     u16(0x090A)                               # lsrs r2, r1, #4 (tag)
     u16(0x2A00 | (TAG_TEMP >> 4))             # cmp r2, #0xA
     pos_tagged = len(code); u16(0)            # beq tagged
     u16(0x2A00 | (TAG_PROFILE >> 4))          # cmp r2, #0xB
-    pos_untagged = len(code); u16(0)          # bne ipc_done (Sony payload: untouched)
+    pos_untagged = len(code); u16(0)          # bne forward (Sony payload: untouched)
     tagged_va = here()
     struct.pack_into('<H', code, pos_tagged, 0xD000 | (((tagged_va - (LIVE_CODE_VA + pos_tagged + 4)) >> 1) & 0xFF))
     code.extend(_lit32(4, LIVE_STATE_VA))
@@ -578,29 +677,45 @@ def assemble_live_cp(config=None):
     u16(0xBF88)                               # it hi
     u16(0x2306)                               # movhi r3, #6
     u32w(0xF083, 0x0300 | BOOT_TEMP_RAW)      # eor r3, r3, #4
+    u16(0x7962)                               # ldrb r2, [r4, #5]
     u16(0x7163)                               # strb r3, [r4, #5] (temp_idx ^ 4)
     pos_b_changed = len(code); u16(0)          # b changed
     color_va = here()
     struct.pack_into('<H', code, pos_is_color, 0xD100 | (((color_va - (LIVE_CODE_VA + pos_is_color + 4)) >> 1) & 0xFF))
     u32w(0xF083, 0x0300 | BOOT_PROFILE_RAW)   # eor r3, r3, #8
+    u16(0x79A2)                               # ldrb r2, [r4, #6]
     u16(0x71A3)                               # strb r3, [r4, #6] (color_idx ^ 8)
     changed_va = here()
     struct.pack_into('<H', code, pos_b_changed, 0xE000 | (((changed_va - (LIVE_CODE_VA + pos_b_changed + 4)) >> 1) & 0x7FF))
+    # The AP repeats both selections whenever Sony reapplies the viewfinder setup; an
+    # unchanged one needs no refresh (its earlier request, if still pending, stays).
+    u16(0x429A)                               # cmp r2, r3
+    pos_same = len(code); u16(0)              # beq answer
     u16(0x2001)                               # movs r0, #1
     u16(0x71E0)                               # strb r0, [r4, #7] (dirty = 1)
+    # Refresh only while the LCD is on: the shared channel otherwise belongs to the EVF. The
+    # mode change that brings the LCD back requests its own refresh (0xbe13ac) and applies it.
+    code.extend(_lit32(1, VPH_SLOT0_ACTIVE_VA))
+    u16(0x6809)                               # ldr r1, [r1]
+    u16(0x2901)                               # cmp r1, #1
+    pos_hidden = len(code); u16(0)            # bne answer
     code.extend(_lit32(1, VPH_SLOT0_DIRTY_VA))# r1 = 0x0229BD10 (polled by 0xbe2866(0) on VPH tick)
     u16(0x6008)                               # str r0, [r1]      (*(uint32_t*)0x0229BD10 = 1)
-    # Short-circuit tagged LCD payloads directly to the 0x6d3c06 epilogue (r0 = 0 OK)
-    # so they never enter Sony's 0x1fa664 VPH queue or VDF[0x594] store.
-    u16(0x2000)                               # movs r0, #0
-    u16(0x9002)                               # str r0, [sp, #8]  (saved r6 = 0)
-    u16(0x9803)                               # ldr r0, [sp, #12] (saved lr = 0x6d3bb9)
-    u16(0x3000 | CP_IPC_EPILOGUE_OFFSET)      # adds r0, #0x4e    (-> 0x6d3c07)
-    u16(0x9003)                               # str r0, [sp, #12]
-    ipc_done_va = here()
-    struct.pack_into('<H', code, pos_ipc_skip, 0xD100 | (((ipc_done_va - (LIVE_CODE_VA + pos_ipc_skip + 4)) >> 1) & 0xFF))
-    struct.pack_into('<H', code, pos_untagged, 0xD100 | (((ipc_done_va - (LIVE_CODE_VA + pos_untagged + 4)) >> 1) & 0xFF))
-    u16(0xBD52)                               # pop {r1, r4, r6, pc}
+    answer_va = here()
+    struct.pack_into('<H', code, pos_same, 0xD000 | (((answer_va - (LIVE_CODE_VA + pos_same + 4)) >> 1) & 0xFF))
+    struct.pack_into('<H', code, pos_hidden, 0xD100 | (((answer_va - (LIVE_CODE_VA + pos_hidden + 4)) >> 1) & 0xFF))
+    # Return into Sony's answer path with status r5 = 0 (OK); r5 is dead at the call,
+    # r4 (operation) and r8 (answer context) are preserved.
+    u16(0x2500)                               # movs r5, #0
+    u16(0x9801)                               # ldr r0, [sp, #4]  (saved lr = 0x1c45cf)
+    u16(0x3000 | CP_IPC_REPLY_OFFSET)         # adds r0, #0x12    (-> 0x1c45e1)
+    u16(0x9001)                               # str r0, [sp, #4]
+    u16(0xBD10)                               # pop {r4, pc}
+    ipc_forward_va = here()
+    for pos in (pos_ipc_skip, pos_untagged):
+        struct.pack_into('<H', code, pos, 0xD100 | (((ipc_forward_va - (LIVE_CODE_VA + pos + 4)) >> 1) & 0xFF))
+    u32w(0xE8BD, 0x4010)                      # pop.w {r4, lr}
+    code.extend(_far_bx(CP_IPC_TARGET))       # tail call with r0 = message untouched
 
     # ------------------------------------------------------------------
     # Entry 2: rgbgain_handler(out_b=r0, out_g=r1, out_r=r2, slot=r3)
@@ -739,13 +854,15 @@ def assemble_live_cp(config=None):
 
     # ------------------------------------------------------------------
     # Entry 4: tick_tail(slot=r0=r4) replacing the tick's last `bl 0xbe2ed0`.
-    # Returns past the tick's `str r6, [r5]` when a selection arrived during this
-    # refresh, so its request survives for one more tick. Marking it 2 bounds that to
-    # one repeat even if the refresh never reaches the Matrix2 hook.
+    # Clears the refresh request (r5, r6 = 0 from the tick) before looking at dirty, then
+    # returns past the tick's own `str r6, [r5]`: a selection sets dirty before the request,
+    # so whenever it lands, either this re-raises the request or the IPC's own store stays.
+    # Marking dirty 2 bounds the repeat to one even if no refresh reaches the Matrix2 hook.
     align4()
     tick_entry_va = here()
     u16(0xB508)                               # push {r3, lr}
     code.extend(_far_blx(CP_TICK_TARGET))
+    u16(0x602E)                               # str r6, [r5]      (request = 0)
     u16(0x2C00)                               # cmp r4, #0
     pos_tick_slot = len(code); u16(0)         # bne done
     code.extend(_lit32(3, LIVE_STATE_VA))
@@ -754,12 +871,14 @@ def assemble_live_cp(config=None):
     pos_tick_clean = len(code); u16(0)        # bne done
     u16(0x2102)                               # movs r1, #2
     u16(0x71D9)                               # strb r1, [r3, #7]
-    u16(0x9901)                               # ldr r1, [sp, #4]
-    u16(0x3102)                               # adds r1, #2 (skip str r6, [r5])
-    u16(0x9101)                               # str r1, [sp, #4]
+    u16(0x2101)                               # movs r1, #1
+    u16(0x6029)                               # str r1, [r5]      (request = 1)
     tick_done_va = here()
     for pos in (pos_tick_slot, pos_tick_clean):
         struct.pack_into('<H', code, pos, 0xD100 | (((tick_done_va - (LIVE_CODE_VA + pos + 4)) >> 1) & 0xFF))
+    u16(0x9901)                               # ldr r1, [sp, #4]
+    u16(0x3102)                               # adds r1, #2 (skip str r6, [r5])
+    u16(0x9101)                               # str r1, [sp, #4]
     u16(0xBD08)                               # pop {r3, pc}
 
     # Align and append lookup tables (resolved by ADR.W inside compute_active)
@@ -811,8 +930,17 @@ def _live_cp_hooks():
     return tuple(specs)
 
 
+def legacy_menu_present(cp):
+    """True for the ineffective pre-release layout that hooked the panel-colour handler."""
+    at = CP_LEGACY_IPC_HOOK_FILE
+    return cp[at:at + 4] == screencolor._bl(CP_BASE + at, screencolor.CAVE_VA + 16)
+
+
 def active_cp_live(cp):
     """Validate CP 2.01 context and return True if live screen color menu veneers are installed."""
+    if legacy_menu_present(cp):
+        raise ValueError('This CP carries an earlier in-camera screen color menu whose commands never '
+                         'reach the display; rebuild from official 2.01')
     if len(cp) < screencolor.CAVE_FILE + screencolor.CAVE_SIZE:
         raise ValueError('A7C II 2.01 CP binary is truncated')
     for at, expected in CP_LIVE_CONTEXT:
@@ -854,13 +982,14 @@ def inspect_cp_live(cp):
     vals = struct.unpack('<3BB3h9H', raw)
     from .fixedregion import SOURCE_CODE_START
     live_code_file = SOURCE_CODE_START + LIVE_CODE_OFFSET
-    # Everything but the boot-default profile row is independent of the configuration.
-    _, code, meta = assemble_live_cp(None)
-    expected = bytearray(code)
-    row = meta['profile_table_va'] - LIVE_CODE_VA + 7 * screencolor.CFG_SIZE
-    expected[row:row + screencolor.CFG_SIZE] = raw
+    matrix = screencolor.matrix_from_hw([screencolor._u10_to_s10(v) for v in vals[7:16]])
+    # The installed preset determines every temperature and profile row.
+    cave, expected, _ = assemble_live_cp({'normalized': True, 'in_camera_menu': True, 'rgb_gain_q7': vals[:3],
+                                          'gamma_poly_q10': vals[4:7], 'matrix2_q8': matrix})
+    if cave[screencolor.CFG_FILE - screencolor.CAVE_FILE:] != raw:
+        raise ValueError('Live screen-color preset flags differ from its values')
     actual = cp[live_code_file:live_code_file + len(expected)]
-    live_code_present = actual == bytes(expected)
+    live_code_present = actual == expected
     if live_code_present:
         pass
     elif any(actual):
@@ -876,7 +1005,7 @@ def inspect_cp_live(cp):
         'gamma_en': bool(vals[3] & screencolor.FLAG_GAMMA),
         'mat2_en': bool(vals[3] & screencolor.FLAG_MAT2),
         'gamma_poly_q10': vals[4:7],
-        'matrix2_q8': screencolor.matrix_from_hw([screencolor._u10_to_s10(v) for v in vals[7:16]]),
+        'matrix2_q8': matrix,
         'live_code_va': LIVE_CODE_VA,
         'live_state_va': LIVE_STATE_VA,
         'live_code_present': live_code_present,
@@ -886,12 +1015,13 @@ def inspect_cp_live(cp):
 
 
 def live_hooks_present(cp):
-    """True when the CP routes the panel-colour IPC into the cave (no validation).
+    """True when the CP routes the menu messages into the cave (no validation).
 
     Both layouts enter the cave at the same gain veneer; only the live one hooks the IPC.
+    Includes the earlier ineffective menu layout, which active_cp_live() then rejects.
     """
     patched = screencolor._bl(CP_BASE + CP_IPC_HOOK_FILE, screencolor.CAVE_VA + 16)
-    return cp[CP_IPC_HOOK_FILE:CP_IPC_HOOK_FILE + 4] == patched
+    return cp[CP_IPC_HOOK_FILE:CP_IPC_HOOK_FILE + 4] == patched or legacy_menu_present(cp)
 
 
 def inspect_any(cp):

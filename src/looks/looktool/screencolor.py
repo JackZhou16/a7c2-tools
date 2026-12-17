@@ -46,7 +46,8 @@ MAT2_HW_ORDER = (1, 2, 0)
 
 IDENTITY_Q8 = (256, 0, 0, 0, 256, 0, 0, 0, 256)
 
-# Factory LCD (slot=0) 49-node Gamma LUT from BKID 0x00660008 (knots 0..40 cover 0..1024)
+# Factory LCD (slot=0) 49-node Gamma LUT from BKID 0x00660008. Inputs: 0..256 in steps
+# of 16, then steps of 32 up to 1280; node 40 is 1024, so the stock curve is close to linear
 FACTORY_GAMMA49 = (
     0, 23, 46, 69, 92, 105, 118, 131, 144, 154, 167, 179, 196, 208, 221, 236,
     256, 286, 320, 350, 380, 414, 448, 476, 504, 536, 568, 598, 628, 656, 684, 716,
@@ -185,13 +186,18 @@ def fit_tone_poly(alpha=1.0, contrast=0.0):
     k = CONTRAST_PER_STEP * contrast
     if abs(alpha - 1.0) < 1e-4 and abs(k) < 1e-9:
         return (0, 0, 0)
+    return _fit_poly(lambda v: _tone_target(v / 1024.0, alpha, k))
+
+
+def _fit_poly(target):
+    """Least-squares Q10 coefficients for target(v) (0..1) over the factory knots v."""
     ata = [[0.0, 0.0, 0.0] for _ in range(3)]
     atb = [0.0, 0.0, 0.0]
     for v in FACTORY_GAMMA49[:41]:
         u = v / 1024.0
         t = 1.0 - u
         row = (u * t, u * t * t, u * t * t * t)
-        y = _tone_target(u, alpha, k) - u
+        y = target(v) - u
         for r in range(3):
             atb[r] += row[r] * y
             for c in range(3):
@@ -221,6 +227,48 @@ def eval_gamma_curve(coeffs, base_curve=FACTORY_GAMMA49):
     return tuple(v if v >= 1024 else max(0, min(1023, _eval_tone(coeffs, v))) for v in base_curve)
 
 
+def add_contrast(poly, contrast):
+    """Apply a mid-tone contrast step on top of an existing tone polynomial.
+
+    A cubic cannot follow every extreme combination; the step is then reduced
+    until the curve is valid instead of being rejected.
+    """
+    for scale in (1.0, 0.8, 0.6, 0.4, 0.2):
+        k = CONTRAST_PER_STEP * contrast * scale
+        try:
+            return _fit_poly(lambda v: _tone_target(_eval_tone(poly, v) / 1024.0, 1.0, k))
+        except ValueError:
+            continue
+    return tuple(poly)
+
+
+def change_gamma(poly, ratio):
+    """Multiply the gamma of a tone polynomial by ratio and keep its contrast.
+
+    Reduced like add_contrast() where the cubic cannot follow.
+    """
+    for scale in (1.0, 0.8, 0.6, 0.4, 0.2):
+        power = ratio ** scale
+        try:
+            return _fit_poly(lambda v: (max(0, _eval_tone(poly, v)) / 1024.0) ** power)
+        except ValueError:
+            continue
+    return tuple(poly)
+
+
+def tone_exponent(poly):
+    """Relative gamma exponent of a tone polynomial, read where it crosses half scale.
+
+    The contrast S-curve is zero there, so this recovers the gamma alone.
+    """
+    if tuple(poly) == (0, 0, 0):
+        return 1.0
+    v = next((x for x in range(1, 1024) if _eval_tone(poly, x) >= 512), 1023)
+    low, high = _eval_tone(poly, v - 1), _eval_tone(poly, v)
+    v -= (high - 512) / (high - low) if high > low else 0.0
+    return max(0.5, min(1.6, math.log(0.5) / math.log(v / 1024.0)))
+
+
 LUMA709 = (0.2126, 0.7152, 0.0722)
 # Linear sRGB (D65) <- XYZ. The rear panel is treated as an sRGB-primaried
 # display; only the white-point ratio between two chromaticities is used.
@@ -234,7 +282,8 @@ MIRED_PER_STEP = 5.0      # one A-B step = 5 mired along the daylight locus
 DUV_PER_STEP = 0.002      # one G-M step = 0.002 Duv off the locus (M = negative Duv)
 WB_LIMIT = 10.0           # A-B and G-M range in steps
 # The VPH gains multiply gamma-encoded codes, not linear light. A linear white
-# point ratio w therefore needs the code gain w ** (1 / panel gamma).
+# point ratio w therefore needs the code gain w ** (1 / panel gamma). The gain
+# comes before Gamma49, so a tone curve changes the gamma it has to undo.
 PANEL_GAMMA = 2.6
 
 
@@ -259,13 +308,14 @@ def _uv_to_linear_rgb(u, v):
     return tuple(sum(XYZ_TO_SRGB[r][c] * xyz[c] for c in range(3)) for r in range(3))
 
 
-def white_point_gains(temp_ab, tint_gm):
+def white_point_gains(temp_ab, tint_gm, tone=1.0):
     """Return (r, g, b) code-value gains that move D65 to the requested white.
 
     A (positive temp_ab) lowers the correlated colour temperature by
     MIRED_PER_STEP per step; M (positive tint_gm) moves below the locus.
     Gains are normalized so the strongest channel stays at unity: the panel
     keeps its highlight headroom and never clips a channel to shift white.
+    tone is the relative gamma exponent of the tone curve behind the gains.
     """
     temp_ab = float(temp_ab)
     tint_gm = float(tint_gm)
@@ -284,7 +334,7 @@ def white_point_gains(temp_ab, tint_gm):
     ref = _uv_to_linear_rgb(*_daylight_uv(D65_MIRED))
     ratio = [t / r for t, r in zip(target, ref)]
     top = max(ratio)
-    return tuple((c / top) ** (1.0 / PANEL_GAMMA) for c in ratio)
+    return tuple((c / top) ** (1.0 / (PANEL_GAMMA * tone)) for c in ratio)
 
 
 def _q8_matrix(rows):
@@ -301,6 +351,17 @@ def _q8_matrix(rows):
 
 def _matmul(a, b):
     return tuple(tuple(sum(a[r][k] * b[k][c] for k in range(3)) for c in range(3)) for r in range(3))
+
+
+def compose_matrix(outer, inner):
+    """Q8 product outer * inner with exact row sums, limited to the register range."""
+    rows = _matmul([outer[i:i + 3] for i in (0, 3, 6)], [inner[i:i + 3] for i in (0, 3, 6)])
+    result = []
+    for r, row in enumerate(rows):
+        q = [int(round(v / 256.0)) for v in row]
+        q[r] += int(round(sum(row) / 256.0)) - sum(q)
+        result.extend(max(-512, min(511, v)) for v in q)
+    return tuple(result)
 
 
 def _saturation_rows(saturation):
@@ -462,9 +523,6 @@ def normalize(config):
     trim = (128, 128, 128)
     if config.get('rgb_gain_q7') is not None:
         trim = _ints(config['rgb_gain_q7'], 3, 32, 240, 'rgb_gain_q7 must be 3 ints [B, G, R] in [32, 240]')
-    wr, wg, wb = white_point_gains(temp_ab, tint_gm)
-    b_q7, g_q7, r_q7 = (max(32, min(240, int(round(t * w)))) for t, w in zip(trim, (wb, wg, wr)))
-
     if config.get('gamma_poly_q10') is not None:
         if contrast or config.get('gamma') not in (None, '', 'stock'):
             raise ValueError('gamma_poly_q10 replaces gamma and contrast; do not combine them')
@@ -473,6 +531,9 @@ def normalize(config):
     else:
         gamma_name, alpha = _parse_gamma(config.get('gamma', 'stock'))
         poly = fit_tone_poly(alpha, contrast)
+
+    wr, wg, wb = white_point_gains(temp_ab, tint_gm, tone_exponent(poly))
+    b_q7, g_q7, r_q7 = (max(32, min(240, int(round(t * w)))) for t, w in zip(trim, (wb, wg, wr)))
 
     if config.get('matrix2_q8') is not None:
         if saturation or hue:
