@@ -15,6 +15,7 @@
 | 12-07 | `2026-12-07-still-photo-restriction-matrix.json` | 静态照片限制矩阵 |
 | 12-18 | `2026-12-18-lens-correction.md` | 原厂镜头校正的数据来源、处理链、改写可行性 |
 | 12-18 | `2026-12-18-body-data-and-option2.md` | 机内数据盘点、往机身加数据、色卡标定、方案二深度检查 |
+| 12-18 | `2026-12-18-alternatives-and-body-side-compute.md` | 备选方案总表；机身替 Sigma 计算原厂 E 卡口式光学曲线的可行性与算法 |
 
 12-02 和 12-07 的笔记是从本地研究目录原样复制进来的，只把本机绝对路径换成了 `<workspace>/`。笔记里提到的 `converter/`、`tests/` 等代码没有一起复制，仍在本地研究目录。
 
