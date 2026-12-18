@@ -16,9 +16,11 @@ def options(args):
         raise ValueError('预拍摄支线尚未完成整合与连续流程验证，本次不生成固件；其他选项未被忽略')
     fixed=bool(args.get('fixed_looks',custom))
     if fixed and not custom:raise ValueError('固定外观数据区依赖自定义创意外观')
+    from looktool import wboffset
+    wb_offset=wboffset.normalize(args.get('wb_offset'))
     return dict(custom_looks=custom,fixed_looks=fixed,vertical=bool(args.get('vertical')),voice_cleanup=True,precapture=False,
                 ssh=bool(args.get('ssh')),sound=bool(args.get('sound')),fl23=bool(args.get('fl23',True)),
-                whitebalance=bool(args.get('whitebalance')))
+                whitebalance=bool(args.get('whitebalance')),wb_offset=wb_offset)
 
 
 class Composition:
@@ -107,6 +109,10 @@ def compose(current,records,args):
         fixed=fixedlooks.inspect(target['appFw.so'])
     if features['whitebalance']:
         composition.apply('whitebalance',{'cpapp-b.bin':whitebalance.plan(target['cpapp-b.bin'],True)})
+        target.update(composition.current)
+    if features['wb_offset']:
+        from looktool import wboffset
+        composition.apply('wb-offset',{'cpapp-b.bin':wboffset.plan(target['cpapp-b.bin'],features['wb_offset'])})
         target.update(composition.current)
     if features['sound']:
         import boot_sound,targeted_sound

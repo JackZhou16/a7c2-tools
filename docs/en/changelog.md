@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add an opt-in white-balance offset for A7C II 2.01, for third-party lenses that render warmer than Sony lenses. A fixed A-B and G-M offset of up to ±15 native fine-adjust steps is added to every white-balance mode's own fine adjustment, including AWB. By default it applies only while a third-party E-mount lens is mounted, using the camera's own lens classification, so Sony lenses keep their colour. The desktop firmware page and `--wb-offset-ab` / `--wb-offset-gm` (plus `--wb-offset-all-lenses`) set it at build time; there is no in-camera menu. The factory restore layout covers the rewritten instructions. Offline checks cover byte ownership, restoration and, through an interpreter of the disassembled windows, equivalence with Sony's packer for both lens cases. The Unicorn test, physical preview, JPEG and ARW behavior, per-brand and adapter classification, and totals beyond the native ±7 are pending. See [wb-offset.md](wb-offset.md).
+
 ## 3.11
 
 Fixed a known custom-look bug.

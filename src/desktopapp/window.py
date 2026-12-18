@@ -503,6 +503,11 @@ class Window(W.QMainWindow):
         self.factory_status.setText(message)
 
 
+    def firmware_wb_offset_args(self):
+        if not self.local_wb_offset.isChecked():return None
+        return dict(ab=self.local_wb_offset_ab.value(),gm=self.local_wb_offset_gm.value(),
+                    third_party=self.local_wb_offset_third_party.isChecked())
+
     def firmware_args(self):
         from looktool import bundle
         use_custom=self.local_looks.isChecked() and self.local_custom_looks.isChecked()
@@ -513,6 +518,7 @@ class Window(W.QMainWindow):
         return dict(sony_firmware=self.text('firmware_source'),workspace=self.text('firmware_output'),
                     update_version=self.text('firmware_update_version'),
                     fl23=self.local_fl23.isChecked(),whitebalance=self.local_wb.isChecked(),
+                    wb_offset=self.firmware_wb_offset_args(),
                     sound=self.local_sound.isChecked(),ssh=self.local_ssh.isChecked(),
                     custom_looks=self.local_looks.isChecked(),vertical=self.local_vertical.isChecked(),
                     precapture=False,voice_cleanup=True,
@@ -542,6 +548,26 @@ class Window(W.QMainWindow):
         layout.setSizeConstraint(W.QLayout.SetMinimumSize)
         self.local_fl23=W.QCheckBox('加入 FL2／FL3');self.local_fl23.setChecked(True)
         self.local_wb=W.QCheckBox('加入自动白平衡优化');self.local_wb.setChecked(True)
+        self.local_wb_offset=W.QCheckBox('加入白平衡偏移（叠加在所有白平衡模式的微调上）')
+        self.local_wb_offset.setToolTip('照片、实时取景和 ARW 拍摄白平衡一起改变；用于修正副厂镜头整体偏黄。尚待实机验证。')
+        self.local_wb_offset_panel=W.QFrame();self.local_wb_offset_panel.setProperty('subpanel',True)
+        wb_form=W.QFormLayout(self.local_wb_offset_panel);wb_form.setContentsMargins(16,12,16,14)
+        wb_form.setHorizontalSpacing(18);wb_form.setVerticalSpacing(8)
+        from looktool import wboffset
+        self.local_wb_offset_ab=W.QSpinBox();self.local_wb_offset_gm=W.QSpinBox()
+        for spin in (self.local_wb_offset_ab,self.local_wb_offset_gm):
+            spin.setRange(-wboffset.LIMIT,wboffset.LIMIT);spin.setSingleStep(1)
+        self.local_wb_offset_ab.setValue(-2)
+        wb_form.addRow('A-B（负值偏 B，减轻发黄）',self.local_wb_offset_ab)
+        wb_form.addRow('G-M（负值偏 M）',self.local_wb_offset_gm)
+        self.local_wb_offset_third_party=W.QCheckBox('仅在使用副厂镜头时生效（换回索尼镜头自动取消）')
+        self.local_wb_offset_third_party.setChecked(True)
+        self.local_wb_offset_third_party.setToolTip('按相机自己的镜头型号分类判断：E 卡口副厂型号段生效，索尼原厂与 A 卡口镜头不生效。')
+        wb_form.addRow(self.local_wb_offset_third_party)
+        wb_note=W.QLabel(f'单位为相机原生微调级；与各模式自己的微调相加后超过 ±{wboffset.NATIVE_LIMIT} 级的效果尚未实测。')
+        wb_note.setWordWrap(True);wb_form.addRow(wb_note)
+        self.local_wb_offset_panel.setVisible(False)
+        self.local_wb_offset.toggled.connect(self.local_wb_offset_panel.setVisible)
         self.local_sound=W.QCheckBox('加入快门音效与自定义声音支持');self.local_sound.setChecked(True)
         self.local_looks=W.QCheckBox('应用自定义外观');self.local_looks.setChecked(True)
         self.local_vertical=W.QCheckBox('加入竖屏显示资源');self.local_vertical.setChecked(True)
@@ -591,7 +617,7 @@ class Window(W.QMainWindow):
         self.local_looks.toggled.connect(custom_changed)
         self.local_look_choices.idToggled.connect(lambda _index,_checked:refresh_looks())
         refresh_looks()
-        for item in (self.local_voice,self.local_fl23,self.local_wb,self.local_sound):layout.addWidget(item)
+        for item in (self.local_voice,self.local_fl23,self.local_wb,self.local_wb_offset,self.local_wb_offset_panel,self.local_sound):layout.addWidget(item)
         sound_layout=layout
         self.local_sound_panel=W.QFrame();self.local_sound_panel.setProperty('subpanel',True)
         sounds=W.QVBoxLayout(self.local_sound_panel);sounds.setContentsMargins(16,12,16,14);sounds.setSpacing(10)

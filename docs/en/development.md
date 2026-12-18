@@ -1,5 +1,9 @@
 # Development guide
 
+## White-balance offset for third-party lenses (2026-12-18)
+
+`looktool/wboffset.py` rewrites the 90-byte CP window `0x24d9d8..0x24da32` inside the white-balance packer `0x24d5c0` as two explicit branches with Sony's results. The normal branch adds a fixed number of native fine-adjust steps to light balance (`+0x938` sum) and colour compensation (`+0x939` sum). By default it first reads the lens classification byte `0x1b1ad1d`, which Sony's `0xa98fe8` sets to 1 for third-party E-mount model IDs, and skips the offset for Sony lenses. Parameter `0x2026` has no other writer, so the offset reaches the engine's fine-adjust value; recorded fine-adjust metadata probably excludes it. The window has a single entry at its first byte, and the registers live afterwards match Sony's skip path. The restore layout covers the window. [wb-offset.md](wb-offset.md) documents the window, the audit, the evidence, the physical test plan and the in-camera menu and AWB research. `dev/desktop/wboffset_disasm_check.py` checks equivalence without Unicorn; physical preview, JPEG and ARW remain untested.
+
 ## 3.11 custom-look migration (2026-11-24)
 
 Fixed-look migration restores the native Gamma record load and both native Gamma calls before replacing the retired adapter code. Both legacy native-photo and full-record sources use precomputed fixed-bank curves. Release regression covers no looks, neutral slots, defaults, legacy looks, mixed types and a single selected slot crossed with factory, electronic, mechanical and both audio selections; original Gamma instructions and native record pointers are checked. These local and packaged tests do not establish physical cold-boot acceptance.

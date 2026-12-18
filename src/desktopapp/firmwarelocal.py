@@ -384,6 +384,7 @@ def build(args,job):
         report.update(phase='OFFLINE_CANDIDATE',candidate=str(candidate),workspace=str(out),
                       changed_members=sorted(replacements),checksum_targets=sorted(set(sums)),
                       whitebalance=bool(args.get('whitebalance')),ssh=bool(args.get('ssh')),
+                      wb_offset=features.get('wb_offset'),
                       filter_slots=[row['slot'] for row in selected],
                       menu_icon_slots=composition.get('menu_icon_slots',[]),
                       fixed_creative_looks=composition.get('fixed_creative_looks'),

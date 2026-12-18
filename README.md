@@ -98,6 +98,7 @@ The interface is in Simplified Chinese. Button names below are given in Chinese 
 | **Lightroom plugin** | When you import RAW files, applies the DCP that matches the custom slot used for each shot. |
 | **Shutter speaker sounds** | Independent mechanical/electronic on/off controls; custom audio can target mechanical only, electronic only or both. |
 | **Vertical Display** | Rotates shooting information and icons when the camera is held vertically. The full MENU does not rotate. |
+| **Third-party lens white balance** | Development builds can add a fixed A-B / G-M fine-adjust offset to every white-balance mode, by default only while a third-party E-mount lens is mounted, to reduce the warm cast of some third-party lenses. Not yet verified on a camera. See [docs/en/wb-offset.md](docs/en/wb-offset.md). |
 | **Restore factory functions** | Generate a recovery DAT from official firmware, prepare the upgrade version, then update manually from the SD card. |
 
 ## Download and requirements

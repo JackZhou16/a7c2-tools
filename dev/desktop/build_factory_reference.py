@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'src/looks'), str(ROOT / 'src/shutter_sound')]
 from desktopapp.worker import setup_runtime
 setup_runtime()
-from looktool import checkpointworker, device_layout, photoio, photobuild, six, uploadpending,voicelock,whitebalance
+from looktool import checkpointworker, device_layout, photoio, photobuild, six, uploadpending,voicelock,wboffset,whitebalance
 from looktool.devicesession import modules
 
 
@@ -49,6 +49,8 @@ def main():
     import candidate
     regions['cpapp-b.bin'].extend((at, len(old)) for at, old, _ in candidate.WINDOWS)
     regions['cpapp-b.bin'].extend((at, len(old)) for at, old, _ in whitebalance.WINDOWS)
+    if wboffset.active(programs['cpapp-b.bin']) is not None:raise ValueError('Original white-balance packer differs')
+    regions['cpapp-b.bin'].append((wboffset.WINDOW, len(wboffset.ORIGINAL)))
     regions['cpapp-b.bin'].extend((w['offset'], len(bytes.fromhex(w['before']))) for w in photoio.template()['hooks'])
     for at, raw in uploadpending.factory_windows():
         if programs['cpapp-b.bin'][at:at + len(raw)] != raw:
