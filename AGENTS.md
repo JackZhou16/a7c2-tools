@@ -135,4 +135,7 @@ FL2/FL3) and licensed them under MIT (October 22).
 Keep the documentation set small: `README.md`/`README.zh-CN.md` (users),
 `docs/{en,zh-CN}/` `lut-formats.md`, `changelog.md`, `notices.md` and
 `development.md`, and this file. Keep English and Simplified Chinese in sync. Don't add
-per-feature guides or research notes; record decisions in the changelog.
+per-feature guides; record decisions in the changelog. Owner decision (December 18,
+2026): all research notes go into the repository under `docs/research/<topic>/`,
+without private paths, firmware bytes or body data; they record offline evidence,
+not installation or physical acceptance.
